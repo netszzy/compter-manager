@@ -1,0 +1,326 @@
+'use strict';
+// 分析层测试：样例巡检（数字取自 2026-10-15 人工巡检报告）的主路径 + 降级与边界。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const U = require('../src/util');
+const A = require('../src/analysis');
+
+const SAMPLE = path.join(__dirname, 'fixtures', 'scan.sample.json');
+const sample = () => JSON.parse(fs.readFileSync(SAMPLE, 'utf8'));
+const config = U.loadConfig();
+const byId = (a, id) => a.findings.find(f => f.id === id);
+const sug = (a, id) => a.suggestions.find(s => s.id === id);
+const acts = (a, id) => sug(a, id).actions.map(x => [x.actionId, x.params]);
+
+test('样例巡检符合 scan.json schema 的基本形状', () => {
+  const s = sample();
+  assert.equal(s.schema, 1);
+  assert.equal(s.analysis, null);
+  for (const id of A.SECTION_IDS) {
+    const sec = s.sections[id];
+    for (const k of ['status', 'data', 'evidence', 'limits', 'errors']) assert.ok(k in sec, `${id}.${k}`);
+    assert.ok(Array.isArray(sec.evidence) && sec.evidence.length > 0, `${id} evidence`);
+  }
+  assert.deepEqual(s.sections.system.data.sharedDiskGroups, [['E:', 'F:'], ['D:', 'K:']]);
+  assert.equal(s.sections.system.data.volumes.length, 8);
+  assert.equal(s.sections.git.data.summary.total, 74);
+  assert.equal(s.sections.git.data.summary.dirty, 44);
+  assert.equal(s.sections.space.data.codexStandalone.versions.length, 8);
+  assert.equal(s.sections.space.data.buildDirs.length, 3);
+});
+
+test('主路径：关键发现、级别与稳定 id', () => {
+  const a = A.analyze(sample(), config);
+  const expect = {
+    'dirty-repos': 'high', 'linked-worktrees-dirty': 'high',
+    'entry-broken-gemini': 'medium', 'entry-multi-kimi': 'medium',
+    'invalid-git-markers': 'low', 'code-command-mismatch': 'low', 'cache-tier-a': 'low', 'build-dirs': 'low', 'codex-old-versions': 'low',
+    'shared-disk-E:-F:': 'info', 'shared-disk-D:-K:': 'info', 'entry-disabled-qwen': 'info', 'codex-backend-differs': 'info',
+    'windows-temp-unknown': 'info', 'scan-incomplete-pnpm-store-e': 'info', 'scan-incomplete-user-temp': 'info',
+    'protected-items': 'info', 'procexp-installed': 'info', 'wiztree-missing': 'info', 'pane-missing': 'info',
+  };
+  for (const [id, sev] of Object.entries(expect)) {
+    const f = byId(a, id);
+    assert.ok(f, `缺少发现 ${id}`);
+    assert.equal(f.severity, sev, id);
+  }
+  // 磁盘都宽裕；进程组都低于 3072 MiB；没有冲突
+  assert.ok(!a.findings.some(f => /^disk-low-|^process-group-large-|^git-conflicts$/.test(f.id)));
+  // 发现按严重度排序
+  const order = ['high', 'medium', 'low', 'info'];
+  const idx = a.findings.map(f => order.indexOf(f.severity));
+  assert.deepEqual(idx, [...idx].sort((x, y) => x - y));
+  assert.match(byId(a, 'dirty-repos').title, /44 个.*共 74 个/);
+  const wt = byId(a, 'linked-worktrees-dirty');
+  assert.equal(wt.paths.length, 4);
+  assert.ok(wt.paths.includes('E:\\codex\\vpn-wt-mode-heal'));
+  assert.match(wt.detail, /22\.66 MiB/);
+  assert.match(wt.detail, /detached HEAD/);
+  assert.match(byId(a, 'invalid-git-markers').detail, /不是可清理的孤立 Worktree/);
+  assert.match(byId(a, 'cache-tier-a').detail, /不等于已可回收空间/);
+  assert.match(byId(a, 'codex-backend-differs').detail, /重复垃圾/);
+  assert.equal(byId(a, 'windows-temp-unknown').category, 'coverage');
+  assert.deepEqual(a.counts, {
+    findingsHigh: 2, findingsMedium: 2, dirtyRepos: 44, brokenEntries: 1,
+    tierABytes: a.cleanup.tiers[0].totalBytes, tierBBytes: a.cleanup.tiers[1].totalBytes,
+    tierALowerBound: false, tierBLowerBound: false,
+  });
+});
+
+test('清理分级：A 约 43.11 GiB，B 约 20.02 GiB，uv/pnpm/Temp/运行时不相加', () => {
+  const a = A.analyze(sample(), config);
+  const [T_A, T_B, T_C] = a.cleanup.tiers;
+  assert.deepEqual(a.cleanup.tiers.map(t => t.tier), ['A', 'B', 'C']);
+  assert.equal(U.toGiB(T_A.totalBytes), 43.11);
+  assert.equal(U.toGiB(T_B.totalBytes), 20.02);
+  assert.equal(U.toGiB(T_A.totalBytes + T_B.totalBytes), 63.13);
+  assert.deepEqual(T_A.items.map(i => [i.id, i.actionId]), [['npm-cacache', 'cache.npm-clean'], ['pip-cache', 'cache.pip-purge']]);
+  const bAct = T_B.items.map(i => i.actionId);
+  assert.equal(bAct.filter(x => x === 'build.quarantine').length, 3);
+  for (const id of ['codex.quarantine-old', 'cache.uv-prune', 'cache.pnpm-prune']) assert.ok(bAct.includes(id), id);
+  assert.equal(T_B.items.find(i => i.id === 'npm-npx').actionId, null, '_npx 不给动作');
+  assert.ok(T_C.items.length > 0 && T_C.items.every(i => i.actionId === null), 'C 级一律无动作');
+  for (const p of ['C:\\Users\\netsz\\.codex', 'E:\\codex\\vpn-wt-mode-heal', 'C:\\Windows\\Temp']) {
+    assert.ok(T_C.items.some(i => i.path === p), `C 级应包含 ${p}`);
+  }
+  const notAdded = a.cleanup.notAdded.join('\n');
+  for (const k of ['uv 缓存', 'C 盘 pnpm store', 'E 盘 pnpm store 至少', '用户 Temp 至少', 'Windows Temp 大小未知', 'Codex 桌面配套运行时', 'node_modules']) {
+    assert.ok(notAdded.includes(k), `notAdded 应说明 ${k}`);
+  }
+  assert.match(notAdded, /硬链接/);
+});
+
+test('下一步建议：顺序、推荐与动作参数与源报告一致', () => {
+  const s = sample();
+  const a = A.analyze(s, config);
+  assert.deepEqual(a.suggestions.map(x => [x.id, x.letter, x.order]), [
+    ['entry', 'B', 1], ['protect', null, 2], ['reuse', null, 3], ['entry-dup', 'B', 3.5], ['cache-a', 'A', 4], ['cache-b', null, 5], ['tools', 'C', 6], ['pane', 'D', 7],
+  ]);
+  assert.deepEqual(a.suggestions.map(x => x.recommended), [true, true, true, false, false, false, false, false]);
+  assert.match(sug(a, 'cache-a').rationale, /磁盘宽裕，不必为几十 GiB 冒险/);
+  assert.deepEqual(acts(a, 'entry'), [
+    ['entry.quarantine-wrapper', { command: 'gemini' }],
+    ['entry.reinstall', { command: 'gemini' }],
+    // Kimi 旧版入口（0.22.1）被原生 0.36.0 遮蔽：原地改名即可，属于推荐的安全动作
+    ['entry.quarantine-shadowed', { command: 'kimi' }],
+    ['launch.version-center', {}],
+  ]);
+  // 卸载类动作不随推荐的入口治理出现，单列为暂缓项；Kimi 旧副本是 npm 以 pnpm 目录为 prefix 装的
+  assert.deepEqual(acts(a, 'entry-dup'), [
+    ['entry.remove-duplicate', { command: 'kimi', manager: 'npm', packageName: '@moonshot-ai/kimi-code' }],
+  ]);
+  assert.equal(sug(a, 'entry-dup').recommended, false);
+  assert.deepEqual(acts(a, 'protect'), [['export.protect-list', { scanId: s.id }]]);
+  assert.deepEqual(acts(a, 'reuse').map(x => x[0]), ['launch.version-center', 'launch.orcaterm', 'launch.procexp', 'open.storage-sense']);
+  assert.deepEqual(acts(a, 'cache-a').map(x => x[0]), ['cache.npm-clean', 'cache.pip-purge']);
+  assert.deepEqual(acts(a, 'cache-b'), [
+    ...s.sections.space.data.buildDirs.map(b => ['build.quarantine', { path: b.path }]),
+    ['codex.quarantine-old', {}], ['cache.uv-prune', {}], ['cache.pnpm-prune', { store: 'c' }], ['cache.pnpm-prune', { store: 'e' }],
+  ]);
+  // WizTree 未装 -> 安装；Process Explorer 已装 -> 直接打开
+  assert.deepEqual(acts(a, 'tools').map(x => x[0]), ['tools.install-wiztree', 'launch.procexp']);
+  const paneUrl = config.managementTools.find(t => t.id === 'pane').release;
+  assert.deepEqual(acts(a, 'pane'), [['pane.trial-checklist', {}], ['open.url', { url: paneUrl }]]);
+  assert.ok(a.suggestions.every(x => x.actions.every(y => y.available === true)), '样例里所有目标都存在，动作都应可用');
+  assert.equal(a.headline, '先复用你已经拥有的管理工具，修正失效入口、保护未提交工作；不要先做全局清理，也不必立即安装 Pane。');
+  assert.ok(a.conclusions.length >= 3 && a.conclusions.length <= 6);
+  assert.match(a.conclusions[0], /^没有紧迫的磁盘空间压力。C 盘剩余约 1,351 GiB/);
+  assert.ok(a.conclusions.some(c => c.includes('43.11 GiB')));
+});
+
+test('建议里的动作 id 与参数必须被动作目录接受，可用性判断一致', () => {
+  const C = require('../src/actions/catalog');
+  const s = sample();
+  const a = A.analyze(s, config);
+  for (const x of a.suggestions.flatMap(y => y.actions)) {
+    const def = C.get(x.actionId);
+    assert.ok(def, `动作目录里没有 ${x.actionId}`);
+    assert.doesNotThrow(() => def.normalize(x.params), `${x.actionId} 参数 ${JSON.stringify(x.params)}`);
+    assert.equal(C.checkAvailable(x.actionId, x.params, s, config).ok, x.available, `${x.actionId} 可用性不一致`);
+    assert.equal(A.ACTION_RISK[x.actionId], def.risk, `${x.actionId} 风险不一致`);
+  }
+});
+
+test('coverage 汇总所有区块限制并去重，分析是纯函数', () => {
+  const s = sample();
+  const before = JSON.stringify(s);
+  const a = A.analyze(s, config);
+  assert.equal(JSON.stringify(s), before, '不得修改输入');
+  for (const id of A.SECTION_IDS) for (const l of s.sections[id].limits) assert.ok(a.coverage.includes(l), l);
+  assert.equal(new Set(a.coverage).size, a.coverage.length);
+  assert.ok(a.coverage.some(c => /Git 明细列出 14 个工作副本/.test(c)));
+  const b = A.analyze(s, config);
+  delete a.generatedAt; delete b.generatedAt;
+  assert.deepEqual(a, b, '同一输入结果一致');
+  assert.ok(a.keep.some(k => k.items.some(i => i.includes('E:\\codex\\vpn-wt-mode-heal'))));
+});
+
+test('降级：任一区块 error/skipped/缺失时仍能产出并在 coverage 写明', () => {
+  for (const id of A.SECTION_IDS) {
+    for (const mode of ['error', 'skipped', 'missing']) {
+      const s = sample();
+      if (mode === 'missing') delete s.sections[id];
+      else s.sections[id] = { status: mode, data: mode === 'error' ? { junk: true } : null, evidence: [], limits: [], errors: [{ step: 'collector', message: 'boom' }] };
+      const a = A.analyze(s, config);
+      // Agent 区块缺失时没有重复安装可列，少一个暂缓项
+      assert.equal(a.suggestions.length, id === 'agents' ? 7 : 8, `${id}/${mode}`);
+      assert.ok(a.conclusions.length >= 3 && a.conclusions.length <= 6, `${id}/${mode}`);
+      assert.ok(a.coverage.some(c => c.includes(`「${A.SECTION_TITLES[id]}」本次未采集`)), `${id}/${mode} coverage`);
+    }
+  }
+  const s = sample();
+  s.sections.agents = { status: 'error', data: null, evidence: [], limits: [], errors: [{ step: 'collector', message: 'boom' }] };
+  const a = A.analyze(s, config);
+  assert.equal(a.counts.brokenEntries, null);
+  assert.equal(sug(a, 'entry').recommended, false);
+  assert.ok(byId(a, 'dirty-repos'), '其他区块的发现不受影响');
+  assert.ok(a.coverage.some(c => c.includes('采集失败：boom')));
+
+  const t = sample();
+  t.sections.space = { status: 'skipped', data: null, evidence: [], limits: [], errors: [] };
+  const b = A.analyze(t, config);
+  assert.equal(b.counts.tierABytes, null, '未采集不能记成 0');
+  assert.ok(sug(b, 'cache-a').actions.every(x => !x.available && /未采集/.test(x.reason)));
+
+  for (const bad of [null, undefined, {}, { sections: null }, 'x']) {
+    const c = A.analyze(bad, config);
+    assert.equal(c.suggestions.length, 7);
+    assert.ok(c.coverage.length >= 6);
+  }
+  assert.doesNotThrow(() => A.analyze(sample(), undefined));
+});
+
+test('边界：部分完成、未知大小、下界与脏数据', () => {
+  const s = sample();
+  s.sections.git.status = 'partial';
+  s.sections.git.errors = [{ step: 'status E:\\x', message: 'timeout' }];
+  const a = A.analyze(s, config);
+  assert.ok(a.coverage.some(c => /「项目、Git 与 Worktree」部分完成/.test(c)));
+
+  // 所有空间统计都未知：A 级不能说成 0
+  const u = sample();
+  for (const t of u.sections.space.data.targets) {
+    t.allocatedBytes = null; t.complete = false;
+    for (const p of t.parts) { p.allocatedBytes = null; p.complete = false; }
+  }
+  const b = A.analyze(u, config);
+  assert.match(sug(b, 'cache-a').summary, /合计大小未知/);
+  assert.doesNotMatch(byId(b, 'cache-tier-a').title, /0\.00 GiB/);
+
+  // npm 内容缓存扫描未完成：只能说「至少」
+  const l = sample();
+  const npm = l.sections.space.data.targets.find(t => t.id === 'npm-cache');
+  npm.complete = false; npm.parts[0].complete = false; npm.parts[0].truncatedReason = 'time-budget';
+  const c = A.analyze(l, config);
+  assert.match(byId(c, 'cache-tier-a').title, /至少 43\.11 GiB/);
+  assert.ok(byId(c, 'scan-incomplete-npm-cache'));
+
+  // 脏数据不抛异常
+  const g = sample();
+  g.sections.system.data = { volumes: 'x', sharedDiskGroups: [['E:'], null] };
+  g.sections.agents.data = { cli: {}, managementTools: [null, { id: 'pane' }] };
+  g.sections.space.data = { targets: [null, 1, { id: 'pip-cache', tier: 'A', parts: 'x' }], buildDirs: [{}], codexStandalone: { versions: [null] } };
+  assert.doesNotThrow(() => A.analyze(g, config));
+});
+
+test('边界：磁盘压力只在第一轮缓存所在盘偏低时才推荐清理', () => {
+  const j = sample();
+  const vj = j.sections.system.data.volumes.find(v => v.letter === 'J:');
+  vj.freeBytes = 20 * U.GiB; vj.freePct = 2.1;
+  const a = A.analyze(j, config);
+  assert.equal(byId(a, 'disk-low-J:').severity, 'medium');
+  assert.equal(sug(a, 'cache-a').recommended, false, '缓存在 C 盘，清理缓解不了 J 盘');
+  assert.doesNotMatch(sug(a, 'cache-a').rationale, /磁盘宽裕/);
+
+  const c = sample();
+  const vc = c.sections.system.data.volumes.find(v => v.letter === 'C:');
+  vc.freeBytes = 30 * U.GiB; vc.freePct = 1.6;
+  const b = A.analyze(c, config);
+  assert.ok(byId(b, 'disk-low-C:'));
+  assert.equal(sug(b, 'cache-a').recommended, true);
+  assert.match(b.headline, /磁盘空间偏低/);
+});
+
+test('边界：入口无问题时不推荐治理；采集层标为 low 的多份安装沿用 low', () => {
+  const s = sample();
+  for (const a of s.sections.agents.data.cli) {
+    a.issues = a.issues.filter(i => i.code !== 'broken-wrapper' && i.code !== 'multiple-installs');
+    if (a.status === 'broken') a.status = 'ok';
+  }
+  s.sections.agents.data.extraCommands = [];
+  const a = A.analyze(s, config);
+  const e = sug(a, 'entry');
+  assert.equal(e.recommended, false);
+  assert.match(e.summary, /无需处理/);
+  assert.ok(!e.actions.some(x => x.actionId.startsWith('entry.')));
+
+  const t = sample();
+  t.sections.agents.data.cli.find(x => x.id === 'kimi').issues[0].severity = 'low';
+  const b = A.analyze(t, config);
+  assert.equal(byId(b, 'entry-multi-kimi').severity, 'low');
+  assert.equal(b.counts.findingsMedium, 1);
+  // 仍为可移除的重复安装生成移除动作（在暂缓项里）
+  assert.ok(sug(b, 'entry-dup').actions.some(x => x.actionId === 'entry.remove-duplicate' && x.params.packageName === '@moonshot-ai/kimi-code'));
+
+  // 只剩 low 级旧版残留：给出动作但不推荐，核心建议不说「修正失效入口」
+  const u = sample();
+  for (const a2 of u.sections.agents.data.cli) {
+    a2.issues = a2.issues.filter(i => i.code !== 'broken-wrapper');
+    if (a2.status === 'broken') a2.status = 'ok';
+  }
+  u.sections.agents.data.extraCommands = [];
+  u.sections.agents.data.cli.find(x => x.id === 'kimi').issues[0].severity = 'low';
+  const c = A.analyze(u, config);
+  assert.equal(sug(c, 'entry').recommended, false);
+  assert.match(sug(c, 'entry').summary, /另有多份安装/);
+  assert.doesNotMatch(c.headline, /修正失效入口|厘清重复入口/);
+});
+
+test('边界：进程组超过阈值给 info，Worktree 未全部有改动时措辞不同', () => {
+  const s = sample();
+  s.sections.processes.data.groups[0].privateBytes = 4096 * U.MiB;
+  const a = A.analyze(s, config);
+  const f = byId(a, 'process-group-large-codex');
+  assert.equal(f.severity, 'info');
+  assert.equal(f.category, 'process');
+
+  const t = sample();
+  t.sections.git.data.summary.linkedWorktrees = 6;
+  const b = A.analyze(t, config);
+  assert.doesNotMatch(byId(b, 'linked-worktrees-dirty').title, /全部/);
+});
+
+test('分级合计：下界与未知不能显示成精确值或 0', () => {
+  const R = require('../src/report');
+  // pip 无权读取：A 级只剩 npm 已知，合计是下界
+  const s = sample();
+  const pip = s.sections.space.data.targets.find(t => t.id === 'pip-cache');
+  Object.assign(pip, { complete: false, denied: 1, allocatedBytes: 0 });
+  const a = A.analyze(s, config);
+  const [TA] = a.cleanup.tiers;
+  assert.equal(a.counts.tierALowerBound, true);
+  assert.ok(TA.items.find(i => i.id === 'pip-cache').unknown);
+  assert.ok(a.counts.tierABytes > 0);
+  assert.match(R.renderMarkdown({ ...s, analysis: a }, config), /第一轮候选：至少 /);
+
+  // npm 与 pip 都未知：合计为 null（未知），不是 0
+  const t = sample();
+  for (const x of t.sections.space.data.targets) {
+    if (x.id === 'pip-cache') Object.assign(x, { complete: false, denied: 1, allocatedBytes: 0 });
+    if (x.id === 'npm-cache') for (const p of x.parts) Object.assign(p, { complete: false, denied: 1, allocatedBytes: 0 });
+  }
+  const b = A.analyze(t, config);
+  assert.equal(b.counts.tierABytes, null);
+  assert.match(R.renderMarkdown({ ...t, analysis: b }, config), /第一轮候选：合计大小未知/);
+
+  // 旧 Codex 有一个版本大小未知：B 级合计只能是下界
+  const u = sample();
+  const old = u.sections.space.data.codexStandalone.versions.find(v => !v.keep);
+  old.allocatedBytes = null;
+  const c = A.analyze(u, config);
+  assert.equal(c.counts.tierBLowerBound, true);
+  assert.equal(c.cleanup.tiers[1].items.find(i => i.id === 'codex-old-versions').lowerBound, true);
+  assert.match(R.renderMarkdown({ ...u, analysis: c }, config), /第二轮条件性候选：至少 /);
+});

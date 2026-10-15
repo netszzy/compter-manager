@@ -1,0 +1,792 @@
+'use strict';
+// 动作层：生命周期闸门、保护规则、隔离/回滚/永久删除、缓存命令。
+// 全部在 .tmp/test-actions 夹具 + 打桩 runner 上运行；打桩对任何未预期的外部调用直接报错，保证不会触达真实目标。
+// 唯一真实的外部调用是 findLockers / managerBusy 的只读查询（Restart Manager、Win32_Process）。
+
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const fsp = fs.promises;
+const os = require('os');
+const path = require('path');
+const U = require('../src/util');
+const A = require('../src/actions');
+const G = require('../src/actions/guard');
+const Q = require('../src/actions/quarantine');
+const H = require('../src/actions/_util');
+const catalog = require('../src/actions/catalog');
+
+const ROOT = path.join(U.DIRS.tmp, 'test-actions', `run-${process.pid}-${U.randomId(3)}`);
+const BASE_CONFIG = U.loadConfig();
+const T0 = Date.parse('2026-10-15T04:00:00.000Z');
+
+test.after(() => {
+  fs.rmSync(ROOT, { recursive: true, force: true });
+  try { fs.rmdirSync(path.dirname(ROOT)); } catch { /* 还有其他运行的夹具，保留 */ }
+});
+
+let seq = 0;
+async function caseDir(name) {
+  const d = path.join(ROOT, `${++seq}-${name}`);
+  await fsp.mkdir(d, { recursive: true });
+  return d;
+}
+
+const clone = v => JSON.parse(JSON.stringify(v));
+
+function scanOf(sections = {}, id = '20261015-120000') {
+  const out = {};
+  for (const k of ['system', 'processes', 'devenv', 'agents', 'git', 'space']) {
+    out[k] = sections[k]
+      ? { status: 'ok', data: sections[k], evidence: [], limits: [], errors: [] }
+      : { status: 'skipped', data: null, evidence: [], limits: [], errors: [] };
+  }
+  return { schema: 1, id, startedAt: '2026-10-15T04:00:00.000Z', finishedAt: new Date().toISOString(), sections: out, analysis: null };
+}
+
+function stubRunner(handler) {
+  const calls = [];
+  const fn = async (file, args = [], opts = {}) => {
+    calls.push({ file, args: [...args], cwd: opts.cwd || null });
+    const r = handler ? await handler(file, args, opts) : null;
+    if (!r) throw new Error(`打桩：未预期的外部命令 ${file} ${args.join(' ')}`);
+    return { code: 0, stdout: '', stderr: '', error: null, timedOut: false, truncated: false, ms: 1, ...r };
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+function stubGit({ toplevel = null } = {}) {
+  const calls = [];
+  const fn = async (dir, args) => {
+    calls.push({ dir, args: [...args] });
+    if (args[0] === 'rev-parse') return toplevel ? { code: 0, stdout: `${toplevel(dir)}\n`, stderr: '' } : { code: 128, stdout: '', stderr: 'fatal: not a git repository' };
+    if (args[0] === 'ls-files') return { code: 0, stdout: '', stderr: '' };
+    if (args[0] === 'check-ignore') return { code: 0, stdout: '', stderr: '' };
+    throw new Error(`打桩：未预期的 git ${args.join(' ')}`);
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+const quietGuard = () => ({
+  managerBusy: async () => ({ busy: false, pids: [], procs: [], error: null }),
+  findLockers: async files => ({ ok: true, lockers: [], checked: files.length, total: files.length, sampled: false, note: null, error: null }),
+  processesUnder: async () => ({ ok: true, processes: [], unknownExe: 0, error: null }),
+});
+
+async function pwshJsonStub(script) {
+  if (script.includes('Get-Command -Name $env:CM_CMD')) return { ok: true, data: { paths: [] }, error: null };
+  throw new Error('打桩：未预期的 pwshJson 调用');
+}
+
+function depsFor(dir, over = {}) {
+  return {
+    config: clone(BASE_CONFIG),
+    scan: null,
+    dirs: { actions: path.join(dir, 'logs', 'actions'), reports: path.join(dir, 'reports') },
+    run: stubRunner(), runShim: stubRunner(), pwsh: stubRunner(),
+    pwshJson: pwshJsonStub, git: stubGit(), guard: quietGuard(),
+    ...over,
+  };
+}
+
+const mkio = () => {
+  const lines = [];
+  return { lines, log: l => lines.push(String(l)) };
+};
+
+async function writeFile(p, text = 'x') {
+  await fsp.mkdir(path.dirname(p), { recursive: true });
+  await fsp.writeFile(p, text);
+}
+
+// ---------- 夹具 ----------
+
+async function npmFixture(dir, { onClean } = {}) {
+  const nodeDir = path.join(dir, 'nodejs');
+  const npmCmd = path.join(nodeDir, 'npm.cmd');
+  await writeFile(npmCmd, '@echo off\r\nrem fixture\r\n');
+  const cache = path.join(dir, 'npm-cache');
+  const cacache = path.join(cache, '_cacache');
+  const npx = path.join(cache, '_npx');
+  await writeFile(path.join(cacache, 'content-v2', 'sha512', 'aa', 'blob'), Buffer.alloc(64 * 1024, 1));
+  await writeFile(path.join(npx, 'keep', 'package.json'), '{}');
+  const scan = scanOf({
+    devenv: { tools: [{ id: 'node', found: true, path: path.join(nodeDir, 'node.exe') }, { id: 'npm', found: true, path: npmCmd }] },
+    space: {
+      targets: [{
+        id: 'npm-cache', name: 'npm 缓存', path: cache, exists: true, category: 'cache', tier: 'A',
+        allocatedBytes: 200000, complete: true, externalHardlinkBytes: null,
+        parts: [
+          { id: 'npm-cacache', name: 'npm 内容缓存 _cacache', path: cacache, tier: 'A', allocatedBytes: 131072, complete: true },
+          { id: 'npm-npx', name: 'npx 缓存 _npx', path: npx, tier: 'B', allocatedBytes: 4096, complete: true },
+        ],
+      }],
+    },
+  });
+  const runShim = stubRunner(async (file, args) => {
+    const line = args.join(' ');
+    if (line === 'config get cache') return { stdout: `${cache}\r\n` };
+    if (line === 'cache clean --force') {
+      if (onClean) await onClean();
+      await fsp.rm(cacache, { recursive: true, force: true });
+      return { stdout: 'npm warn using --force Recommended protections disabled.\n' };
+    }
+    if (line === '--version') return { stdout: '11.19.0\n' };
+    return null;
+  });
+  return { npmCmd, cache, cacache, npx, scan, runShim };
+}
+
+const CMD_SHIM = rel => [
+  '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0',
+  'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"', ')',
+  `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${rel.replace(/\//g, '\\')}" %*`, '',
+].join('\r\n');
+const SH_SHIM = rel => `#!/bin/sh\nbasedir=$(dirname "$(echo "$0" | sed -e 's,\\\\,/,g')")\nif [ -x "$basedir/node" ]; then\n  exec "$basedir/node"  "$basedir/${rel}" "$@"\nelse\n  exec node  "$basedir/${rel}" "$@"\nfi\n`;
+const PS_SHIM = rel => `$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent\n$exe=""\nif (Test-Path "$basedir/node$exe") {\n  & "$basedir/node$exe"  "$basedir/${rel}" $args\n} else {\n  & "node$exe"  "$basedir/${rel}" $args\n}\n`;
+
+async function wrapperFixture(dir) {
+  const bin = path.join(dir, 'pnpm', 'bin');
+  const rel = 'node_modules/@google/gemini-cli/bundle/gemini.js';
+  await writeFile(path.join(bin, 'gemini.cmd'), CMD_SHIM(rel));
+  await writeFile(path.join(bin, 'gemini'), SH_SHIM(rel));
+  // 目标仍存在的包装器必须保留
+  await writeFile(path.join(bin, 'alive', 'gemini.js'), '// alive');
+  await writeFile(path.join(bin, 'gemini.ps1'), PS_SHIM('alive/gemini.js'));
+  const missing = path.join(bin, ...rel.split('/'));
+  const scan = scanOf({
+    agents: {
+      cli: [{
+        id: 'gemini', name: 'Gemini CLI', command: 'gemini', status: 'broken', primary: path.join(bin, 'gemini.cmd'),
+        version: null, resolutions: [{
+          path: path.join(bin, 'gemini.cmd'), dir: bin, ext: '.cmd', pathIndex: 1, shells: ['cmd'], kind: 'wrapper',
+          manager: 'pnpm', wrapperTarget: missing, targetExists: false, packageName: '@google/gemini-cli', packageVersion: null,
+        }], issues: [], installs: [],
+      }],
+      pathDirs: [{ index: 1, dir: bin, scope: 'user', exists: true }],
+    },
+  });
+  return { bin, missing, scan };
+}
+
+// ---------- 目录与一致性 ----------
+
+test('listActions：23 个动作与分析层 id/风险一致，带可用性与实例', async () => {
+  const dir = await caseDir('list');
+  const fx = await wrapperFixture(dir);
+  const out = await A.listActions(fx.scan, clone(BASE_CONFIG));
+  assert.equal(out.scanId, fx.scan.id);
+  assert.equal(out.actions.length, 23);
+  const analysis = require('../src/analysis');
+  for (const a of out.actions) {
+    assert.equal(analysis.ACTION_RISK[a.id], a.risk, `风险不一致：${a.id}`);
+    assert.equal(typeof a.available.ok, 'boolean', a.id);
+  }
+  const byId = new Map(out.actions.map(a => [a.id, a]));
+  const wq = byId.get('entry.quarantine-wrapper');
+  assert.equal(wq.available.ok, true);
+  assert.deepEqual(wq.instances.map(i => [i.params.command, i.confirmPhrase]), [['gemini', '隔离 gemini 失效入口']]);
+  assert.equal(byId.get('quarantine.purge').available.ok, true, '永久删除按需使用');
+  assert.equal(byId.get('build.quarantine').available.ok, false, '没有构建目录时不可用');
+  assert.equal(byId.get('cache.npm-clean').requiresConfirm, true);
+  assert.equal(byId.get('launch.orcaterm').requiresConfirm, false);
+});
+
+// ---------- 生命周期闸门 ----------
+
+test('cache.npm-clean：打桩 runner 断言确切命令与参数，执行后重新测量并留记录', async () => {
+  const dir = await caseDir('npm');
+  const fx = await npmFixture(dir);
+  const d = depsFor(dir, { scan: fx.scan, runShim: fx.runShim });
+  const plan = await A.createPlan('cache.npm-clean', {}, d);
+  assert.equal(plan.blocked, false, JSON.stringify(plan.prechecks));
+  assert.equal(plan.confirmPhrase, '清理 npm 内容缓存');
+  assert.equal(plan.expectedGainBytes, 131072, '取 _cacache 的 allocatedBytes，不含 _npx');
+  assert.match(plan.backup, /可重新下载，不等于能逐字节恢复/);
+  assert.deepEqual(plan.commands.map(c => [c.file, c.args]), [[fx.npmCmd, ['cache', 'clean', '--force']]]);
+  const saved = await U.readJson(path.join(d.dirs.actions, 'plans', `${plan.planId}.json`));
+  assert.equal(saved.actionId, 'cache.npm-clean');
+  assert.equal(saved.title, '清理 npm 内容缓存');
+
+  const io = mkio();
+  const rec = await A.executePlan(plan.planId, '清理 npm 内容缓存', io, d);
+  assert.equal(rec.status, 'succeeded', JSON.stringify(rec.verify));
+  const cleans = fx.runShim.calls.filter(c => c.args[0] === 'cache');
+  assert.equal(cleans.length, 1);
+  assert.equal(cleans[0].file, fx.npmCmd);
+  assert.deepEqual(cleans[0].args, ['cache', 'clean', '--force']);
+  assert.equal(d.run.calls.length, 0, '.cmd 入口只能经 runShim');
+  assert.ok(!fs.existsSync(fx.cacache));
+  assert.ok(fs.existsSync(fx.npx), '_npx 不在范围内');
+  assert.ok(rec.verify.checks.some(c => c.name === '重新测量' && c.ok));
+  assert.ok(io.lines.some(l => l.includes('$ npm cache clean --force')));
+  const onDisk = await A.getExecution(rec.id, d);
+  assert.equal(onDisk.status, 'succeeded');
+  assert.equal(onDisk.plan.planId, plan.planId, '记录含计划快照');
+  assert.ok(onDisk.lines.length > 0);
+  assert.deepEqual((await A.history(d)).map(r => r.id), [rec.id]);
+  assert.equal(A.lockState().locked, false);
+  await assert.rejects(A.executePlan(plan.planId, '清理 npm 内容缓存', mkio(), d), /计划不存在/, '计划只能用一次');
+});
+
+test('确认短语不符被拒，且不执行任何命令、不留执行记录', async () => {
+  const dir = await caseDir('confirm');
+  const fx = await npmFixture(dir);
+  const d = depsFor(dir, { scan: fx.scan, runShim: fx.runShim });
+  const plan = await A.createPlan('cache.npm-clean', {}, d);
+  for (const bad of ['', '清理npm内容缓存', '清理 npm 内容缓存 ', '清理 NPM 内容缓存']) {
+    await assert.rejects(A.executePlan(plan.planId, bad, mkio(), d), e => e.code === 'CONFIRM_MISMATCH');
+  }
+  assert.equal(fx.runShim.calls.filter(c => c.args[0] === 'cache').length, 0);
+  assert.ok(fs.existsSync(fx.cacache));
+  assert.deepEqual(await A.history(d), []);
+});
+
+test('过期计划被拒', async () => {
+  const dir = await caseDir('expired');
+  const fx = await npmFixture(dir);
+  let now = T0;
+  const d = depsFor(dir, { scan: fx.scan, runShim: fx.runShim, now: () => now });
+  const plan = await A.createPlan('cache.npm-clean', {}, d);
+  assert.equal(Date.parse(plan.expiresAt) - Date.parse(plan.createdAt), BASE_CONFIG.thresholds.planTtlSeconds * 1000);
+  now = Date.parse(plan.expiresAt) + 1;
+  await assert.rejects(A.executePlan(plan.planId, '清理 npm 内容缓存', mkio(), d), e => e.code === 'EXPIRED' && /过期/.test(e.message));
+  assert.ok(fs.existsSync(fx.cacache));
+});
+
+test('fingerprint 漂移被拒：计划后包装器被改动', async () => {
+  const dir = await caseDir('drift');
+  const fx = await wrapperFixture(dir);
+  const d = depsFor(dir, { scan: fx.scan });
+  const plan = await A.createPlan('entry.quarantine-wrapper', { command: 'gemini' }, d);
+  assert.equal(plan.blocked, false);
+  const old = new Date(Date.now() - 3600 * 1000);
+  fs.utimesSync(path.join(fx.bin, 'gemini.cmd'), old, old);
+  await assert.rejects(A.executePlan(plan.planId, '隔离 gemini 失效入口', mkio(), d), /现场已变化，请重新生成计划/);
+  assert.ok(fs.existsSync(path.join(fx.bin, 'gemini.cmd')), '没有改名');
+  assert.equal(A.lockState().locked, false);
+});
+
+test('blocked 计划被拒：包管理器正在运行', async () => {
+  const dir = await caseDir('blocked');
+  const fx = await npmFixture(dir);
+  const guard = { ...quietGuard(), managerBusy: async () => ({ busy: true, pids: [4242], procs: [{ pid: 4242, name: 'node.exe' }], error: null }) };
+  const d = depsFor(dir, { scan: fx.scan, runShim: fx.runShim, guard });
+  const plan = await A.createPlan('cache.npm-clean', {}, d);
+  assert.equal(plan.blocked, true);
+  const busy = plan.prechecks.find(c => c.name.includes('没有正在运行'));
+  assert.equal(busy.ok, false);
+  assert.equal(busy.blocking, true);
+  await assert.rejects(A.executePlan(plan.planId, '清理 npm 内容缓存', mkio(), d), e => e.code === 'BLOCKED');
+  assert.equal(fx.runShim.calls.filter(c => c.args[0] === 'cache').length, 0);
+  assert.equal(A.lockState().locked, false);
+
+  // 有进程从缓存目录运行（如 uvx 环境）同样阻断
+  const guard2 = { ...quietGuard(), processesUnder: async () => ({ ok: true, processes: [{ pid: 77, name: 'python.exe', exePath: path.join(fx.cacache, 'python.exe') }], unknownExe: 0, error: null }) };
+  const p2 = await A.createPlan('cache.npm-clean', {}, { ...d, guard: guard2 });
+  assert.equal(p2.blocked, true);
+  assert.ok(p2.prechecks.some(c => c.name.includes('缓存目录') && !c.ok && c.detail.includes('python.exe(77)')));
+});
+
+test('执行成功但核验未通过：状态 verify-failed，错误里列出未通过的检查', async () => {
+  const dir = await caseDir('verify-failed');
+  const fx = await npmFixture(dir);
+  const runShim = stubRunner(async (file, args) => (args[0] === '--version' ? { code: 1, stderr: 'boom' } : fx.runShim(file, args)));
+  const d = depsFor(dir, { scan: fx.scan, runShim });
+  const plan = await A.createPlan('cache.npm-clean', {}, d);
+  const rec = await A.executePlan(plan.planId, '清理 npm 内容缓存', mkio(), d);
+  assert.equal(rec.status, 'verify-failed');
+  assert.match(rec.error, /执行后核验未通过：npm 仍可运行/);
+  assert.equal((await A.getExecution(rec.id, d)).status, 'verify-failed');
+  assert.equal(A.lockState().locked, false);
+});
+
+test('互斥锁：执行异常写入失败记录并释放锁；执行中另一个变更被拒；跨进程锁文件', async () => {
+  const dir = await caseDir('mutex');
+  // 1) 执行阶段抛异常
+  const fx = await npmFixture(dir, { onClean: async () => { throw new Error('模拟崩溃'); } });
+  const d = depsFor(dir, { scan: fx.scan, runShim: fx.runShim });
+  const p1 = await A.createPlan('cache.npm-clean', {}, d);
+  const r1 = await A.executePlan(p1.planId, '清理 npm 内容缓存', mkio(), d);
+  assert.equal(r1.status, 'failed');
+  assert.match(r1.error, /执行异常：模拟崩溃/);
+  assert.equal((await A.getExecution(r1.id, d)).status, 'failed', '异常也写进记录');
+  assert.equal(A.lockState().locked, false);
+  assert.ok(!fs.existsSync(path.join(d.dirs.actions, '.lock')));
+
+  // 2) 执行中的第二个变更被拒
+  const dir2 = await caseDir('mutex2');
+  let release;
+  const gate = new Promise(r => { release = r; });
+  let entered;
+  const inside = new Promise(r => { entered = r; });
+  const fx2 = await npmFixture(dir2, { onClean: async () => { entered(); await gate; } });
+  const d2 = depsFor(dir2, { scan: fx2.scan, runShim: fx2.runShim });
+  const pa = await A.createPlan('cache.npm-clean', {}, d2);
+  const pb = await A.createPlan('cache.npm-clean', {}, d2);
+  const running = A.executePlan(pa.planId, '清理 npm 内容缓存', mkio(), d2);
+  await inside;
+  assert.equal(A.lockState().locked, true);
+  assert.ok(fs.existsSync(path.join(d2.dirs.actions, '.lock')));
+  await assert.rejects(A.executePlan(pb.planId, '清理 npm 内容缓存', mkio(), d2), e => e.code === 'BUSY');
+  release();
+  assert.equal((await running).status, 'succeeded');
+  assert.equal(A.lockState().locked, false);
+  assert.ok(!fs.existsSync(path.join(d2.dirs.actions, '.lock')));
+
+  // 3) 另一个仍存活进程持有的锁文件 → 拒绝；已退出进程留下的锁 → 接管
+  const dir3 = await caseDir('mutex3');
+  const fx3 = await npmFixture(dir3);
+  const d3 = depsFor(dir3, { scan: fx3.scan, runShim: fx3.runShim });
+  const lockFile = path.join(d3.dirs.actions, '.lock');
+  await writeFile(lockFile, JSON.stringify({ pid: process.ppid, token: 'other', title: '另一个实例' }));
+  const pc = await A.createPlan('cache.npm-clean', {}, d3);
+  await assert.rejects(A.executePlan(pc.planId, '清理 npm 内容缓存', mkio(), d3), e => e.code === 'BUSY');
+  assert.ok(fs.existsSync(fx3.cacache));
+  await writeFile(lockFile, JSON.stringify({ pid: 2147483644, token: 'dead' }));
+  const rc = await A.executePlan(pc.planId, '清理 npm 内容缓存', mkio(), d3);
+  assert.equal(rc.status, 'succeeded');
+  assert.ok(!fs.existsSync(lockFile));
+
+  // PID 被系统复用：锁里登记的进程启动时间与现在占用该 PID 的进程对不上，按陈旧锁接管
+  await writeFile(fx3.cacache + path.sep + 'again.bin', 'x');
+  await writeFile(lockFile, JSON.stringify({ pid: process.ppid, procStart: 1000, token: 'reused', title: '崩溃前的实例' }));
+  const d4 = { ...d3, processStartMs: async pid => (pid === process.ppid ? Date.now() - 60000 : null) };
+  const pd = await A.createPlan('cache.npm-clean', {}, d4);
+  const rd = await A.executePlan(pd.planId, '清理 npm 内容缓存', mkio(), d4);
+  assert.equal(rd.status, 'succeeded', 'PID 复用的旧锁不应锁死后续动作');
+  // 启动时间一致：确实是另一个活着的实例，必须拒绝
+  await writeFile(lockFile, JSON.stringify({ pid: process.ppid, procStart: 5000000, token: 'live', title: '另一个实例' }));
+  const d5 = { ...d3, processStartMs: async () => 5000000 + 1200 };
+  const pe = await A.createPlan('cache.npm-clean', {}, d5);
+  await assert.rejects(A.executePlan(pe.planId, '清理 npm 内容缓存', mkio(), d5), e => e.code === 'BUSY');
+  fs.rmSync(lockFile, { force: true });
+});
+
+// ---------- 入口治理 ----------
+
+test('entry.quarantine-wrapper：夹具上只改名目标缺失的包装器，回滚遇占用拒绝，之后可恢复', async () => {
+  const dir = await caseDir('wrapper');
+  const fx = await wrapperFixture(dir);
+  const d = depsFor(dir, { scan: fx.scan });
+  const before = fs.readFileSync(path.join(fx.bin, 'gemini.cmd'), 'utf8');
+  const plan = await A.createPlan('entry.quarantine-wrapper', { command: 'gemini' }, d);
+  assert.equal(plan.risk, 'low');
+  assert.equal(plan.tier, null);
+  assert.deepEqual(plan.targets.map(t => path.basename(t.path)), ['gemini', 'gemini.cmd']);
+  assert.ok(plan.keep.some(k => k.includes('gemini.ps1') && k.includes('目标仍存在')));
+  const rec = await A.executePlan(plan.planId, '隔离 gemini 失效入口', mkio(), d);
+  assert.equal(rec.status, 'succeeded', JSON.stringify(rec.verify));
+  for (const n of ['gemini', 'gemini.cmd']) {
+    assert.ok(!fs.existsSync(path.join(fx.bin, n)));
+    assert.ok(fs.existsSync(path.join(fx.bin, `${n}${Q.WRAPPER_TAG}`)));
+  }
+  assert.ok(fs.existsSync(path.join(fx.bin, 'gemini.ps1')));
+  assert.equal(rec.undo.renames.length, 2);
+
+  await assert.rejects(A.rollback(rec.id, '回滚', mkio(), d), e => e.code === 'CONFIRM_MISMATCH');
+  const phrase = `回滚 ${rec.id.slice(0, 6)}`;
+  await writeFile(path.join(fx.bin, 'gemini.cmd'), 'new');
+  const blocked = await A.rollback(rec.id, phrase, mkio(), d);
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.summary, /原名已被占用/);
+  assert.equal((await A.getExecution(rec.id, d)).rollback.status, 'failed');
+  assert.ok(fs.existsSync(path.join(fx.bin, `gemini${Q.WRAPPER_TAG}`)), '整体拒绝，没有部分恢复');
+
+  await fsp.unlink(path.join(fx.bin, 'gemini.cmd'));
+  const ok = await A.rollback(rec.id, phrase, mkio(), d);
+  assert.equal(ok.ok, true, ok.summary);
+  assert.equal(fs.readFileSync(path.join(fx.bin, 'gemini.cmd'), 'utf8'), before);
+  assert.ok(fs.existsSync(path.join(fx.bin, 'gemini')));
+  const after = await A.getExecution(rec.id, d);
+  assert.equal(after.rolledBack, true);
+  assert.equal(after.rollback.status, 'succeeded');
+  await assert.rejects(A.rollback(rec.id, phrase, mkio(), d), e => e.code === 'ROLLED_BACK');
+  assert.equal(A.lockState().locked, false);
+});
+
+test('entry.reinstall：失效包装器排在 PATH 前面时阻断；隔离后可安装，回滚执行 npm uninstall', async () => {
+  const dir = await caseDir('reinstall');
+  const fx = await wrapperFixture(dir);
+  const npmCmd = path.join(dir, 'nodejs', 'npm.cmd');
+  await writeFile(npmCmd, '@echo off\r\n');
+  const prefix = path.join(dir, 'npm-global');
+  await fsp.mkdir(prefix, { recursive: true });
+  const scan = clone(fx.scan);
+  scan.sections.devenv = { status: 'ok', data: { tools: [{ id: 'node', found: true, path: path.join(dir, 'nodejs', 'node.exe') }, { id: 'npm', found: true, path: npmCmd }] }, evidence: [], limits: [], errors: [] };
+  scan.sections.agents.data.pathDirs.push({ index: 3, dir: prefix, scope: 'user', exists: true });
+  let installed = false;
+  const runShim = stubRunner(async (file, args) => {
+    const line = args.join(' ');
+    if (line === 'prefix -g') return { stdout: `${prefix}\n` };
+    if (line === 'ls -g @google/gemini-cli --depth=0 --json') {
+      return { stdout: JSON.stringify(installed ? { dependencies: { '@google/gemini-cli': { version: '0.9.0' } } } : {}) };
+    }
+    if (line === 'install -g @google/gemini-cli') { installed = true; await writeFile(path.join(prefix, 'gemini.cmd'), '@echo off'); return { stdout: 'added 1 package' }; }
+    if (file.endsWith('gemini.cmd') && line === '--version') return { stdout: '0.9.0\n' };
+    if (line === 'uninstall -g @google/gemini-cli') { installed = false; return { stdout: 'removed 1 package' }; }
+    return null;
+  });
+  const d = depsFor(dir, { scan, runShim });
+  const p1 = await A.createPlan('entry.reinstall', { command: 'gemini' }, d);
+  assert.equal(p1.confirmPhrase, '重新安装 gemini');
+  assert.equal(p1.blocked, true, '失效包装器仍在且排在 npm 全局目录之前');
+  assert.ok(p1.prechecks.some(c => !c.ok && c.blocking && c.detail.includes('请先执行')));
+  assert.deepEqual(p1.commands[0].args, ['install', '-g', '@google/gemini-cli']);
+  for (const a of p1.commands[0].args) assert.ok(H.SHIM_SAFE_ARG.test(a), `runShim 安全字符校验：${a}`);
+
+  await fsp.rename(path.join(fx.bin, 'gemini.cmd'), path.join(fx.bin, `gemini.cmd${Q.WRAPPER_TAG}`));
+  const p2 = await A.createPlan('entry.reinstall', { command: 'gemini' }, d);
+  assert.equal(p2.blocked, false, JSON.stringify(p2.prechecks));
+  const rec = await A.executePlan(p2.planId, '重新安装 gemini', mkio(), d);
+  assert.equal(rec.status, 'succeeded', JSON.stringify(rec.verify));
+  assert.deepEqual(rec.undo, { npm: npmCmd, uninstall: '@google/gemini-cli' });
+  const rb = await A.rollback(rec.id, `回滚 ${rec.id.slice(0, 6)}`, mkio(), d);
+  assert.equal(rb.ok, true, rb.summary);
+  assert.deepEqual(runShim.calls.at(-1).args, ['uninstall', '-g', '@google/gemini-cli']);
+});
+
+test('entry.remove-duplicate：快捷方式引用这份安装时阻断，命令与回滚为 pnpm remove/add；安装不在 pnpm 全局根内时阻断', async () => {
+  const dir = await caseDir('dup');
+  const nativeExe = path.join(dir, 'kimi-code', 'bin', 'kimi.exe');
+  await writeFile(nativeExe, 'MZ');
+  const pnpmBin = path.join(dir, 'pnpm', 'bin');
+  const pnpmRoot = path.join(dir, 'pnpm', 'global', '5', 'node_modules', '@moonshot', 'kimi-cli');
+  await writeFile(path.join(pnpmRoot, 'dist', 'kimi.js'), '//');
+  await writeFile(path.join(pnpmBin, 'kimi.cmd'), CMD_SHIM('../global/5/node_modules/@moonshot/kimi-cli/dist/kimi.js'));
+  const pnpmCmd = path.join(dir, 'pnpm', 'pnpm.cmd');
+  await writeFile(pnpmCmd, '@echo off');
+  const scan = scanOf({
+    devenv: { tools: [{ id: 'pnpm', found: true, path: pnpmCmd, allPaths: [] }] },
+    agents: {
+      cli: [{
+        id: 'kimi', name: 'Kimi Code CLI', command: 'kimi', status: 'ok', primary: nativeExe, version: '0.36.0',
+        resolutions: [
+          { path: nativeExe, dir: path.dirname(nativeExe), ext: '.exe', pathIndex: 0, kind: 'native', manager: 'native', wrapperTarget: null, targetExists: null },
+          { path: path.join(pnpmBin, 'kimi.cmd'), dir: pnpmBin, ext: '.cmd', pathIndex: 2, kind: 'wrapper', manager: 'pnpm', wrapperTarget: path.join(pnpmRoot, 'dist', 'kimi.js'), targetExists: true },
+        ],
+        installs: [
+          { manager: 'native', packageName: null, version: '0.36.0', root: path.dirname(path.dirname(nativeExe)), onPath: true, removeCommand: null },
+          { manager: 'pnpm', packageName: '@moonshot/kimi-cli', version: '0.22.1', root: pnpmRoot, onPath: true, removeCommand: 'pnpm remove -g @moonshot/kimi-cli' },
+        ],
+        issues: [],
+      }],
+      pathDirs: [],
+    },
+  });
+  const config = clone(BASE_CONFIG);
+  config.managementTools.find(t => t.id === 'version-center').root = path.join(dir, 'update');
+  let hits = [{ kind: 'shortcut', path: 'C:\\fixture\\Kimi 旧版.lnk' }];
+  const seen = [];
+  const pwshJson = async (script, opts) => {
+    if (script.includes('CreateShortcut')) {
+      assert.ok(!/\.Save\(/.test(script), '快捷方式只读，绝不调用 Save()');
+      seen.push(JSON.parse(opts.env.CM_NEEDLES));
+      return { ok: true, data: { hits, shortcuts: 7, tasks: 4, taskError: null }, error: null };
+    }
+    return pwshJsonStub(script);
+  };
+  let pnpmGlobalRoot = path.join(dir, 'pnpm', 'global', '5');
+  const runShim = stubRunner(async (file, args) => (args.join(' ') === 'root -g' ? { stdout: pnpmGlobalRoot + String.fromCharCode(10) } : null));
+  const d = depsFor(dir, { scan, config, pwshJson, runShim });
+  const params = { command: 'kimi', manager: 'pnpm', packageName: '@moonshot/kimi-cli' };
+  const p1 = await A.createPlan('entry.remove-duplicate', params, d);
+  assert.equal(p1.confirmPhrase, '移除 kimi 的 pnpm 副本');
+  assert.equal(p1.blocked, true);
+  assert.ok(p1.prechecks.some(c => c.name.includes('快捷方式') && !c.ok && c.blocking));
+  assert.ok(seen[0].some(n => U.norm(n) === U.norm(pnpmRoot)), '以安装根路径为匹配针');
+  assert.deepEqual(p1.commands.map(c => [c.file, c.args]), [[pnpmCmd, ['remove', '-g', '@moonshot/kimi-cli']]]);
+  assert.equal(p1.rollback, 'pnpm add -g @moonshot/kimi-cli@0.22.1');
+  hits = [];
+  const p2 = await A.createPlan('entry.remove-duplicate', params, d);
+  assert.equal(p2.blocked, false, JSON.stringify(p2.prechecks.filter(c => !c.ok)));
+  // pnpm remove -g 只作用于 pnpm 全局根：安装若不在根内（例如其实是 npm 以 pnpm 目录为 prefix 装的），必须阻断
+  pnpmGlobalRoot = path.join(dir, 'elsewhere', 'global');
+  const p3 = await A.createPlan('entry.remove-duplicate', params, d);
+  assert.equal(p3.blocked, true);
+  assert.ok(p3.prechecks.some(c => c.name.includes('pnpm 全局根') && !c.ok && c.blocking));
+  await assert.rejects(A.createPlan('entry.remove-duplicate', { ...params, manager: 'yarn' }, d), /只支持 pnpm 或 npm/);
+});
+
+test('entry.remove-duplicate：npm 以非默认 prefix 安装的副本用 npm uninstall -g --prefix，回滚用同一 prefix 重装', async () => {
+  const dir = await caseDir('dup-npm');
+  const nativeExe = path.join(dir, 'kimi-code', 'bin', 'kimi.exe');
+  await writeFile(nativeExe, 'MZ');
+  const prefix = path.join(dir, 'pnpm', 'bin');
+  const root = path.join(prefix, 'node_modules', '@moonshot', 'kimi-cli');
+  await writeFile(path.join(root, 'dist', 'kimi.js'), '//');
+  const npmCmd = path.join(dir, 'nodejs', 'npm.cmd');
+  await writeFile(npmCmd, '@echo off');
+  const scan = scanOf({
+    devenv: { tools: [{ id: 'npm', found: true, path: npmCmd, allPaths: [] }] },
+    agents: { cli: [{
+      id: 'kimi', name: 'Kimi Code CLI', command: 'kimi', status: 'ok', primary: nativeExe, version: '0.36.0',
+      resolutions: [{ path: nativeExe, dir: path.dirname(nativeExe), ext: '.exe', pathIndex: 0, kind: 'native', manager: 'native', wrapperTarget: null, targetExists: null }],
+      installs: [
+        { manager: 'native', packageName: null, version: '0.36.0', root: path.dirname(path.dirname(nativeExe)), onPath: true, npmPrefix: null },
+        { manager: 'npm', packageName: '@moonshot/kimi-cli', version: '0.22.1', root, onPath: true, npmPrefix: prefix },
+      ], issues: [] }], pathDirs: [] },
+  });
+  const config = clone(BASE_CONFIG);
+  config.managementTools.find(t => t.id === 'version-center').root = path.join(dir, 'update');
+  const pwshJson = async script => (script.includes('CreateShortcut') ? { ok: true, data: { hits: [], shortcuts: 0, tasks: 0, taskError: null }, error: null } : pwshJsonStub(script));
+  const runShim = stubRunner(async (file, args) => {
+    if (args[0] === 'uninstall') { fs.rmSync(root, { recursive: true, force: true }); return { stdout: 'removed 1 package' }; }
+    return null;
+  });
+  const run = stubRunner(async () => null);
+  const d = depsFor(dir, { scan, config, pwshJson, runShim, run });
+  const params = { command: 'kimi', manager: 'npm', packageName: '@moonshot/kimi-cli' };
+  const plan = await A.createPlan('entry.remove-duplicate', params, d);
+  assert.equal(plan.blocked, false, JSON.stringify(plan.prechecks.filter(c => !c.ok)));
+  assert.deepEqual(plan.commands.map(c => [c.file, c.args]), [[npmCmd, ['uninstall', '-g', '--prefix', prefix, '@moonshot/kimi-cli']]]);
+  assert.equal(plan.rollback, `npm install -g --prefix ${prefix} @moonshot/kimi-cli@0.22.1`);
+  // 默认 prefix 的 npm 副本不提供自动移除
+  scan.sections.agents.data.cli[0].installs[1].npmPrefix = null;
+  await assert.rejects(A.createPlan('entry.remove-duplicate', params, d), /没有这份 npm 安装|默认 prefix/);
+});
+
+// ---------- 隔离、回滚与永久删除 ----------
+
+test('build.quarantine：夹具上隔离 / 回滚 / 再隔离 / purge，junction 只删链接不删目标', async () => {
+  const dir = await caseDir('build');
+  const repo = path.join(dir, 'repo');
+  const target = path.join(repo, 'target');
+  await writeFile(path.join(repo, 'Cargo.toml'), '[package]');
+  await writeFile(path.join(target, 'debug', 'app.exe'), 'MZ');
+  await writeFile(path.join(target, 'debug', 'deps', 'lib.rlib'), Buffer.alloc(8192, 2));
+  const outside = path.join(dir, 'outside');
+  await writeFile(path.join(outside, 'keep.txt'), 'must survive');
+  fs.symlinkSync(outside, path.join(target, 'link-out'), 'junction');
+  const scan = scanOf({
+    space: { buildDirs: [{ path: target, kind: 'cargo-target', repo, trackedFiles: 0, ignored: true, allocatedBytes: 16384, logicalBytes: 8194, files: 2, dirs: 3, complete: true }] },
+  });
+  const git = stubGit();
+  let now = T0;
+  const d = depsFor(dir, { scan, git, now: () => (now += 1000) });
+
+  const p1 = await A.createPlan('build.quarantine', { path: target }, d);
+  assert.equal(p1.blocked, false, JSON.stringify(p1.prechecks));
+  assert.equal(p1.confirmPhrase, '隔离构建目录');
+  assert.equal(p1.tier, 'B');
+  assert.equal(p1.expectedGainBytes, 0, '同卷改名不释放空间');
+  assert.ok(git.calls.some(c => c.args[0] === 'ls-files' && c.args.at(-1) === 'target'));
+  assert.ok(git.calls.some(c => c.args[0] === 'check-ignore'));
+  await assert.rejects(A.createPlan('build.quarantine', { path: path.join(repo, 'other') }, d), /不在最新巡检的构建目录候选中/);
+
+  const r1 = await A.executePlan(p1.planId, '隔离构建目录', mkio(), d);
+  assert.equal(r1.status, 'succeeded', JSON.stringify(r1.verify));
+  const q1 = r1.undo.moves[0].to;
+  assert.ok(path.basename(q1).startsWith(`target${Q.QUAR_TAG}-`));
+  assert.ok(!fs.existsSync(target));
+  assert.ok(fs.lstatSync(path.join(q1, 'link-out')).isSymbolicLink(), 'junction 随目录一起改名，未被跟随');
+
+  const rb = await A.rollback(r1.id, `回滚 ${r1.id.slice(0, 6)}`, mkio(), d);
+  assert.equal(rb.ok, true, rb.summary);
+  assert.ok(fs.existsSync(path.join(target, 'debug', 'app.exe')));
+  assert.ok(!fs.existsSync(q1));
+  const pb = await A.createPlan('quarantine.purge', { execId: r1.id }, d);
+  assert.equal(pb.blocked, true, '已回滚的记录不能永久删除');
+
+  const p2 = await A.createPlan('build.quarantine', { path: target }, d);
+  const r2 = await A.executePlan(p2.planId, '隔离构建目录', mkio(), d);
+  assert.equal(r2.status, 'succeeded');
+  const q2 = r2.undo.moves[0].to;
+
+  const pp = await A.createPlan('quarantine.purge', { execId: r2.id }, d);
+  assert.equal(pp.risk, 'high');
+  assert.equal(pp.confirmPhrase, '永久删除隔离目录');
+  assert.equal(pp.blocked, false, JSON.stringify(pp.prechecks.filter(c => !c.ok)));
+  assert.deepEqual(pp.targets.map(t => t.path), [q2]);
+  await assert.rejects(A.executePlan(pp.planId, '隔离构建目录', mkio(), d), e => e.code === 'CONFIRM_MISMATCH');
+  const rp = await A.executePlan(pp.planId, '永久删除隔离目录', mkio(), d);
+  assert.equal(rp.status, 'succeeded', JSON.stringify(rp.verify));
+  assert.equal(rp.details.linksRemoved, 1);
+  assert.ok(!fs.existsSync(q2));
+  assert.equal(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8'), 'must survive', 'junction 目标完好');
+  const src = await A.getExecution(r2.id, d);
+  assert.equal(src.purged, true);
+  assert.equal(src.purgedBy, rp.id);
+  await assert.rejects(A.rollback(r2.id, `回滚 ${r2.id.slice(0, 6)}`, mkio(), d), e => e.code === 'PURGED');
+  const again = await A.createPlan('quarantine.purge', { execId: r2.id }, d);
+  assert.equal(again.blocked, true, '不能重复永久删除');
+});
+
+test('quarantine.purge 底层：拒绝未登记路径与非隔离路径；rm 遇 junction 只删链接', async () => {
+  const dir = await caseDir('purge-unit');
+  const plain = path.join(dir, 'plain');
+  await writeFile(path.join(plain, 'a.txt'));
+  let r = await Q.purge([plain], [plain]);
+  assert.equal(r.ok, false);
+  assert.match(r.summary, /不是本工具的隔离路径/);
+  const quar = path.join(dir, `x${Q.QUAR_TAG}-20261015-000000`);
+  await writeFile(path.join(quar, 'a.txt'));
+  r = await Q.purge([quar], []);
+  assert.equal(r.ok, false);
+  assert.match(r.summary, /没有登记/);
+  assert.ok(fs.existsSync(quar));
+  const victim = path.join(dir, 'victim');
+  await writeFile(path.join(victim, 'v.txt'), 'v');
+  await fsp.mkdir(path.join(quar, 'nested'), { recursive: true });
+  fs.symlinkSync(victim, path.join(quar, 'nested', 'j'), 'junction');
+  r = await Q.purge([quar], [quar]);
+  assert.equal(r.ok, true, r.summary);
+  assert.equal(r.linksRemoved, 1);
+  assert.ok(!fs.existsSync(quar));
+  assert.equal(fs.readFileSync(path.join(victim, 'v.txt'), 'utf8'), 'v');
+});
+
+test('codex.quarantine-old：保留 current 与上一版，移到同卷 .cm-quarantine 后可回滚', async () => {
+  const dir = await caseDir('codex');
+  const root = path.join(dir, 'standalone');
+  const rel = path.join(root, 'releases');
+  for (const v of ['1.0.0', '1.1.0', '1.2.0']) await writeFile(path.join(rel, v, 'bin', 'codex.exe'), `MZ ${v}`);
+  fs.symlinkSync(path.join(rel, '1.2.0'), path.join(root, 'current'), 'junction');
+  const config = clone(BASE_CONFIG);
+  config.codexStandalone = { root, keep: 2 };
+  const v = (name, keep, isCurrent = false) => ({ name, path: path.join(rel, name), allocatedBytes: 4096, isCurrent, keep });
+  const scan = scanOf({ space: { codexStandalone: { root, current: path.join(rel, '1.2.0'), versions: [v('1.2.0', true, true), v('1.1.0', true), v('1.0.0', false)] } } });
+  const d = depsFor(dir, { scan, config });
+  const plan = await A.createPlan('codex.quarantine-old', {}, d);
+  assert.equal(plan.blocked, false, JSON.stringify(plan.prechecks.filter(c => !c.ok)));
+  assert.deepEqual(plan.targets.map(t => t.path), [path.join(rel, '1.0.0')]);
+  assert.ok(plan.keep.some(k => k.includes('1.2.0')) && plan.keep.some(k => k.includes('1.1.0')));
+  const rec = await A.executePlan(plan.planId, '隔离旧版 Codex', mkio(), d);
+  assert.equal(rec.status, 'succeeded', JSON.stringify(rec.verify));
+  const to = rec.undo.moves[0].to;
+  assert.ok(U.isInside(path.join(root, Q.QUAR_TAG), to));
+  assert.ok(!fs.existsSync(path.join(rel, '1.0.0')));
+  assert.ok(fs.existsSync(path.join(rel, '1.1.0')) && fs.existsSync(path.join(root, 'current', 'bin', 'codex.exe')));
+  const rb = await A.rollback(rec.id, `回滚 ${rec.id.slice(0, 6)}`, mkio(), d);
+  assert.equal(rb.ok, true, rb.summary);
+  assert.equal(fs.readFileSync(path.join(rel, '1.0.0', 'bin', 'codex.exe'), 'utf8'), 'MZ 1.0.0');
+  assert.ok(!fs.existsSync(path.join(root, Q.QUAR_TAG)), '空的隔离容器已移除');
+});
+
+// ---------- 导出 ----------
+
+test('export.protect-list：只写 reports/，不占互斥锁，内容含有改动的仓库', async () => {
+  const dir = await caseDir('export');
+  const scan = scanOf({ git: { repos: [{ path: 'E:\\fixture\\dirty-repo', dirty: true, trackedChanges: 3, untrackedEntries: 2, conflicts: 0, isLinkedWorktree: false, branch: 'main', ahead: 0 }], invalidMarkers: [] } });
+  const d = depsFor(dir, { scan });
+  const plan = await A.createPlan('export.protect-list', { scanId: scan.id }, d);
+  assert.equal(plan.requiresConfirm, false);
+  plan.fingerprint = 'tampered';
+  const first = A.executePlan(plan.planId, '', mkio(), d);
+  await assert.rejects(A.executePlan(plan.planId, '', mkio(), d), e => e.code === 'BUSY', '同一计划重复提交被拒');
+  const rec = await first;
+  assert.equal(rec.status, 'succeeded', '改动返回的计划对象不影响服务端保存的计划');
+  const file = path.join(d.dirs.reports, `${scan.id}-protect.md`);
+  assert.ok(fs.readFileSync(file, 'utf8').includes('E:\\fixture\\dirty-repo'));
+  await assert.rejects(A.createPlan('export.protect-list', { scanId: '../evil' }, d), /scanId 参数无效/);
+});
+
+// ---------- 保护闸门 ----------
+
+test('guard.assertMutable：拒绝盘根、用户目录、受保护路径、系统目录、浅路径与相对路径', async () => {
+  const opts = { config: BASE_CONFIG, scan: null, git: stubGit() };
+  const kindOf = async (p, o = opts) => {
+    try { await G.assertMutable(p, o); return null; } catch (e) { assert.equal(e.code, 'GUARD_REJECTED'); assert.match(e.message, /^拒绝修改/); return e.kind; }
+  };
+  assert.equal(await kindOf('C:\\'), 'root');
+  assert.equal(await kindOf('E:\\'), 'root');
+  assert.equal(await kindOf(os.homedir()), 'home');
+  assert.equal(await kindOf(path.join(os.homedir(), 'Documents')), 'home');
+  assert.equal(await kindOf(path.join(os.homedir(), '.codex', 'sessions')), 'protected');
+  assert.equal(await kindOf(path.join(os.homedir(), '.claude', 'projects', 'x')), 'protected');
+  assert.equal(await kindOf('C:\\Windows\\System32\\drivers'), 'system');
+  assert.equal(await kindOf('C:\\Program Files\\nodejs'), 'system');
+  assert.equal(await kindOf('E:\\cm-test-not-exist'), 'shallow');
+  assert.equal(await kindOf('relative\\path'), 'invalid');
+  assert.equal(await kindOf('\\\\server\\share\\a\\b\\c'), 'invalid');
+  assert.equal(await kindOf('E:\\cm-test-not-exist', { ...opts, allow: ['shallow'] }), null, 'shallow 可按目标放行');
+  assert.equal(await kindOf(path.join(os.homedir(), '.codex', 'packages', 'standalone', 'releases', '0.0.0-cm-test')), null, '例外目录放行');
+});
+
+test('guard.assertMutable：拒绝 .git 目录、Git 工作树根、有改动的仓库，并按真实路径（junction）判断', async () => {
+  const dir = await caseDir('guard-git');
+  const repo = path.join(dir, 'repo');
+  await fsp.mkdir(path.join(repo, '.git', 'objects'), { recursive: true });
+  const opts = { config: BASE_CONFIG, scan: null, git: stubGit() };
+  const kindOf = async (p, o = opts) => {
+    try { await G.assertMutable(p, o); return null; } catch (e) { return e.kind; }
+  };
+  assert.equal(await kindOf(repo), 'git');
+  assert.equal(await kindOf(path.join(repo, '.git', 'objects')), 'git');
+  assert.equal(await kindOf(repo, { ...opts, allow: ['git', 'repo'] }), 'git', 'git 规则不可放行');
+  const link = path.join(dir, 'link-to-repo');
+  fs.symlinkSync(repo, link, 'junction');
+  assert.equal(await kindOf(link), 'git', '经 junction 指向仓库也拒绝');
+
+  const wt = path.join(dir, 'worktree-root');
+  await fsp.mkdir(wt, { recursive: true });
+  assert.equal(await kindOf(wt, { ...opts, git: stubGit({ toplevel: p => p.replace(/\\/g, '/') }) }), 'git');
+
+  const dirty = path.join(dir, 'dirty');
+  await fsp.mkdir(path.join(dirty, 'src'), { recursive: true });
+  const scan = scanOf({ git: { repos: [{ path: dirty, gitDir: path.join(dirty, '.git'), commonDir: path.join(dirty, '.git'), dirty: true, trackedChanges: 2, untrackedEntries: 1, worktrees: [] }], invalidMarkers: [] } });
+  assert.equal(await kindOf(dirty, { ...opts, scan }), 'repo');
+  assert.equal(await kindOf(dir, { ...opts, scan }), 'repo', '包含有改动的仓库');
+  assert.equal(await kindOf(path.join(dirty, 'src'), { ...opts, scan }), null, '仓库内的普通子目录不受此条限制');
+});
+
+test('guard.findLockers：Restart Manager 能发现测试进程自己打开的夹具文件', async () => {
+  const dir = await caseDir('lockers');
+  const file = path.join(dir, 'held.bin');
+  await writeFile(file, 'held');
+  const fd = fs.openSync(file, 'r+');
+  try {
+    const r = await G.findLockers([file]);
+    assert.equal(r.ok, true, r.error);
+    assert.ok(r.lockers.some(l => l.pid === process.pid), JSON.stringify(r.lockers));
+  } finally {
+    fs.closeSync(fd);
+  }
+  const after = await G.findLockers([file]);
+  assert.equal(after.ok, true);
+  assert.ok(!after.lockers.some(l => l.pid === process.pid));
+});
+
+test('guard.pickLockSample：超过 500 个文件时按 .exe/.dll/.node/.pdb 优先抽样', () => {
+  const files = Array.from({ length: 700 }, (_, i) => `C:\\x\\f${i}.txt`);
+  files.push('C:\\x\\a.exe', 'C:\\x\\b.dll', 'C:\\x\\c.node', 'C:\\x\\d.pdb');
+  const r = G.pickLockSample(files);
+  assert.equal(r.sampled, true);
+  assert.equal(r.files.length, G.MAX_LOCK_FILES);
+  assert.equal(r.total, 704);
+  assert.deepEqual(r.files.slice(0, 4), ['C:\\x\\a.exe', 'C:\\x\\b.dll', 'C:\\x\\c.node', 'C:\\x\\d.pdb']);
+});
+
+test('guard.managerBusy：只返回 pid 与进程名，不带命令行', async () => {
+  const r = await G.managerBusy('npm');
+  assert.equal(r.error, null);
+  assert.equal(typeof r.busy, 'boolean');
+  for (const p of r.procs) assert.deepEqual(Object.keys(p).sort(), ['name', 'pid']);
+  await assert.rejects(G.managerBusy('rm-rf'), /未知的包管理器类型/);
+});
+
+test('参数校验：未知动作、非法参数与不在白名单的 URL 被拒', async () => {
+  const dir = await caseDir('params');
+  const d = depsFor(dir, { scan: scanOf({}) });
+  await assert.rejects(A.createPlan('nope.action', {}, d), /未知动作/);
+  await assert.rejects(A.createPlan('cache.pnpm-prune', { store: 'd' }, d), /store 只能是/);
+  await assert.rejects(A.createPlan('entry.quarantine-wrapper', { command: 'a&b' }, d), /command 参数无效/);
+  await assert.rejects(A.createPlan('open.url', { url: 'https://evil.example/' }, d), /白名单|登记/);
+  await assert.rejects(A.createPlan('quarantine.purge', { execId: '../../x' }, d), /execId 参数无效/);
+  const ok = catalog.urlWhitelist(BASE_CONFIG);
+  assert.ok(ok.includes('https://github.com/greenfield-inc/Pane/releases'));
+});
+
+test('guard 按巡检里的注册表登记保护 WSL 发行版数据目录（不依赖配置路径）', () => {
+  const base = String.raw`D:\vm\wsl\ubuntu`;
+  const scan = { sections: { devenv: { data: { wsl: { distros: [{ name: 'Ubuntu', basePath: base }] } } } } };
+  const cfg = { protectedPaths: [], protectedPathExceptions: [] };
+  const inside = G.staticCheck(path.join(base, 'ext4.vhdx'), { config: cfg, scan });
+  assert.ok(inside.some(h => h.kind === 'protected' && h.reason.includes('WSL')), JSON.stringify(inside));
+  const parent = G.staticCheck(String.raw`D:\vm\wsl`, { config: cfg, scan });
+  assert.ok(parent.some(h => h.kind === 'protected'), '包含发行版目录的上级也要拒绝');
+  const other = G.staticCheck(String.raw`D:\vm\other\build`, { config: cfg, scan });
+  assert.ok(!other.some(h => h.kind === 'protected'), '无关目录不受影响');
+});

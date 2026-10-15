@@ -1,0 +1,90 @@
+export const meta = {
+  name: 'pc-optimize',
+  description: 'Apply the safe optimization playbook of the compter_manager audit console (rescan, low-risk reversible actions, independent verification, Chinese report)',
+  whenToUse: '用户要求「根据巡检结果落地优化」、复跑安全优化或核对上次优化效果时；args.dryRun=true 只预演',
+  phases: [
+    { title: 'Preview', detail: 'node src/cli.js playbook safe --dry-run（只读复扫与计划）' },
+    { title: 'Execute', detail: 'node src/cli.js playbook safe --confirm 执行安全优化' },
+    { title: 'Verify', detail: '全新 pwsh 进程独立复核每个已执行动作' },
+    { title: 'Report', detail: '中文结果与待决定事项' },
+  ],
+}
+
+const ROOT = 'E:/cc/compter_manager'
+const RULES = `这是用户的真实工作机。你唯一允许执行的变更命令是 \`node src/cli.js playbook safe --confirm 执行安全优化 --expect <预演清单>\`（只做风险为无/低的隔离改名与导出，可回滚，且只限预演展示过的动作）。
+禁止：单独调用 node src/cli.js do / rollback、任何卸载/安装/清理缓存/永久删除、停止进程、改注册表/PATH/计划任务/服务、git 写操作。
+外部命令用 PowerShell 7（C:/Program Files/PowerShell/7/pwsh.exe -NoProfile），永不用 powershell.exe。不读取凭据与会话数据库内容。`
+
+const PREVIEW = {
+  type: 'object',
+  properties: {
+    exitCode: { type: 'number' }, beforeScanId: { type: 'string' },
+    items: { type: 'array', items: { type: 'object', properties: { actionId: { type: 'string' }, params: { type: 'object' }, blocked: { type: 'boolean' }, targets: { type: 'array', items: { type: 'string' } } }, required: ['actionId'] } },
+    deferredCount: { type: 'number' }, error: { type: 'string' },
+  },
+  required: ['exitCode', 'items'],
+}
+const RUN = {
+  type: 'object',
+  properties: {
+    exitCode: { type: 'number' }, reportPath: { type: 'string' },
+    items: { type: 'array', items: { type: 'object', properties: { actionId: { type: 'string' }, params: { type: 'object' }, status: { type: 'string' }, execId: { type: 'string' }, targets: { type: 'array', items: { type: 'string' } } }, required: ['actionId', 'status'] } },
+    error: { type: 'string' },
+  },
+  required: ['exitCode', 'items'],
+}
+const VERDICT = {
+  type: 'object',
+  properties: {
+    checks: { type: 'array', items: { type: 'object', properties: { execId: { type: 'string' }, claim: { type: 'string' }, verdict: { type: 'string', enum: ['confirmed', 'refuted', 'uncertain'] }, command: { type: 'string' }, exitCode: { type: 'number' }, evidence: { type: 'string' } }, required: ['claim', 'verdict', 'evidence'] } },
+  },
+  required: ['checks'],
+}
+
+const dryRun = !!(args && args.dryRun)
+
+phase('Preview')
+const preview = await agent(`${RULES}
+
+在 ${ROOT} 用 Bash 运行 \`node src/cli.js playbook safe --dry-run\`（超时 600000 毫秒）。stdout 是 JSON。
+返回退出码、beforeScanId、items（actionId、params、blocked、targets）和 deferred 的条数。只读，不要执行任何其他变更命令。`, { label: 'preview', phase: 'Preview', schema: PREVIEW })
+
+if (!preview || preview.exitCode !== 0) return { error: (preview && preview.error) || '预演失败' }
+const runnable = preview.items.filter(x => !x.blocked)
+if (dryRun || !runnable.length) {
+  const text = await agent(`在 ${ROOT} 运行 \`node src/cli.js playbook safe --dry-run\` 只读预演已经完成，结果如下。用简体中文写一段给用户的说明：将执行哪些动作（对象路径）、为什么安全、有多少项需要用户决定（可运行 \`node src/cli.js summary\` 读取建议的默认做法），以及如何正式执行（窗口「下一步建议 → 优化预案」或去掉 dryRun 重跑本工作流）。只读，不执行任何变更。
+${JSON.stringify(preview, null, 2)}`, { label: 'report', phase: 'Report' })
+  return { dryRun: true, preview, report: text }
+}
+
+phase('Execute')
+const expect = JSON.stringify(runnable.map(x => ({ actionId: x.actionId, params: x.params || {} })))
+const run = await agent(`${RULES}
+
+在 ${ROOT} 用 Bash 运行下面这条命令（超时 600000 毫秒；--expect 的 JSON 用单引号整体包住，原样传入，不要改动）：
+\`node src/cli.js playbook safe --confirm 执行安全优化 --expect '${expect}'\`
+stdout 是 JSON，stderr 是过程日志。
+返回退出码、reportPath、items（actionId、params、status、execId、targets）。不要运行其他变更命令；失败就如实返回 error。`, { label: 'execute', phase: 'Execute', schema: RUN })
+
+if (!run) return { error: '执行阶段失败', preview }
+const executed = run.items.filter(x => x.execId)
+
+phase('Verify')
+const verdict = executed.length ? await agent(`${RULES}
+
+你是独立复核员，默认怀疑工具自己的核验结论。只读复核下面每个已执行的动作，每条都给出同次命令与退出码：
+- entry.quarantine-wrapper / entry.quarantine-shadowed：新开一个 pwsh 进程，先把 $env:Path 设为注册表的 Machine+User Path，再看 Get-Command <命令> -All 与 cmd /c where <命令> 是否已不含被隔离的路径；首选入口（若有）执行 --version 是否仍正常；对象路径改名为 *.disabled-by-compter-manager 后是否存在；旧包目录是否仍在（不应被删）。
+- export.*：报告文件是否存在、非空，且路径在 ${ROOT}/reports 下。
+也读取 ${ROOT}/logs/actions/<执行ID>.json 对照记录。证据不足判 uncertain，不要为了确认而确认。
+已执行：${JSON.stringify(executed, null, 2)}`, { label: 'verify', phase: 'Verify', schema: VERDICT }) : { checks: [] }
+
+phase('Report')
+const report = await agent(`用简体中文给用户写本次「安全优化」的结果，先结论后细节：
+- 明确写出：只执行了可回滚的低风险动作；没有卸载、安装、清理缓存或永久删除。
+- 列出每个已执行动作的对象、结果、执行 ID、独立复核结论（refuted 必须醒目说明，uncertain 写补验方法）和回滚命令（node src/cli.js rollback <执行ID> --confirm "回滚 <ID前6位>"）。
+- 读取优化记录 ${run.reportPath || '（见 reports/ 下最新 *-optimize-safe.md）'}，把「需要你决定」的事项连同默认建议整理成清单。
+只读，不执行任何变更命令。
+执行结果：${JSON.stringify(run, null, 2)}
+复核：${JSON.stringify(verdict, null, 2)}`, { label: 'report', phase: 'Report' })
+
+return { preview, run, verdict, report }

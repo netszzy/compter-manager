@@ -1,0 +1,2888 @@
+{
+  "schema": 1,
+  "id": "20261015-105700",
+  "toolVersion": "1.0.0",
+  "startedAt": "2026-10-15T02:57:00.000Z",
+  "finishedAt": "2026-10-15T03:27:00.000Z",
+  "durationMs": 1800000,
+  "host": {
+    "computerName": "SAMPLE-PC",
+    "user": "netsz"
+  },
+  "options": {
+    "phases": [
+      "system",
+      "processes",
+      "devenv",
+      "agents",
+      "git",
+      "space"
+    ]
+  },
+  "sections": {
+    "system": {
+      "status": "ok",
+      "startedAt": "2026-10-15T02:57:10.000Z",
+      "durationMs": 2480,
+      "data": {
+        "os": {
+          "caption": "Microsoft Windows 11 Pro",
+          "edition": "Professional",
+          "displayVersion": "26H2",
+          "version": "10.0.26300",
+          "build": "26300.9711",
+          "installDate": null,
+          "lastBootTime": "2026-10-15T01:15:00.000Z",
+          "uptimeHours": 1.7
+        },
+        "cpu": {
+          "name": "AMD Ryzen 7 5800X 8-Core Processor",
+          "cores": 8,
+          "logicalProcessors": 16
+        },
+        "memory": {
+          "totalBytes": 34359738368,
+          "freeBytes": 17491254313,
+          "modules": [
+            {
+              "capacityBytes": 17179869184,
+              "speedMHz": 3600,
+              "configuredSpeedMHz": 3600
+            },
+            {
+              "capacityBytes": 17179869184,
+              "speedMHz": 3600,
+              "configuredSpeedMHz": 3600
+            }
+          ]
+        },
+        "pwsh": {
+          "version": "7.6.6",
+          "path": "C:\\Program Files\\PowerShell\\7\\pwsh.exe"
+        },
+        "isAdmin": false,
+        "volumes": [
+          {
+            "letter": "C:",
+            "label": null,
+            "fileSystem": "NTFS",
+            "sizeBytes": 1999275064033,
+            "freeBytes": 1451108388045,
+            "freePct": 72.6,
+            "diskNumber": 0
+          },
+          {
+            "letter": "D:",
+            "label": null,
+            "fileSystem": "NTFS",
+            "sizeBytes": 322208446546,
+            "freeBytes": 316700150989,
+            "freePct": 98.3,
+            "diskNumber": 3
+          },
+          {
+            "letter": "E:",
+            "label": null,
+            "fileSystem": "NTFS",
+            "sizeBytes": 1903497293332,
+            "freeBytes": 1549484613960,
+            "freePct": 81.4,
+            "diskNumber": 2
+          },
+          {
+            "letter": "F:",
+            "label": null,
+            "fileSystem": "NTFS",
+            "sizeBytes": 2097146631291,
+            "freeBytes": 1124562024530,
+            "freePct": 53.6,
+            "diskNumber": 2
+          },
+          {
+            "letter": "G:",
+            "label": null,
+            "fileSystem": "NTFS",
+            "sizeBytes": 2000381018112,
+            "freeBytes": 1094873063096,
+            "freePct": 54.7,
+            "diskNumber": 4
+          },
+          {
+            "letter": "H:",
+            "label": null,
+            "fileSystem": "NTFS",
+            "sizeBytes": 120033598505,
+            "freeBytes": 83977348055,
+            "freePct": 70,
+            "diskNumber": 5
+          },
+          {
+            "letter": "J:",
+            "label": null,
+            "fileSystem": "NTFS",
+            "sizeBytes": 1024188638822,
+            "freeBytes": 277755535032,
+            "freePct": 27.1,
+            "diskNumber": 1
+          },
+          {
+            "letter": "K:",
+            "label": null,
+            "fileSystem": "NTFS",
+            "sizeBytes": 1677721600000,
+            "freeBytes": 994027230986,
+            "freePct": 59.2,
+            "diskNumber": 3
+          }
+        ],
+        "physicalDisks": [
+          {
+            "number": 0,
+            "model": "Samsung SSD 990 PRO 2TB",
+            "busType": "NVMe",
+            "mediaType": "SSD",
+            "sizeBytes": 2000402492948,
+            "letters": [
+              "C:"
+            ]
+          },
+          {
+            "number": 1,
+            "model": "GLOWAY 1TB NVMe SSD",
+            "busType": "NVMe",
+            "mediaType": "SSD",
+            "sizeBytes": 1024210113659,
+            "letters": [
+              "J:"
+            ]
+          },
+          {
+            "number": 2,
+            "model": "WD 4TB HDD",
+            "busType": "SATA",
+            "mediaType": "HDD",
+            "sizeBytes": 4000783511060,
+            "letters": [
+              "E:",
+              "F:"
+            ]
+          },
+          {
+            "number": 3,
+            "model": "WD 2TB HDD",
+            "busType": "SATA",
+            "mediaType": "HDD",
+            "sizeBytes": 2000402492948,
+            "letters": [
+              "D:",
+              "K:"
+            ]
+          },
+          {
+            "number": 4,
+            "model": "ST2000DX002",
+            "busType": "SATA",
+            "mediaType": "HDD",
+            "sizeBytes": 2000402492948,
+            "letters": [
+              "G:"
+            ]
+          },
+          {
+            "number": 5,
+            "model": "Samsung SSD 840 Series",
+            "busType": "SATA",
+            "mediaType": "SSD",
+            "sizeBytes": 120033598505,
+            "letters": [
+              "H:"
+            ]
+          }
+        ],
+        "sharedDiskGroups": [
+          [
+            "E:",
+            "F:"
+          ],
+          [
+            "D:",
+            "K:"
+          ]
+        ]
+      },
+      "evidence": [
+        {
+          "label": "操作系统、CPU 与内存",
+          "command": "Get-CimInstance Win32_OperatingSystem, Win32_Processor, Win32_PhysicalMemory",
+          "exitCode": 0,
+          "ms": 812,
+          "note": null
+        },
+        {
+          "label": "卷、分区与物理盘",
+          "command": "Get-Volume; Get-Partition; Get-Disk",
+          "exitCode": 0,
+          "ms": 1490,
+          "note": null
+        }
+      ],
+      "limits": [
+        "未读取 SMART 健康数据，物理盘健康状态未验证"
+      ],
+      "errors": []
+    },
+    "processes": {
+      "status": "ok",
+      "startedAt": "2026-10-15T03:08:00.000Z",
+      "durationMs": 6410,
+      "data": {
+        "sampledAt": "2026-10-15T03:08:00.000Z",
+        "cpuWindowSec": 3,
+        "logicalProcessors": 16,
+        "excludedPids": [
+          30412,
+          30588
+        ],
+        "groups": [
+          {
+            "id": "codex",
+            "name": "Codex",
+            "processCount": 35,
+            "workingSetBytes": 2666528768,
+            "privateBytes": 2533045043,
+            "cpuPct": 0,
+            "rootPids": [
+              8840
+            ],
+            "exeSamples": [
+              "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1007.9446.0_x64__2p2nqsd0c76g0\\app\\ChatGPT.exe",
+              "C:\\Users\\netsz\\AppData\\Local\\OpenAI\\Codex\\bin\\9614f1d9b40d9c4f\\codex.exe"
+            ]
+          },
+          {
+            "id": "zcode",
+            "name": "ZCode",
+            "processCount": 16,
+            "workingSetBytes": 2309908070,
+            "privateBytes": 2740977664,
+            "cpuPct": 0.39,
+            "rootPids": [
+              11264
+            ],
+            "exeSamples": [
+              "C:\\Users\\netsz\\AppData\\Local\\Programs\\ZCode\\ZCode.exe"
+            ]
+          },
+          {
+            "id": "orcaterm",
+            "name": "OrcaTerm",
+            "processCount": 8,
+            "workingSetBytes": 891918746,
+            "privateBytes": 648229683,
+            "cpuPct": 0.13,
+            "rootPids": [
+              15020
+            ],
+            "exeSamples": [
+              "C:\\Users\\netsz\\AppData\\Local\\OrcaTerm\\OrcaTerm.exe"
+            ]
+          },
+          {
+            "id": "ai-usage-dashboard",
+            "name": "AI 用量面板",
+            "processCount": 6,
+            "workingSetBytes": 406428058,
+            "privateBytes": 255642829,
+            "cpuPct": 0.03,
+            "rootPids": [
+              6720
+            ],
+            "exeSamples": []
+          }
+        ],
+        "top": [
+          {
+            "pid": 11280,
+            "ppid": 11264,
+            "name": "ZCode.exe",
+            "exePath": "C:\\Users\\netsz\\AppData\\Local\\Programs\\ZCode\\ZCode.exe",
+            "workingSetBytes": 642147942,
+            "privateBytes": 780245402,
+            "cpuPct": 0.21,
+            "group": "zcode"
+          },
+          {
+            "pid": 8840,
+            "ppid": 1204,
+            "name": "ChatGPT.exe",
+            "exePath": "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1007.9446.0_x64__2p2nqsd0c76g0\\app\\ChatGPT.exe",
+            "workingSetBytes": 522400563,
+            "privateBytes": 474900070,
+            "cpuPct": 0,
+            "group": "codex"
+          },
+          {
+            "pid": 9012,
+            "ppid": 8840,
+            "name": "codex.exe",
+            "exePath": "C:\\Users\\netsz\\AppData\\Local\\OpenAI\\Codex\\bin\\9614f1d9b40d9c4f\\codex.exe",
+            "workingSetBytes": 316355379,
+            "privateBytes": 372244480,
+            "cpuPct": 0,
+            "group": "codex"
+          },
+          {
+            "pid": 15020,
+            "ppid": 1204,
+            "name": "OrcaTerm.exe",
+            "exePath": "C:\\Users\\netsz\\AppData\\Local\\OrcaTerm\\OrcaTerm.exe",
+            "workingSetBytes": 302304461,
+            "privateBytes": 211392922,
+            "cpuPct": 0.1,
+            "group": "orcaterm"
+          },
+          {
+            "pid": 9330,
+            "ppid": 9012,
+            "name": "node.exe",
+            "exePath": "C:\\Program Files\\nodejs\\node.exe",
+            "workingSetBytes": 149422080,
+            "privateBytes": 137573171,
+            "cpuPct": 0,
+            "group": "codex"
+          }
+        ],
+        "totals": {
+          "processCount": 312,
+          "nodeCount": 41,
+          "pythonCount": 5
+        },
+        "startup": {
+          "startupFolder": [
+            {
+              "scope": "user",
+              "name": "AIUsageDashboardDesktop.lnk",
+              "target": null
+            },
+            {
+              "scope": "user",
+              "name": "Clash Verge.lnk",
+              "target": "C:\\Program Files\\Clash Verge\\clash-verge.exe"
+            }
+          ],
+          "runKeys": [
+            {
+              "hive": "HKCU",
+              "name": "GameViewer",
+              "command": "\"C:\\Program Files (x86)\\GameViewer\\GameViewer.exe\" --autostart"
+            },
+            {
+              "hive": "HKLM",
+              "name": "RayLink",
+              "command": "\"C:\\Program Files\\RayLink\\RayLink.exe\" -autorun"
+            }
+          ],
+          "scheduledTasks": [
+            {
+              "path": "\\",
+              "name": "ClaudeQuotaWidget",
+              "state": "Disabled",
+              "actions": "wscript.exe //B //Nologo widget.vbs"
+            },
+            {
+              "path": "\\",
+              "name": "CodexLogGuard",
+              "state": "Disabled",
+              "actions": "pwsh.exe -File guard.ps1"
+            },
+            {
+              "path": "\\",
+              "name": "tyj-daily-update",
+              "state": "Ready",
+              "actions": "pwsh.exe -File update.ps1"
+            },
+            {
+              "path": "\\",
+              "name": "FundSelectorRefresh",
+              "state": "Ready",
+              "actions": "pwsh.exe -File refresh.ps1"
+            }
+          ],
+          "services": [
+            {
+              "name": "CoworkVMService",
+              "displayName": "Cowork VM Service",
+              "status": "Running",
+              "startType": "Automatic"
+            },
+            {
+              "name": "CodexSandboxService",
+              "displayName": "Codex Sandbox Service",
+              "status": "Running",
+              "startType": "Automatic"
+            }
+          ]
+        },
+        "protectedHits": [
+          {
+            "kind": "startup",
+            "name": "Clash Verge.lnk",
+            "reason": "代理链路（勿动清单）"
+          },
+          {
+            "kind": "process",
+            "name": "verge-mihomo.exe",
+            "reason": "代理链路（勿动清单）"
+          },
+          {
+            "kind": "runKey",
+            "name": "GameViewer",
+            "reason": "远程控制链路（勿动清单）"
+          },
+          {
+            "kind": "runKey",
+            "name": "RayLink",
+            "reason": "远程控制链路（勿动清单）"
+          },
+          {
+            "kind": "task",
+            "name": "tyj-daily-update",
+            "reason": "用户业务计划任务"
+          },
+          {
+            "kind": "task",
+            "name": "FundSelectorRefresh",
+            "reason": "用户业务计划任务"
+          },
+          {
+            "kind": "service",
+            "name": "CoworkVMService",
+            "reason": "Agent 沙箱服务"
+          },
+          {
+            "kind": "service",
+            "name": "CodexSandboxService",
+            "reason": "Agent 沙箱服务"
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "label": "进程快照与父子关系",
+          "command": "Get-CimInstance Win32_Process; Get-Process",
+          "exitCode": 0,
+          "ms": 2210,
+          "note": null
+        },
+        {
+          "label": "CPU 采样（约 3 秒窗口）",
+          "command": "Get-Process 两次采样求 CPU 时间差",
+          "exitCode": 0,
+          "ms": 3150,
+          "note": null
+        },
+        {
+          "label": "启动项、计划任务与服务",
+          "command": "Get-ScheduledTask; Get-CimInstance Win32_Service; Run 键; 启动文件夹",
+          "exitCode": 0,
+          "ms": 1876,
+          "note": null
+        }
+      ],
+      "limits": [
+        "CPU 为约 3 秒窗口采样，短窗口低 CPU 不证明长期没有卡顿或泄漏",
+        "工作集可能包含共享页，不能把各进程工作集简单当成独占物理内存",
+        "进程数不是独立 Agent 会话数"
+      ],
+      "errors": []
+    },
+    "devenv": {
+      "status": "ok",
+      "startedAt": "2026-10-15T03:00:12.000Z",
+      "durationMs": 9320,
+      "data": {
+        "tools": [
+          {
+            "id": "git",
+            "name": "Git",
+            "found": true,
+            "path": "C:\\Program Files\\Git\\cmd\\git.exe",
+            "allPaths": [
+              "C:\\Program Files\\Git\\cmd\\git.exe",
+              "C:\\Program Files\\Git\\mingw64\\bin\\git.exe"
+            ],
+            "version": "2.55.0.windows.5",
+            "versionSource": "file-version",
+            "exitCode": null,
+            "note": null
+          },
+          {
+            "id": "node",
+            "name": "Node.js",
+            "found": true,
+            "path": "C:\\Program Files\\nodejs\\node.exe",
+            "allPaths": [
+              "C:\\Program Files\\nodejs\\node.exe"
+            ],
+            "version": "24.20.0",
+            "versionSource": "exec",
+            "exitCode": 0,
+            "note": null
+          },
+          {
+            "id": "python",
+            "name": "Python",
+            "found": true,
+            "path": "C:\\Users\\netsz\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+            "allPaths": [
+              "C:\\Users\\netsz\\AppData\\Local\\Programs\\Python\\Python311\\python.exe"
+            ],
+            "version": "3.11.9",
+            "versionSource": "exec",
+            "exitCode": 0,
+            "note": "另有其他 Python 安装"
+          },
+          {
+            "id": "npm",
+            "name": "npm",
+            "found": true,
+            "path": "C:\\Program Files\\nodejs\\npm.cmd",
+            "allPaths": [
+              "C:\\Program Files\\nodejs\\npm.cmd",
+              "C:\\Users\\netsz\\AppData\\Roaming\\npm\\npm.cmd"
+            ],
+            "version": "11.19.0",
+            "versionSource": "package.json",
+            "exitCode": null,
+            "note": "pnpm 全局区域另有 npm 12.0.2"
+          },
+          {
+            "id": "pnpm",
+            "name": "pnpm",
+            "found": true,
+            "path": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\pnpm.exe",
+            "allPaths": [
+              "C:\\Users\\netsz\\AppData\\Local\\pnpm\\pnpm.exe"
+            ],
+            "version": "11.2.2",
+            "versionSource": "package.json",
+            "exitCode": null,
+            "note": null
+          },
+          {
+            "id": "uv",
+            "name": "uv",
+            "found": true,
+            "path": "C:\\Users\\netsz\\.local\\bin\\uv.exe",
+            "allPaths": [
+              "C:\\Users\\netsz\\.local\\bin\\uv.exe"
+            ],
+            "version": "0.11.19",
+            "versionSource": "exec",
+            "exitCode": 0,
+            "note": null
+          },
+          {
+            "id": "corepack",
+            "name": "Corepack",
+            "found": true,
+            "path": "C:\\Program Files\\nodejs\\corepack.cmd",
+            "allPaths": [
+              "C:\\Program Files\\nodejs\\corepack.cmd"
+            ],
+            "version": "0.35.0",
+            "versionSource": "package.json",
+            "exitCode": null,
+            "note": null
+          },
+          {
+            "id": "winget",
+            "name": "winget",
+            "found": true,
+            "path": "C:\\Users\\netsz\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe",
+            "allPaths": [
+              "C:\\Users\\netsz\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe"
+            ],
+            "version": "1.29.380.0",
+            "versionSource": "appx",
+            "exitCode": null,
+            "note": "App Installer 包版本"
+          },
+          {
+            "id": "scoop",
+            "name": "Scoop",
+            "found": false,
+            "path": null,
+            "allPaths": [],
+            "version": null,
+            "versionSource": null,
+            "exitCode": null,
+            "note": "在 PATH 和检查的常见安装位置未发现"
+          },
+          {
+            "id": "choco",
+            "name": "Chocolatey",
+            "found": false,
+            "path": null,
+            "allPaths": [],
+            "version": null,
+            "versionSource": null,
+            "exitCode": null,
+            "note": "在 PATH 和检查的常见安装位置未发现"
+          },
+          {
+            "id": "wsl",
+            "name": "WSL",
+            "found": true,
+            "path": "C:\\Windows\\System32\\wsl.exe",
+            "allPaths": [
+              "C:\\Windows\\System32\\wsl.exe"
+            ],
+            "version": null,
+            "versionSource": null,
+            "exitCode": 0,
+            "note": "Ubuntu 使用 WSL2，查询时为 Stopped"
+          },
+          {
+            "id": "docker",
+            "name": "Docker",
+            "found": false,
+            "path": null,
+            "allPaths": [],
+            "version": null,
+            "versionSource": null,
+            "exitCode": null,
+            "note": "未在 PATH、安装项、服务和常见数据目录中发现 Windows 侧安装"
+          }
+        ],
+        "pythons": [
+          {
+            "version": "3.11.9",
+            "path": "C:\\Users\\netsz\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+            "source": "py-launcher"
+          },
+          {
+            "version": "3.13",
+            "path": "C:\\Users\\netsz\\AppData\\Roaming\\uv\\python\\cpython-3.13-windows-x86_64-none\\python.exe",
+            "source": "uv"
+          },
+          {
+            "version": "3.12",
+            "path": "C:\\Users\\netsz\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-x86_64-none\\python.exe",
+            "source": "uv"
+          },
+          {
+            "version": "3.10",
+            "path": "C:\\Users\\netsz\\AppData\\Roaming\\uv\\python\\cpython-3.10-windows-x86_64-none\\python.exe",
+            "source": "uv"
+          }
+        ],
+        "nodeRuntimes": [
+          {
+            "version": "24.20.0",
+            "path": "C:\\Program Files\\nodejs\\node.exe",
+            "source": "system"
+          },
+          {
+            "version": "22.23.0",
+            "path": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\nodejs\\22.23.0\\node.exe",
+            "source": "pnpm"
+          },
+          {
+            "version": null,
+            "path": "C:\\Users\\netsz\\AppData\\Local\\OpenAI\\Codex\\bin\\9614f1d9b40d9c4f\\node.exe",
+            "source": "codex-bundled"
+          }
+        ],
+        "npmCopies": [
+          {
+            "version": "11.19.0",
+            "path": "C:\\Program Files\\nodejs\\node_modules\\npm"
+          },
+          {
+            "version": "12.0.2",
+            "path": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\global\\5\\node_modules\\npm"
+          }
+        ],
+        "wsl": {
+          "installed": true,
+          "distros": [
+            {
+              "name": "Ubuntu",
+              "state": "Stopped",
+              "version": 2,
+              "isDefault": true,
+              "basePath": "C:\\Users\\netsz\\wsl-distros\\ubuntu"
+            }
+          ]
+        },
+        "docker": {
+          "found": false,
+          "checked": [
+            "PATH",
+            "服务 com.docker.service",
+            "安装登记 Docker Desktop",
+            "%LOCALAPPDATA%\\Docker",
+            "%ProgramData%\\DockerDesktop"
+          ]
+        }
+      },
+      "evidence": [
+        {
+          "label": "工具版本",
+          "command": "<tool> --version",
+          "exitCode": 0,
+          "ms": 4210,
+          "note": "uv 实际执行 --version 返回 0.11.19"
+        },
+        {
+          "label": "WSL 列表",
+          "command": "wsl.exe --list --verbose",
+          "exitCode": 0,
+          "ms": 640,
+          "note": "Ubuntu／Stopped／2"
+        }
+      ],
+      "limits": [
+        "没有启动 Ubuntu，也没有检查 WSL 内部是否安装 Docker；结论是没有发现 Windows 侧 Docker，不是整台机器绝对没有 Docker"
+      ],
+      "errors": []
+    },
+    "agents": {
+      "status": "ok",
+      "startedAt": "2026-10-15T03:02:40.000Z",
+      "durationMs": 21870,
+      "data": {
+        "cli": [
+          {
+            "id": "claude",
+            "name": "Claude Code",
+            "command": "claude",
+            "resolutions": [
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\claude.cmd",
+                "dir": "C:\\Users\\netsz\\AppData\\Roaming\\npm",
+                "ext": ".cmd",
+                "pathIndex": 16,
+                "shells": [
+                  "cmd"
+                ],
+                "kind": "wrapper",
+                "manager": "npm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe",
+                "targetExists": true,
+                "packageName": "@anthropic-ai/claude-code",
+                "packageVersion": "2.1.299"
+              },
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\claude.ps1",
+                "dir": "C:\\Users\\netsz\\AppData\\Roaming\\npm",
+                "ext": ".ps1",
+                "pathIndex": 16,
+                "shells": [
+                  "pwsh"
+                ],
+                "kind": "wrapper",
+                "manager": "npm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe",
+                "targetExists": true,
+                "packageName": "@anthropic-ai/claude-code",
+                "packageVersion": "2.1.299"
+              },
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\claude",
+                "dir": "C:\\Users\\netsz\\AppData\\Roaming\\npm",
+                "ext": "",
+                "pathIndex": 16,
+                "shells": [
+                  "bash"
+                ],
+                "kind": "wrapper",
+                "manager": "npm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe",
+                "targetExists": true,
+                "packageName": "@anthropic-ai/claude-code",
+                "packageVersion": "2.1.299"
+              }
+            ],
+            "primary": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\claude.cmd",
+            "version": "2.1.299",
+            "versionSource": "exec",
+            "exitCode": 0,
+            "status": "ok",
+            "issues": [],
+            "installs": [
+              {
+                "manager": "npm",
+                "packageName": "@anthropic-ai/claude-code",
+                "version": "2.1.299",
+                "root": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code",
+                "onPath": true,
+                "removeCommand": "npm uninstall -g @anthropic-ai/claude-code",
+                "npmPrefix": null
+              }
+            ]
+          },
+          {
+            "id": "codex",
+            "name": "Codex 独立 CLI",
+            "command": "codex",
+            "resolutions": [
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe",
+                "dir": "C:\\Users\\netsz\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin",
+                "ext": ".exe",
+                "pathIndex": 6,
+                "shells": [
+                  "cmd",
+                  "pwsh",
+                  "bash"
+                ],
+                "kind": "native",
+                "manager": "standalone",
+                "wrapperTarget": null,
+                "targetExists": null,
+                "packageName": null,
+                "packageVersion": null
+              },
+              {
+                "path": "C:\\Users\\netsz\\.local\\bin\\codex.cmd",
+                "dir": "C:\\Users\\netsz\\.local\\bin",
+                "ext": ".cmd",
+                "pathIndex": 8,
+                "shells": [],
+                "kind": "wrapper",
+                "manager": "standalone",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe",
+                "targetExists": true,
+                "packageName": null,
+                "packageVersion": null
+              }
+            ],
+            "primary": "C:\\Users\\netsz\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe",
+            "version": "0.162.1",
+            "versionSource": "exec",
+            "exitCode": 0,
+            "status": "ok",
+            "issues": [],
+            "installs": [
+              {
+                "manager": "standalone",
+                "packageName": null,
+                "version": "0.162.1",
+                "root": "C:\\Users\\netsz\\.codex\\packages\\standalone",
+                "onPath": true,
+                "removeCommand": null,
+                "npmPrefix": null
+              }
+            ]
+          },
+          {
+            "id": "opencode",
+            "name": "OpenCode CLI",
+            "command": "opencode",
+            "resolutions": [
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\opencode.cmd",
+                "dir": "C:\\Users\\netsz\\AppData\\Roaming\\npm",
+                "ext": ".cmd",
+                "pathIndex": 16,
+                "shells": [
+                  "cmd"
+                ],
+                "kind": "wrapper",
+                "manager": "npm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\node_modules\\opencode-ai\\bin\\opencode.exe",
+                "targetExists": true,
+                "packageName": "opencode-ai",
+                "packageVersion": "1.19.0"
+              },
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\opencode.ps1",
+                "dir": "C:\\Users\\netsz\\AppData\\Roaming\\npm",
+                "ext": ".ps1",
+                "pathIndex": 16,
+                "shells": [
+                  "pwsh"
+                ],
+                "kind": "wrapper",
+                "manager": "npm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\node_modules\\opencode-ai\\bin\\opencode.exe",
+                "targetExists": true,
+                "packageName": "opencode-ai",
+                "packageVersion": "1.19.0"
+              },
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\opencode",
+                "dir": "C:\\Users\\netsz\\AppData\\Roaming\\npm",
+                "ext": "",
+                "pathIndex": 16,
+                "shells": [
+                  "bash"
+                ],
+                "kind": "wrapper",
+                "manager": "npm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\node_modules\\opencode-ai\\bin\\opencode.exe",
+                "targetExists": true,
+                "packageName": "opencode-ai",
+                "packageVersion": "1.19.0"
+              }
+            ],
+            "primary": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\opencode.cmd",
+            "version": "1.19.0",
+            "versionSource": "exec",
+            "exitCode": 0,
+            "status": "ok",
+            "issues": [],
+            "installs": [
+              {
+                "manager": "npm",
+                "packageName": "opencode-ai",
+                "version": "1.19.0",
+                "root": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\node_modules\\opencode-ai",
+                "onPath": true,
+                "removeCommand": "npm uninstall -g opencode-ai",
+                "npmPrefix": null
+              }
+            ]
+          },
+          {
+            "id": "grok",
+            "name": "Grok CLI",
+            "command": "grok",
+            "resolutions": [
+              {
+                "path": "C:\\Users\\netsz\\.grok\\bin\\grok.exe",
+                "dir": "C:\\Users\\netsz\\.grok\\bin",
+                "ext": ".exe",
+                "pathIndex": 12,
+                "shells": [
+                  "cmd",
+                  "pwsh",
+                  "bash"
+                ],
+                "kind": "native",
+                "manager": "native",
+                "wrapperTarget": null,
+                "targetExists": null,
+                "packageName": null,
+                "packageVersion": null
+              }
+            ],
+            "primary": "C:\\Users\\netsz\\.grok\\bin\\grok.exe",
+            "version": "1.0.52",
+            "versionSource": "exec",
+            "exitCode": 0,
+            "status": "ok",
+            "issues": [],
+            "installs": [
+              {
+                "manager": "native",
+                "packageName": null,
+                "version": "1.0.52",
+                "root": "C:\\Users\\netsz\\.grok",
+                "onPath": true,
+                "removeCommand": null,
+                "npmPrefix": null
+              }
+            ]
+          },
+          {
+            "id": "kimi",
+            "name": "Kimi Code CLI",
+            "command": "kimi",
+            "resolutions": [
+              {
+                "path": "C:\\Users\\netsz\\.kimi-code\\bin\\kimi.exe",
+                "dir": "C:\\Users\\netsz\\.kimi-code\\bin",
+                "ext": ".exe",
+                "pathIndex": 13,
+                "shells": [
+                  "cmd",
+                  "pwsh",
+                  "bash"
+                ],
+                "kind": "native",
+                "manager": "native",
+                "wrapperTarget": null,
+                "targetExists": null,
+                "packageName": null,
+                "packageVersion": null
+              },
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\kimi.cmd",
+                "dir": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin",
+                "ext": ".cmd",
+                "pathIndex": 14,
+                "shells": [],
+                "kind": "wrapper",
+                "manager": "pnpm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\node_modules\\@moonshot-ai\\kimi-code\\dist\\main.mjs",
+                "targetExists": true,
+                "packageName": "@moonshot-ai/kimi-code",
+                "packageVersion": "0.22.1"
+              },
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\kimi.ps1",
+                "dir": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin",
+                "ext": ".ps1",
+                "pathIndex": 14,
+                "shells": [],
+                "kind": "wrapper",
+                "manager": "pnpm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\node_modules\\@moonshot-ai\\kimi-code\\dist\\main.mjs",
+                "targetExists": true,
+                "packageName": "@moonshot-ai/kimi-code",
+                "packageVersion": "0.22.1"
+              },
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\kimi",
+                "dir": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin",
+                "ext": "",
+                "pathIndex": 14,
+                "shells": [],
+                "kind": "wrapper",
+                "manager": "pnpm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\node_modules\\@moonshot-ai\\kimi-code\\dist\\main.mjs",
+                "targetExists": true,
+                "packageName": "@moonshot-ai/kimi-code",
+                "packageVersion": "0.22.1"
+              }
+            ],
+            "primary": "C:\\Users\\netsz\\.kimi-code\\bin\\kimi.exe",
+            "version": "0.36.0",
+            "versionSource": "exec",
+            "exitCode": 0,
+            "status": "ok",
+            "issues": [
+              {
+                "code": "multiple-installs",
+                "severity": "medium",
+                "detail": "当前优先入口为原生版 0.36.0；pnpm 包装器仍指向另一份 0.22.1",
+                "paths": [
+                  "C:\\Users\\netsz\\.kimi-code\\bin\\kimi.exe",
+                  "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\kimi.cmd"
+                ]
+              }
+            ],
+            "installs": [
+              {
+                "manager": "native",
+                "packageName": null,
+                "version": "0.36.0",
+                "root": "C:\\Users\\netsz\\.kimi-code",
+                "onPath": true,
+                "removeCommand": null,
+                "npmPrefix": null
+              },
+              {
+                "manager": "npm",
+                "packageName": "@moonshot-ai/kimi-code",
+                "version": "0.22.1",
+                "root": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\node_modules\\@moonshot-ai\\kimi-code",
+                "onPath": true,
+                "removeCommand": "npm uninstall -g @moonshot-ai/kimi-code --prefix \"C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\"",
+                "npmPrefix": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin"
+              }
+            ]
+          },
+          {
+            "id": "qwen",
+            "name": "Qwen Code",
+            "command": "qwen",
+            "resolutions": [
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\qwen.cmd",
+                "dir": "C:\\Users\\netsz\\AppData\\Roaming\\npm",
+                "ext": ".cmd",
+                "pathIndex": 16,
+                "shells": [
+                  "cmd"
+                ],
+                "kind": "wrapper",
+                "manager": "npm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\node_modules\\@qwen-code\\qwen-code\\cli-entry.js",
+                "targetExists": true,
+                "packageName": "@qwen-code/qwen-code",
+                "packageVersion": "0.25.1"
+              },
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\qwen.ps1",
+                "dir": "C:\\Users\\netsz\\AppData\\Roaming\\npm",
+                "ext": ".ps1",
+                "pathIndex": 16,
+                "shells": [
+                  "pwsh"
+                ],
+                "kind": "wrapper",
+                "manager": "npm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\node_modules\\@qwen-code\\qwen-code\\cli-entry.js",
+                "targetExists": true,
+                "packageName": "@qwen-code/qwen-code",
+                "packageVersion": "0.25.1"
+              },
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\qwen",
+                "dir": "C:\\Users\\netsz\\AppData\\Roaming\\npm",
+                "ext": "",
+                "pathIndex": 16,
+                "shells": [
+                  "bash"
+                ],
+                "kind": "wrapper",
+                "manager": "npm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\node_modules\\@qwen-code\\qwen-code\\cli-entry.js",
+                "targetExists": true,
+                "packageName": "@qwen-code/qwen-code",
+                "packageVersion": "0.25.1"
+              },
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\qwen.CMD.disabled-by-qwenfix",
+                "dir": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin",
+                "ext": ".CMD.disabled-by-qwenfix",
+                "pathIndex": 14,
+                "shells": [],
+                "kind": "disabled",
+                "manager": "pnpm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\node_modules\\@qwen-code\\qwen-code\\cli.js",
+                "targetExists": true,
+                "packageName": "@qwen-code/qwen-code",
+                "packageVersion": "0.21.3"
+              },
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\qwen.ps1.disabled-by-qwenfix",
+                "dir": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin",
+                "ext": ".ps1.disabled-by-qwenfix",
+                "pathIndex": 14,
+                "shells": [],
+                "kind": "disabled",
+                "manager": "pnpm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\node_modules\\@qwen-code\\qwen-code\\cli.js",
+                "targetExists": true,
+                "packageName": "@qwen-code/qwen-code",
+                "packageVersion": "0.21.3"
+              },
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\qwen.disabled-by-qwenfix",
+                "dir": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin",
+                "ext": ".disabled-by-qwenfix",
+                "pathIndex": 14,
+                "shells": [],
+                "kind": "disabled",
+                "manager": "pnpm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\node_modules\\@qwen-code\\qwen-code\\cli.js",
+                "targetExists": true,
+                "packageName": "@qwen-code/qwen-code",
+                "packageVersion": "0.21.3"
+              }
+            ],
+            "primary": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\qwen.cmd",
+            "version": "0.25.1",
+            "versionSource": "package.json",
+            "exitCode": null,
+            "status": "ok",
+            "issues": [
+              {
+                "code": "disabled-wrapper",
+                "severity": "info",
+                "detail": "pnpm 下的 qwen 包装器已被改名停用（.disabled-by-qwenfix）",
+                "paths": [
+                  "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\qwen.CMD.disabled-by-qwenfix",
+                  "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\qwen.ps1.disabled-by-qwenfix",
+                  "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\qwen.disabled-by-qwenfix"
+                ]
+              }
+            ],
+            "installs": [
+              {
+                "manager": "npm",
+                "packageName": "@qwen-code/qwen-code",
+                "version": "0.25.1",
+                "root": "C:\\Users\\netsz\\AppData\\Roaming\\npm\\node_modules\\@qwen-code\\qwen-code",
+                "onPath": true,
+                "removeCommand": "npm uninstall -g @qwen-code/qwen-code",
+                "npmPrefix": null
+              },
+              {
+                "manager": "pnpm",
+                "packageName": "@qwen-code/qwen-code",
+                "version": "0.21.3",
+                "root": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\global\\v11\\6688-19fc77886c8\\node_modules\\@qwen-code\\qwen-code",
+                "onPath": false,
+                "removeCommand": "pnpm remove -g @qwen-code/qwen-code",
+                "npmPrefix": null
+              }
+            ]
+          },
+          {
+            "id": "gemini",
+            "name": "Gemini CLI",
+            "command": "gemini",
+            "resolutions": [
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\gemini.cmd",
+                "dir": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin",
+                "ext": ".cmd",
+                "pathIndex": 14,
+                "shells": [
+                  "cmd"
+                ],
+                "kind": "wrapper",
+                "manager": "pnpm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\node_modules\\@google\\gemini-cli\\bundle\\gemini.js",
+                "targetExists": false,
+                "packageName": "@google/gemini-cli",
+                "packageVersion": null
+              },
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\gemini.ps1",
+                "dir": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin",
+                "ext": ".ps1",
+                "pathIndex": 14,
+                "shells": [
+                  "pwsh"
+                ],
+                "kind": "wrapper",
+                "manager": "pnpm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\node_modules\\@google\\gemini-cli\\bundle\\gemini.js",
+                "targetExists": false,
+                "packageName": "@google/gemini-cli",
+                "packageVersion": null
+              },
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\gemini",
+                "dir": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin",
+                "ext": "",
+                "pathIndex": 14,
+                "shells": [
+                  "bash"
+                ],
+                "kind": "wrapper",
+                "manager": "pnpm",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\node_modules\\@google\\gemini-cli\\bundle\\gemini.js",
+                "targetExists": false,
+                "packageName": "@google/gemini-cli",
+                "packageVersion": null
+              }
+            ],
+            "primary": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\gemini.cmd",
+            "version": null,
+            "versionSource": null,
+            "exitCode": null,
+            "status": "broken",
+            "issues": [
+              {
+                "code": "broken-wrapper",
+                "severity": "medium",
+                "detail": "包装器指向 C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\node_modules\\@google\\gemini-cli\\bundle\\gemini.js，该文件及对应包目录均不存在",
+                "paths": [
+                  "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\gemini.cmd",
+                  "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\gemini.ps1",
+                  "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin\\gemini"
+                ]
+              }
+            ],
+            "installs": []
+          },
+          {
+            "id": "dsh",
+            "name": "DeepSeek Harness CLI",
+            "command": "dsh",
+            "resolutions": [
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd",
+                "dir": "C:\\Users\\netsz\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin",
+                "ext": ".cmd",
+                "pathIndex": 7,
+                "shells": [
+                  "cmd",
+                  "pwsh"
+                ],
+                "kind": "wrapper",
+                "manager": "desktop-bundled",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\dsh.js",
+                "targetExists": true,
+                "packageName": null,
+                "packageVersion": null
+              }
+            ],
+            "primary": "C:\\Users\\netsz\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd",
+            "version": "0.2.0-rc.2",
+            "versionSource": "exec",
+            "exitCode": 0,
+            "status": "ok",
+            "issues": [],
+            "installs": [
+              {
+                "manager": "desktop-bundled",
+                "packageName": null,
+                "version": "0.2.0-rc.2",
+                "root": "C:\\Users\\netsz\\AppData\\Local\\Programs\\DeepSeek Harness",
+                "onPath": true,
+                "removeCommand": null,
+                "npmPrefix": null
+              }
+            ]
+          },
+          {
+            "id": "agy",
+            "name": "Antigravity CLI",
+            "command": "agy",
+            "resolutions": [],
+            "primary": null,
+            "version": null,
+            "versionSource": null,
+            "exitCode": null,
+            "status": "missing",
+            "issues": [],
+            "installs": []
+          },
+          {
+            "id": "mimo",
+            "name": "MiMo Code",
+            "command": "mimo",
+            "resolutions": [],
+            "primary": null,
+            "version": null,
+            "versionSource": null,
+            "exitCode": null,
+            "status": "missing",
+            "issues": [],
+            "installs": []
+          },
+          {
+            "id": "codebuddy",
+            "name": "CodeBuddy CLI",
+            "command": "codebuddy",
+            "resolutions": [],
+            "primary": null,
+            "version": null,
+            "versionSource": null,
+            "exitCode": null,
+            "status": "missing",
+            "issues": [],
+            "installs": []
+          }
+        ],
+        "extraCommands": [
+          {
+            "id": "code",
+            "name": "code 命令",
+            "command": "code",
+            "primary": "C:\\Program Files\\Qoder CN IDE\\bin\\code.cmd",
+            "resolvesTo": "Qoder CN IDE",
+            "expect": "Microsoft VS Code",
+            "matchesExpect": false,
+            "resolutions": [
+              {
+                "path": "C:\\Program Files\\Qoder CN IDE\\bin\\code.cmd",
+                "dir": "C:\\Program Files\\Qoder CN IDE\\bin",
+                "ext": ".cmd",
+                "pathIndex": 5,
+                "shells": [
+                  "cmd",
+                  "pwsh"
+                ],
+                "kind": "wrapper",
+                "manager": "unknown",
+                "wrapperTarget": "C:\\Program Files\\Qoder CN IDE\\Qoder CN.exe",
+                "targetExists": true,
+                "packageName": null,
+                "packageVersion": null
+              },
+              {
+                "path": "C:\\Program Files\\Qoder CN IDE\\bin\\code",
+                "dir": "C:\\Program Files\\Qoder CN IDE\\bin",
+                "ext": "",
+                "pathIndex": 5,
+                "shells": [
+                  "bash"
+                ],
+                "kind": "wrapper",
+                "manager": "unknown",
+                "wrapperTarget": "C:\\Program Files\\Qoder CN IDE\\Qoder CN.exe",
+                "targetExists": true,
+                "packageName": null,
+                "packageVersion": null
+              },
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Local\\Programs\\Microsoft VS Code\\bin\\code.cmd",
+                "dir": "C:\\Users\\netsz\\AppData\\Local\\Programs\\Microsoft VS Code\\bin",
+                "ext": ".cmd",
+                "pathIndex": 17,
+                "shells": [],
+                "kind": "wrapper",
+                "manager": "unknown",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe",
+                "targetExists": true,
+                "packageName": null,
+                "packageVersion": null
+              },
+              {
+                "path": "C:\\Users\\netsz\\AppData\\Local\\Programs\\Microsoft VS Code\\bin\\code",
+                "dir": "C:\\Users\\netsz\\AppData\\Local\\Programs\\Microsoft VS Code\\bin",
+                "ext": "",
+                "pathIndex": 17,
+                "shells": [],
+                "kind": "wrapper",
+                "manager": "unknown",
+                "wrapperTarget": "C:\\Users\\netsz\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe",
+                "targetExists": true,
+                "packageName": null,
+                "packageVersion": null
+              }
+            ]
+          }
+        ],
+        "codexBackends": [
+          {
+            "path": "C:\\Users\\netsz\\AppData\\Local\\OpenAI\\Codex\\bin\\9614f1d9b40d9c4f\\codex.exe",
+            "version": "0.162.0-alpha.17.2",
+            "isLatest": true
+          }
+        ],
+        "desktop": [
+          {
+            "id": "codex-desktop",
+            "name": "Codex / ChatGPT 桌面",
+            "found": true,
+            "version": "26.1007.9446.0",
+            "exePath": "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1007.9446.0_x64__2p2nqsd0c76g0\\app\\ChatGPT.exe",
+            "source": "appx",
+            "publisher": "OpenAI",
+            "installLocation": "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1007.9446.0_x64__2p2nqsd0c76g0"
+          },
+          {
+            "id": "claude-desktop",
+            "name": "Claude 桌面",
+            "found": true,
+            "version": "2.37337.1.0",
+            "exePath": null,
+            "source": "appx",
+            "publisher": "Anthropic",
+            "installLocation": null
+          },
+          {
+            "id": "opencode-desktop",
+            "name": "OpenCode 桌面",
+            "found": true,
+            "version": "1.19.0",
+            "exePath": "C:\\Users\\netsz\\AppData\\Local\\Programs\\@opencode-aidesktop\\OpenCode.exe",
+            "source": "exe",
+            "publisher": null,
+            "installLocation": null
+          },
+          {
+            "id": "zcode",
+            "name": "ZCode",
+            "found": true,
+            "version": "3.15.3.8237",
+            "exePath": "C:\\Users\\netsz\\AppData\\Local\\Programs\\ZCode\\ZCode.exe",
+            "source": "exe",
+            "publisher": null,
+            "installLocation": null
+          },
+          {
+            "id": "cursor",
+            "name": "Cursor",
+            "found": true,
+            "version": "3.24.18",
+            "exePath": "C:\\Users\\netsz\\AppData\\Local\\Programs\\cursor\\Cursor.exe",
+            "source": "exe",
+            "publisher": null,
+            "installLocation": null
+          },
+          {
+            "id": "antigravity",
+            "name": "Antigravity",
+            "found": true,
+            "version": "2.23.0",
+            "exePath": "C:\\Users\\netsz\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe",
+            "source": "exe",
+            "publisher": null,
+            "installLocation": null
+          },
+          {
+            "id": "grok-build",
+            "name": "Grok Build Desktop",
+            "found": true,
+            "version": "0.12.0",
+            "exePath": "C:\\Users\\netsz\\AppData\\Local\\Programs\\Grok Build Desktop\\Grok Build Desktop.exe",
+            "source": "exe",
+            "publisher": null,
+            "installLocation": null
+          },
+          {
+            "id": "grok-bot",
+            "name": "Grok Bot",
+            "found": true,
+            "version": "0.70.2",
+            "exePath": "C:\\Users\\netsz\\AppData\\Local\\Programs\\Grok Bot\\Grok Bot.exe",
+            "source": "exe",
+            "publisher": null,
+            "installLocation": null
+          },
+          {
+            "id": "kimi-desktop",
+            "name": "Kimi 桌面",
+            "found": true,
+            "version": "3.2.15",
+            "exePath": "C:\\Users\\netsz\\AppData\\Local\\Programs\\kimi-desktop\\Kimi.exe",
+            "source": "exe",
+            "publisher": null,
+            "installLocation": null
+          },
+          {
+            "id": "workbuddy",
+            "name": "WorkBuddy",
+            "found": true,
+            "version": "5.8.2",
+            "exePath": "C:\\Users\\netsz\\AppData\\Local\\Programs\\WorkBuddy\\WorkBuddy.exe",
+            "source": "exe",
+            "publisher": null,
+            "installLocation": null
+          },
+          {
+            "id": "deepseek-harness",
+            "name": "DeepSeek Harness",
+            "found": true,
+            "version": "0.2.0-rc.2",
+            "exePath": "C:\\Users\\netsz\\AppData\\Local\\Programs\\DeepSeek Harness\\DeepSeek Harness.exe",
+            "source": "exe",
+            "publisher": null,
+            "installLocation": null
+          },
+          {
+            "id": "codebuddy-desktop",
+            "name": "CodeBuddy",
+            "found": true,
+            "version": null,
+            "exePath": null,
+            "source": "registry",
+            "publisher": "Tencent",
+            "installLocation": null
+          },
+          {
+            "id": "qoder",
+            "name": "Qoder",
+            "found": true,
+            "version": null,
+            "exePath": null,
+            "source": "registry",
+            "publisher": null,
+            "installLocation": "C:\\Program Files\\Qoder CN IDE"
+          },
+          {
+            "id": "qianwen",
+            "name": "千问",
+            "found": true,
+            "version": null,
+            "exePath": null,
+            "source": "registry",
+            "publisher": null,
+            "installLocation": null
+          },
+          {
+            "id": "mimo-desktop",
+            "name": "Xiaomi MiMo",
+            "found": true,
+            "version": null,
+            "exePath": null,
+            "source": "registry",
+            "publisher": null,
+            "installLocation": null
+          }
+        ],
+        "managementTools": [
+          {
+            "id": "version-center",
+            "name": "Agent 版本中心",
+            "installed": true,
+            "path": "E:\\update\\start.bat",
+            "version": null,
+            "extra": {
+              "shortcut": "C:\\Users\\netsz\\Desktop\\Agent 版本中心.lnk",
+              "shortcutTarget": "E:\\update\\start.bat",
+              "port": 18080,
+              "listening": false
+            }
+          },
+          {
+            "id": "orcaterm",
+            "name": "OrcaTerm",
+            "installed": true,
+            "path": "C:\\Users\\netsz\\AppData\\Local\\OrcaTerm\\OrcaTerm.exe",
+            "version": "1.6.3",
+            "extra": {}
+          },
+          {
+            "id": "cc-switch",
+            "name": "CC Switch",
+            "installed": true,
+            "path": "C:\\Users\\netsz\\AppData\\Local\\Programs\\CC Switch\\cc-switch.exe",
+            "version": "4.0.10",
+            "extra": {}
+          },
+          {
+            "id": "windows-terminal",
+            "name": "Windows Terminal",
+            "installed": true,
+            "path": null,
+            "version": null,
+            "extra": {
+              "source": "appx"
+            }
+          },
+          {
+            "id": "ai-usage-dashboard",
+            "name": "AI 用量面板",
+            "installed": true,
+            "path": null,
+            "version": null,
+            "extra": {
+              "startupShortcut": "AIUsageDashboardDesktop.lnk"
+            }
+          },
+          {
+            "id": "procexp",
+            "name": "Process Explorer",
+            "installed": true,
+            "path": "E:\\cc\\bin\\procexp64.exe",
+            "version": "17.14",
+            "extra": {}
+          },
+          {
+            "id": "wiztree",
+            "name": "WizTree",
+            "installed": false,
+            "path": null,
+            "version": null,
+            "extra": {}
+          },
+          {
+            "id": "pane",
+            "name": "Pane",
+            "installed": false,
+            "path": null,
+            "version": null,
+            "extra": {}
+          }
+        ],
+        "pathDirs": [
+          {
+            "index": 0,
+            "dir": "C:\\Windows\\System32",
+            "scope": "machine",
+            "exists": true
+          },
+          {
+            "index": 1,
+            "dir": "C:\\Program Files\\Git\\cmd",
+            "scope": "machine",
+            "exists": true
+          },
+          {
+            "index": 2,
+            "dir": "C:\\Program Files\\Git\\mingw64\\bin",
+            "scope": "machine",
+            "exists": true
+          },
+          {
+            "index": 3,
+            "dir": "C:\\Program Files\\nodejs",
+            "scope": "machine",
+            "exists": true
+          },
+          {
+            "index": 4,
+            "dir": "C:\\Program Files\\PowerShell\\7",
+            "scope": "machine",
+            "exists": true
+          },
+          {
+            "index": 5,
+            "dir": "C:\\Program Files\\Qoder CN IDE\\bin",
+            "scope": "machine",
+            "exists": true
+          },
+          {
+            "index": 6,
+            "dir": "C:\\Users\\netsz\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin",
+            "scope": "user",
+            "exists": true
+          },
+          {
+            "index": 7,
+            "dir": "C:\\Users\\netsz\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin",
+            "scope": "user",
+            "exists": true
+          },
+          {
+            "index": 8,
+            "dir": "C:\\Users\\netsz\\.local\\bin",
+            "scope": "user",
+            "exists": true
+          },
+          {
+            "index": 9,
+            "dir": "E:\\cc\\bin",
+            "scope": "user",
+            "exists": true
+          },
+          {
+            "index": 10,
+            "dir": "C:\\Users\\netsz\\AppData\\Local\\Programs\\Python\\Python311\\Scripts",
+            "scope": "user",
+            "exists": true
+          },
+          {
+            "index": 11,
+            "dir": "C:\\Users\\netsz\\AppData\\Local\\Programs\\Python\\Python311",
+            "scope": "user",
+            "exists": true
+          },
+          {
+            "index": 12,
+            "dir": "C:\\Users\\netsz\\.grok\\bin",
+            "scope": "user",
+            "exists": true
+          },
+          {
+            "index": 13,
+            "dir": "C:\\Users\\netsz\\.kimi-code\\bin",
+            "scope": "user",
+            "exists": true
+          },
+          {
+            "index": 14,
+            "dir": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\bin",
+            "scope": "user",
+            "exists": true
+          },
+          {
+            "index": 15,
+            "dir": "C:\\Users\\netsz\\AppData\\Local\\pnpm",
+            "scope": "user",
+            "exists": true
+          },
+          {
+            "index": 16,
+            "dir": "C:\\Users\\netsz\\AppData\\Roaming\\npm",
+            "scope": "user",
+            "exists": true
+          },
+          {
+            "index": 17,
+            "dir": "C:\\Users\\netsz\\AppData\\Local\\Programs\\Microsoft VS Code\\bin",
+            "scope": "user",
+            "exists": true
+          },
+          {
+            "index": 18,
+            "dir": "C:\\Users\\netsz\\AppData\\Local\\Microsoft\\WindowsApps",
+            "scope": "user",
+            "exists": true
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "label": "核心 Agent 版本",
+          "command": "<agent实际EXE> --version",
+          "exitCode": 0,
+          "ms": 9420,
+          "note": "六项核心 Agent 均退出码 0"
+        },
+        {
+          "label": "PATH 解析",
+          "command": "Get-Command <cmd> -All",
+          "exitCode": 0,
+          "ms": 2380,
+          "note": null
+        },
+        {
+          "label": "Appx 与安装登记",
+          "command": "Get-AppxPackage; 读取 Uninstall 注册表项",
+          "exitCode": 0,
+          "ms": 3110,
+          "note": null
+        }
+      ],
+      "limits": [
+        "Qwen Code、CodeBuddy CLI 未执行 --version，版本来自包元数据，没有启动实际会话",
+        "「来源」指本机安装布局、包元数据或 Windows 登记证据，不代表已验证安装包的下载来源和签名",
+        "部分桌面产品经启动器跳转到内部版本目录，启动器文件版本不代表整个应用版本"
+      ],
+      "errors": []
+    },
+    "git": {
+      "status": "ok",
+      "startedAt": "2026-10-15T03:05:02.000Z",
+      "durationMs": 96540,
+      "data": {
+        "roots": [
+          {
+            "path": "E:\\cc",
+            "exists": true,
+            "depth": 3
+          },
+          {
+            "path": "E:\\codex",
+            "exists": true,
+            "depth": 3
+          },
+          {
+            "path": "E:\\cursor",
+            "exists": true,
+            "depth": 3
+          },
+          {
+            "path": "E:\\zcode",
+            "exists": true,
+            "depth": 4
+          },
+          {
+            "path": "E:\\gmcli",
+            "exists": true,
+            "depth": 3
+          },
+          {
+            "path": "E:\\知识库",
+            "exists": true,
+            "depth": 2
+          },
+          {
+            "path": "E:\\YouTube_",
+            "exists": true,
+            "depth": 2
+          },
+          {
+            "path": "E:\\quantitative",
+            "exists": true,
+            "depth": 3
+          },
+          {
+            "path": "E:\\update",
+            "exists": true,
+            "depth": 1
+          },
+          {
+            "path": "C:\\Users\\netsz\\Documents\\Codex",
+            "exists": true,
+            "depth": 3
+          },
+          {
+            "path": "C:\\Users\\netsz\\.codex\\worktrees",
+            "exists": true,
+            "depth": 3
+          },
+          {
+            "path": "J:\\ai-media",
+            "exists": true,
+            "depth": 3
+          }
+        ],
+        "discovery": {
+          "dirsVisited": 18342,
+          "ms": 48210,
+          "truncated": false,
+          "denied": 6
+        },
+        "repos": [
+          {
+            "path": "E:\\知识库",
+            "gitDir": "E:\\知识库\\.git",
+            "commonDir": "E:\\知识库\\.git",
+            "isLinkedWorktree": false,
+            "mainWorktree": null,
+            "branch": "main",
+            "head": "4ebcb6b0a4b1545f6c919ce86b2e7615765fba34",
+            "detached": false,
+            "upstream": "origin/main",
+            "ahead": 0,
+            "behind": 0,
+            "trackedChanges": 16,
+            "untrackedEntries": 29,
+            "conflicts": 0,
+            "stashCount": 0,
+            "dirty": true,
+            "worktrees": [],
+            "allocatedBytes": null,
+            "indexUnchanged": true,
+            "errors": []
+          },
+          {
+            "path": "E:\\update",
+            "gitDir": "E:\\update\\.git",
+            "commonDir": "E:\\update\\.git",
+            "isLinkedWorktree": false,
+            "mainWorktree": null,
+            "branch": "main",
+            "head": "02ab0726e2e721deb43b186916fa8409a85517ae",
+            "detached": false,
+            "upstream": "origin/main",
+            "ahead": 2,
+            "behind": 0,
+            "trackedChanges": 5,
+            "untrackedEntries": 8,
+            "conflicts": 0,
+            "stashCount": 0,
+            "dirty": true,
+            "worktrees": [],
+            "allocatedBytes": null,
+            "indexUnchanged": true,
+            "errors": []
+          },
+          {
+            "path": "E:\\codex\\video",
+            "gitDir": "E:\\codex\\video\\.git",
+            "commonDir": "E:\\codex\\video\\.git",
+            "isLinkedWorktree": false,
+            "mainWorktree": null,
+            "branch": "main",
+            "head": "1640cdcbd2124810d0b753787a5069080228aadb",
+            "detached": false,
+            "upstream": null,
+            "ahead": null,
+            "behind": null,
+            "trackedChanges": 11,
+            "untrackedEntries": 26,
+            "conflicts": 0,
+            "stashCount": 0,
+            "dirty": true,
+            "worktrees": [],
+            "allocatedBytes": null,
+            "indexUnchanged": true,
+            "errors": []
+          },
+          {
+            "path": "E:\\cc\\fund-selector",
+            "gitDir": "E:\\cc\\fund-selector\\.git",
+            "commonDir": "E:\\cc\\fund-selector\\.git",
+            "isLinkedWorktree": false,
+            "mainWorktree": null,
+            "branch": "main",
+            "head": "f7f359702070239fb79b5c3c920c6d7da7e94f1b",
+            "detached": false,
+            "upstream": "origin/main",
+            "ahead": 1,
+            "behind": 0,
+            "trackedChanges": 11,
+            "untrackedEntries": 5,
+            "conflicts": 0,
+            "stashCount": 0,
+            "dirty": true,
+            "worktrees": [],
+            "allocatedBytes": null,
+            "indexUnchanged": true,
+            "errors": []
+          },
+          {
+            "path": "E:\\codex\\claude-codex-usage-dashboard",
+            "gitDir": "E:\\codex\\claude-codex-usage-dashboard\\.git",
+            "commonDir": "E:\\codex\\claude-codex-usage-dashboard\\.git",
+            "isLinkedWorktree": false,
+            "mainWorktree": null,
+            "branch": "main",
+            "head": "29dcd68380bc1f10dbe21efae1347af872cbb66a",
+            "detached": false,
+            "upstream": "origin/main",
+            "ahead": 0,
+            "behind": 0,
+            "trackedChanges": 6,
+            "untrackedEntries": 0,
+            "conflicts": 0,
+            "stashCount": 0,
+            "dirty": true,
+            "worktrees": [],
+            "allocatedBytes": null,
+            "indexUnchanged": true,
+            "errors": []
+          },
+          {
+            "path": "J:\\ai-media\\studio",
+            "gitDir": "J:\\ai-media\\studio\\.git",
+            "commonDir": "J:\\ai-media\\studio\\.git",
+            "isLinkedWorktree": false,
+            "mainWorktree": null,
+            "branch": "main",
+            "head": "3490fa2ec74baf4e596755707a2f3cb5979ba4d2",
+            "detached": false,
+            "upstream": "origin/main",
+            "ahead": 0,
+            "behind": 0,
+            "trackedChanges": 42,
+            "untrackedEntries": 7,
+            "conflicts": 0,
+            "stashCount": 1,
+            "dirty": true,
+            "worktrees": [],
+            "allocatedBytes": null,
+            "indexUnchanged": true,
+            "errors": []
+          },
+          {
+            "path": "E:\\codex\\vpn",
+            "gitDir": "E:\\codex\\vpn\\.git",
+            "commonDir": "E:\\codex\\vpn\\.git",
+            "isLinkedWorktree": false,
+            "mainWorktree": null,
+            "branch": "main",
+            "head": "b9711c5ea1eb7db05ebb5073c33b4d96f9fba7ee",
+            "detached": false,
+            "upstream": "origin/main",
+            "ahead": 0,
+            "behind": 0,
+            "trackedChanges": 0,
+            "untrackedEntries": 0,
+            "conflicts": 0,
+            "stashCount": 0,
+            "dirty": false,
+            "worktrees": [
+              {
+                "path": "E:\\codex\\vpn",
+                "head": "b9711c5ea1eb7db05ebb5073c33b4d96f9fba7ee",
+                "branch": "main",
+                "detached": false,
+                "locked": false,
+                "prunable": false,
+                "exists": true
+              },
+              {
+                "path": "C:\\Users\\netsz\\.codex\\worktrees\\google-gemini-routing\\vpn",
+                "head": "57b32d3b793154c10125ec302ebcb9f5d4560ce1",
+                "branch": null,
+                "detached": true,
+                "locked": false,
+                "prunable": false,
+                "exists": true
+              },
+              {
+                "path": "C:\\Users\\netsz\\.codex\\worktrees\\vpn-reliability-hardening\\vpn",
+                "head": "91de836d041bd596c9277cdbaedfd23a89d62286",
+                "branch": "codex/vpn-reliability-hardening",
+                "detached": false,
+                "locked": false,
+                "prunable": false,
+                "exists": true
+              },
+              {
+                "path": "C:\\Users\\netsz\\.codex\\worktrees\\vpn-review-hardening\\vpn",
+                "head": "43c36252fe491495fc6032ac6828e46d4837c0ec",
+                "branch": "codex/vpn-review-hardening",
+                "detached": false,
+                "locked": false,
+                "prunable": false,
+                "exists": true
+              },
+              {
+                "path": "E:\\codex\\vpn-wt-mode-heal",
+                "head": "3993b9d9a2d5bbd24ac35c70d03fab5b866d6ad3",
+                "branch": "wt-mode-heal",
+                "detached": false,
+                "locked": false,
+                "prunable": false,
+                "exists": true
+              }
+            ],
+            "allocatedBytes": null,
+            "indexUnchanged": true,
+            "errors": []
+          },
+          {
+            "path": "C:\\Users\\netsz\\.codex\\worktrees\\google-gemini-routing\\vpn",
+            "gitDir": "E:\\codex\\vpn\\.git\\worktrees\\vpn1",
+            "commonDir": "E:\\codex\\vpn\\.git",
+            "isLinkedWorktree": true,
+            "mainWorktree": "E:\\codex\\vpn",
+            "branch": null,
+            "head": "57b32d3b793154c10125ec302ebcb9f5d4560ce1",
+            "detached": true,
+            "upstream": null,
+            "ahead": null,
+            "behind": null,
+            "trackedChanges": 7,
+            "untrackedEntries": 0,
+            "conflicts": 0,
+            "stashCount": 0,
+            "dirty": true,
+            "worktrees": [],
+            "allocatedBytes": 4226810,
+            "indexUnchanged": true,
+            "errors": []
+          },
+          {
+            "path": "C:\\Users\\netsz\\.codex\\worktrees\\vpn-reliability-hardening\\vpn",
+            "gitDir": "E:\\codex\\vpn\\.git\\worktrees\\vpn2",
+            "commonDir": "E:\\codex\\vpn\\.git",
+            "isLinkedWorktree": true,
+            "mainWorktree": "E:\\codex\\vpn",
+            "branch": "codex/vpn-reliability-hardening",
+            "head": "91de836d041bd596c9277cdbaedfd23a89d62286",
+            "detached": false,
+            "upstream": null,
+            "ahead": null,
+            "behind": null,
+            "trackedChanges": 33,
+            "untrackedEntries": 7,
+            "conflicts": 0,
+            "stashCount": 0,
+            "dirty": true,
+            "worktrees": [],
+            "allocatedBytes": 9051308,
+            "indexUnchanged": true,
+            "errors": []
+          },
+          {
+            "path": "C:\\Users\\netsz\\.codex\\worktrees\\vpn-review-hardening\\vpn",
+            "gitDir": "E:\\codex\\vpn\\.git\\worktrees\\vpn3",
+            "commonDir": "E:\\codex\\vpn\\.git",
+            "isLinkedWorktree": true,
+            "mainWorktree": "E:\\codex\\vpn",
+            "branch": "codex/vpn-review-hardening",
+            "head": "43c36252fe491495fc6032ac6828e46d4837c0ec",
+            "detached": false,
+            "upstream": null,
+            "ahead": null,
+            "behind": null,
+            "trackedChanges": 23,
+            "untrackedEntries": 3,
+            "conflicts": 0,
+            "stashCount": 0,
+            "dirty": true,
+            "worktrees": [],
+            "allocatedBytes": 4459594,
+            "indexUnchanged": true,
+            "errors": []
+          },
+          {
+            "path": "E:\\codex\\vpn-wt-mode-heal",
+            "gitDir": "E:\\codex\\vpn\\.git\\worktrees\\vpn-wt-mode-heal",
+            "commonDir": "E:\\codex\\vpn\\.git",
+            "isLinkedWorktree": true,
+            "mainWorktree": "E:\\codex\\vpn",
+            "branch": "wt-mode-heal",
+            "head": "3993b9d9a2d5bbd24ac35c70d03fab5b866d6ad3",
+            "detached": false,
+            "upstream": null,
+            "ahead": null,
+            "behind": null,
+            "trackedChanges": 223,
+            "untrackedEntries": 0,
+            "conflicts": 0,
+            "stashCount": 0,
+            "dirty": true,
+            "worktrees": [],
+            "allocatedBytes": 6023021,
+            "indexUnchanged": true,
+            "errors": []
+          },
+          {
+            "path": "E:\\cc\\9router",
+            "gitDir": "E:\\cc\\9router\\.git",
+            "commonDir": "E:\\cc\\9router\\.git",
+            "isLinkedWorktree": false,
+            "mainWorktree": null,
+            "branch": "main",
+            "head": "e3211f1bef024213fb63808a750d6281900eb39f",
+            "detached": false,
+            "upstream": "origin/main",
+            "ahead": 0,
+            "behind": 0,
+            "trackedChanges": 0,
+            "untrackedEntries": 0,
+            "conflicts": 0,
+            "stashCount": 0,
+            "dirty": false,
+            "worktrees": [],
+            "allocatedBytes": null,
+            "indexUnchanged": true,
+            "errors": []
+          },
+          {
+            "path": "E:\\codex\\abtop",
+            "gitDir": "E:\\codex\\abtop\\.git",
+            "commonDir": "E:\\codex\\abtop\\.git",
+            "isLinkedWorktree": false,
+            "mainWorktree": null,
+            "branch": "main",
+            "head": "c8e1c19e840e267d7553ae30d5c941308b831145",
+            "detached": false,
+            "upstream": "origin/main",
+            "ahead": 3,
+            "behind": 0,
+            "trackedChanges": 0,
+            "untrackedEntries": 0,
+            "conflicts": 0,
+            "stashCount": 0,
+            "dirty": false,
+            "worktrees": [],
+            "allocatedBytes": null,
+            "indexUnchanged": true,
+            "errors": []
+          },
+          {
+            "path": "E:\\zcode\\pic\\lap-src",
+            "gitDir": "E:\\zcode\\pic\\lap-src\\.git",
+            "commonDir": "E:\\zcode\\pic\\lap-src\\.git",
+            "isLinkedWorktree": false,
+            "mainWorktree": null,
+            "branch": "main",
+            "head": "2775c4e08729595000db9e4a9fbfc5a0c0d53389",
+            "detached": false,
+            "upstream": "origin/main",
+            "ahead": 0,
+            "behind": 0,
+            "trackedChanges": 0,
+            "untrackedEntries": 0,
+            "conflicts": 0,
+            "stashCount": 0,
+            "dirty": false,
+            "worktrees": [],
+            "allocatedBytes": null,
+            "indexUnchanged": true,
+            "errors": []
+          }
+        ],
+        "invalidMarkers": [
+          {
+            "path": "E:\\codex",
+            "reason": "存在 .git 标记，但 Git 不能识别为仓库（空目录）"
+          },
+          {
+            "path": "E:\\zcode",
+            "reason": "存在 .git 标记，但 Git 不能识别为仓库（空目录）"
+          },
+          {
+            "path": "E:\\gmcli",
+            "reason": "fatal: not a git repository (or any of the parent directories): .git"
+          }
+        ],
+        "summary": {
+          "total": 74,
+          "dirty": 44,
+          "clean": 30,
+          "linkedWorktrees": 4,
+          "linkedDirty": 4,
+          "conflicts": 0,
+          "aheadOfUpstream": 7
+        }
+      },
+      "evidence": [
+        {
+          "label": "Git 状态查询",
+          "command": "git --no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false status --porcelain=v2 --branch",
+          "exitCode": 0,
+          "ms": 61200,
+          "note": "有既存索引的 74 次成功检查，前后索引大小和修改时间未变化"
+        },
+        {
+          "label": "Worktree 列表",
+          "command": "git worktree list --porcelain",
+          "exitCode": 0,
+          "ms": 3800,
+          "note": null
+        }
+      ],
+      "limits": [
+        "项目发现是已知根目录下的有界扫描，不是所有磁盘的无限递归搜索",
+        "没有执行 fetch，ahead/behind 只相对本地缓存的上游引用，不代表远端当前状态",
+        "「未跟踪条目」采用 Git normal 模式，目录可能计为一个条目，不是逐文件总数",
+        "项目发现中有 6 个目录拒绝访问，其中的仓库未纳入"
+      ],
+      "errors": []
+    },
+    "space": {
+      "status": "ok",
+      "startedAt": "2026-10-15T03:06:40.000Z",
+      "durationMs": 612300,
+      "data": {
+        "method": {
+          "allocated": "lstat.blocks*512",
+          "dedup": "dev:ino",
+          "followReparse": false
+        },
+        "targets": [
+          {
+            "allocatedBytes": 20089709527,
+            "logicalBytes": 19348827668,
+            "files": 412344,
+            "dirs": 4381,
+            "externalHardlinkBytes": null,
+            "oldBytes": null,
+            "oldDays": null,
+            "complete": true,
+            "truncatedReason": null,
+            "denied": 0,
+            "deniedSamples": [],
+            "reparseSkipped": 0,
+            "ms": 38120,
+            "id": "npm-cache",
+            "name": "npm 缓存",
+            "path": "C:\\Users\\netsz\\AppData\\Local\\npm-cache",
+            "exists": true,
+            "category": "cache",
+            "tier": "A",
+            "protected": false,
+            "manager": "npm cache clean --force（仅删除 _cacache，不含 _npx）",
+            "doc": "https://docs.npmjs.com/cli/v11/commands/npm-cache/",
+            "parts": [
+              {
+                "allocatedBytes": 18156974244,
+                "logicalBytes": 17501991731,
+                "files": 398022,
+                "dirs": 4120,
+                "externalHardlinkBytes": null,
+                "oldBytes": null,
+                "oldDays": null,
+                "complete": true,
+                "truncatedReason": null,
+                "denied": 0,
+                "deniedSamples": [],
+                "reparseSkipped": 0,
+                "ms": 33010,
+                "id": "npm-cacache",
+                "name": "npm 内容缓存 _cacache",
+                "path": "C:\\Users\\netsz\\AppData\\Local\\npm-cache\\_cacache",
+                "tier": "A"
+              },
+              {
+                "allocatedBytes": 1868310774,
+                "logicalBytes": 1782411428,
+                "files": 14210,
+                "dirs": 250,
+                "externalHardlinkBytes": null,
+                "oldBytes": null,
+                "oldDays": null,
+                "complete": true,
+                "truncatedReason": null,
+                "denied": 0,
+                "deniedSamples": [],
+                "reparseSkipped": 0,
+                "ms": 4880,
+                "id": "npm-npx",
+                "name": "npx 缓存 _npx",
+                "path": "C:\\Users\\netsz\\AppData\\Local\\npm-cache\\_npx",
+                "tier": "B"
+              }
+            ],
+            "children": [
+              {
+                "name": "_cacache",
+                "allocatedBytes": 18156974244
+              },
+              {
+                "name": "_npx",
+                "allocatedBytes": 1868310774
+              },
+              {
+                "name": "_logs",
+                "allocatedBytes": 64424509
+              }
+            ]
+          },
+          {
+            "allocatedBytes": 28132035789,
+            "logicalBytes": 28035399025,
+            "files": 30217,
+            "dirs": 6110,
+            "externalHardlinkBytes": null,
+            "oldBytes": null,
+            "oldDays": null,
+            "complete": true,
+            "truncatedReason": null,
+            "denied": 0,
+            "deniedSamples": [],
+            "reparseSkipped": 0,
+            "ms": 9020,
+            "id": "pip-cache",
+            "name": "pip 缓存",
+            "path": "C:\\Users\\netsz\\AppData\\Local\\pip\\Cache",
+            "exists": true,
+            "category": "cache",
+            "tier": "A",
+            "protected": false,
+            "manager": "python -m pip cache purge",
+            "doc": "https://pip.pypa.io/en/stable/cli/pip_cache/",
+            "parts": [],
+            "children": []
+          },
+          {
+            "allocatedBytes": 35658965975,
+            "logicalBytes": 37602438676,
+            "files": 1203380,
+            "dirs": 98211,
+            "externalHardlinkBytes": 5808943268,
+            "oldBytes": null,
+            "oldDays": null,
+            "complete": true,
+            "truncatedReason": null,
+            "denied": 0,
+            "deniedSamples": [],
+            "reparseSkipped": 0,
+            "ms": 142300,
+            "id": "uv-cache",
+            "name": "uv 缓存",
+            "path": "C:\\Users\\netsz\\AppData\\Local\\uv\\cache",
+            "exists": true,
+            "category": "cache",
+            "tier": "B",
+            "protected": false,
+            "manager": "uv cache prune",
+            "doc": "https://docs.astral.sh/uv/concepts/cache/",
+            "parts": [],
+            "children": []
+          },
+          {
+            "allocatedBytes": 6914897347,
+            "logicalBytes": 13368085709,
+            "files": 402331,
+            "dirs": 3412,
+            "externalHardlinkBytes": 3242700308,
+            "oldBytes": null,
+            "oldDays": null,
+            "complete": true,
+            "truncatedReason": null,
+            "denied": 0,
+            "deniedSamples": [],
+            "reparseSkipped": 0,
+            "ms": 51200,
+            "id": "pnpm-store-c",
+            "name": "C 盘 pnpm store",
+            "path": "C:\\Users\\netsz\\AppData\\Local\\pnpm\\store",
+            "exists": true,
+            "category": "cache",
+            "tier": "B",
+            "protected": false,
+            "manager": "pnpm store prune --store-dir <该 store>",
+            "doc": "https://pnpm.io/cli/store",
+            "parts": [],
+            "children": []
+          },
+          {
+            "allocatedBytes": 10329396347,
+            "logicalBytes": 10844792422,
+            "files": 288110,
+            "dirs": 2210,
+            "externalHardlinkBytes": null,
+            "oldBytes": null,
+            "oldDays": null,
+            "complete": false,
+            "truncatedReason": "time-budget",
+            "denied": 0,
+            "deniedSamples": [],
+            "reparseSkipped": 0,
+            "ms": 180000,
+            "id": "pnpm-store-e",
+            "name": "E 盘 pnpm store",
+            "path": "E:\\.pnpm-store",
+            "exists": true,
+            "category": "cache",
+            "tier": "B",
+            "protected": false,
+            "manager": "pnpm store prune --store-dir <该 store>",
+            "doc": "https://pnpm.io/cli/store",
+            "parts": [],
+            "children": []
+          },
+          {
+            "allocatedBytes": 9384503542,
+            "logicalBytes": 9685151252,
+            "files": 52110,
+            "dirs": 8120,
+            "externalHardlinkBytes": null,
+            "oldBytes": 2759516488,
+            "oldDays": 30,
+            "complete": true,
+            "truncatedReason": null,
+            "denied": 3,
+            "deniedSamples": [
+              "C:\\Users\\netsz\\AppData\\Local\\Temp\\WinSAT",
+              "C:\\Users\\netsz\\AppData\\Local\\Temp\\MsEdgeCrashpad",
+              "C:\\Users\\netsz\\AppData\\Local\\Temp\\{6A1F-locked}"
+            ],
+            "reparseSkipped": 0,
+            "ms": 21400,
+            "id": "user-temp",
+            "name": "用户 Temp",
+            "path": "C:\\Users\\netsz\\AppData\\Local\\Temp",
+            "exists": true,
+            "category": "temp",
+            "tier": "C",
+            "protected": false,
+            "manager": null,
+            "doc": null,
+            "parts": [],
+            "children": []
+          },
+          {
+            "allocatedBytes": 0,
+            "logicalBytes": 0,
+            "files": 0,
+            "dirs": 0,
+            "externalHardlinkBytes": null,
+            "oldBytes": null,
+            "oldDays": null,
+            "complete": false,
+            "truncatedReason": null,
+            "denied": 1,
+            "deniedSamples": [
+              "C:\\Windows\\Temp"
+            ],
+            "reparseSkipped": 0,
+            "ms": 12,
+            "id": "windows-temp",
+            "name": "Windows Temp",
+            "path": "C:\\Windows\\Temp",
+            "exists": true,
+            "category": "temp",
+            "tier": "C",
+            "protected": false,
+            "manager": null,
+            "doc": null,
+            "parts": [],
+            "children": []
+          },
+          {
+            "allocatedBytes": 2405181686,
+            "logicalBytes": 2480343613,
+            "files": 18320,
+            "dirs": 2110,
+            "externalHardlinkBytes": null,
+            "oldBytes": null,
+            "oldDays": null,
+            "complete": true,
+            "truncatedReason": null,
+            "denied": 0,
+            "deniedSamples": [],
+            "reparseSkipped": 0,
+            "ms": 4210,
+            "id": "codex-runtime",
+            "name": "Codex 桌面配套运行时",
+            "path": "C:\\Users\\netsz\\AppData\\Local\\OpenAI\\Codex",
+            "exists": true,
+            "category": "runtime",
+            "tier": "C",
+            "protected": false,
+            "manager": null,
+            "doc": null,
+            "parts": [],
+            "children": [
+              {
+                "name": "bin",
+                "allocatedBytes": 1739461755
+              },
+              {
+                "name": "runtime-tmp",
+                "allocatedBytes": 440234148
+              },
+              {
+                "name": "logs",
+                "allocatedBytes": 225485783
+              }
+            ]
+          },
+          {
+            "allocatedBytes": 6700148982,
+            "logicalBytes": 6700148982,
+            "files": 6,
+            "dirs": 3,
+            "externalHardlinkBytes": null,
+            "oldBytes": null,
+            "oldDays": null,
+            "complete": true,
+            "truncatedReason": null,
+            "denied": 0,
+            "deniedSamples": [],
+            "reparseSkipped": 0,
+            "ms": 30,
+            "id": "wsl",
+            "name": "WSL 数据",
+            "path": "C:\\Users\\netsz\\AppData\\Local\\wsl",
+            "exists": true,
+            "category": "wsl",
+            "tier": "C",
+            "protected": false,
+            "manager": null,
+            "doc": null,
+            "parts": [],
+            "children": [
+              {
+                "name": "{a3f1c2d4-ubuntu}",
+                "allocatedBytes": 6077378724
+              },
+              {
+                "name": "{b81e-system}",
+                "allocatedBytes": 622770258
+              }
+            ]
+          },
+          {
+            "allocatedBytes": 10919954350,
+            "logicalBytes": 11166914970,
+            "files": 98210,
+            "dirs": 12020,
+            "externalHardlinkBytes": null,
+            "oldBytes": null,
+            "oldDays": null,
+            "complete": true,
+            "truncatedReason": null,
+            "denied": 0,
+            "deniedSamples": [],
+            "reparseSkipped": 0,
+            "ms": 15200,
+            "id": "codex-home",
+            "name": "~/.codex（会话与配置）",
+            "path": "C:\\Users\\netsz\\.codex",
+            "exists": true,
+            "category": "session",
+            "tier": "C",
+            "protected": true,
+            "manager": null,
+            "doc": null,
+            "parts": [],
+            "children": [
+              {
+                "name": "packages",
+                "allocatedBytes": 3639984783
+              },
+              {
+                "name": "sessions",
+                "allocatedBytes": 2770253906
+              },
+              {
+                "name": "thread_history_1.sqlite",
+                "allocatedBytes": 1717986918
+              },
+              {
+                "name": "worktrees",
+                "allocatedBytes": 32212255
+              }
+            ]
+          },
+          {
+            "allocatedBytes": 225485783,
+            "logicalBytes": 214748365,
+            "files": 8120,
+            "dirs": 910,
+            "externalHardlinkBytes": null,
+            "oldBytes": null,
+            "oldDays": null,
+            "complete": true,
+            "truncatedReason": null,
+            "denied": 0,
+            "deniedSamples": [],
+            "reparseSkipped": 0,
+            "ms": 1320,
+            "id": "claude-home",
+            "name": "~/.claude（配置与项目历史）",
+            "path": "C:\\Users\\netsz\\.claude",
+            "exists": true,
+            "category": "session",
+            "tier": "C",
+            "protected": true,
+            "manager": null,
+            "doc": null,
+            "parts": [],
+            "children": []
+          },
+          {
+            "allocatedBytes": 139586437,
+            "logicalBytes": 139586437,
+            "files": 2210,
+            "dirs": 180,
+            "externalHardlinkBytes": null,
+            "oldBytes": null,
+            "oldDays": null,
+            "complete": true,
+            "truncatedReason": null,
+            "denied": 0,
+            "deniedSamples": [],
+            "reparseSkipped": 0,
+            "ms": 410,
+            "id": "opencode-data",
+            "name": "OpenCode 数据",
+            "path": "C:\\Users\\netsz\\.local\\share\\opencode",
+            "exists": true,
+            "category": "session",
+            "tier": "C",
+            "protected": true,
+            "manager": null,
+            "doc": null,
+            "parts": [],
+            "children": []
+          }
+        ],
+        "buildDirs": [
+          {
+            "allocatedBytes": 12640088752,
+            "logicalBytes": 13145692302,
+            "files": 105948,
+            "dirs": 8240,
+            "externalHardlinkBytes": null,
+            "oldBytes": null,
+            "oldDays": null,
+            "complete": true,
+            "truncatedReason": null,
+            "denied": 0,
+            "deniedSamples": [],
+            "reparseSkipped": 0,
+            "ms": 61200,
+            "path": "E:\\zcode\\pic\\lap-src\\src-tauri\\target",
+            "kind": "cargo-target",
+            "repo": "E:\\zcode\\pic\\lap-src",
+            "trackedFiles": 0,
+            "ignored": true
+          },
+          {
+            "allocatedBytes": 5102421148,
+            "logicalBytes": 5306517994,
+            "files": 42768,
+            "dirs": 3326,
+            "externalHardlinkBytes": null,
+            "oldBytes": null,
+            "oldDays": null,
+            "complete": true,
+            "truncatedReason": null,
+            "denied": 0,
+            "deniedSamples": [],
+            "reparseSkipped": 0,
+            "ms": 24300,
+            "path": "E:\\codex\\abtop\\target",
+            "kind": "cargo-target",
+            "repo": "E:\\codex\\abtop",
+            "trackedFiles": 0,
+            "ignored": true
+          },
+          {
+            "allocatedBytes": 1065151889,
+            "logicalBytes": 1107757965,
+            "files": 8928,
+            "dirs": 694,
+            "externalHardlinkBytes": null,
+            "oldBytes": null,
+            "oldDays": null,
+            "complete": true,
+            "truncatedReason": null,
+            "denied": 0,
+            "deniedSamples": [],
+            "reparseSkipped": 0,
+            "ms": 5100,
+            "path": "E:\\cc\\9router\\.next",
+            "kind": "next-build",
+            "repo": "E:\\cc\\9router",
+            "trackedFiles": 0,
+            "ignored": true
+          }
+        ],
+        "buildSummary": [
+          {
+            "kind": "node-modules",
+            "count": 36,
+            "logicalBytes": 9073118413,
+            "allocatedBytes": 7645041787,
+            "complete": true
+          },
+          {
+            "kind": "python-venv",
+            "count": 14,
+            "logicalBytes": 50004156744,
+            "allocatedBytes": 48243220152,
+            "complete": true
+          }
+        ],
+        "codexStandalone": {
+          "root": "C:\\Users\\netsz\\.codex\\packages\\standalone",
+          "current": "C:\\Users\\netsz\\.codex\\packages\\standalone\\releases\\0.162.1",
+          "versions": [
+            {
+              "name": "0.162.1",
+              "path": "C:\\Users\\netsz\\.codex\\packages\\standalone\\releases\\0.162.1",
+              "allocatedBytes": 463856468,
+              "isCurrent": true,
+              "keep": true
+            },
+            {
+              "name": "0.161.0",
+              "path": "C:\\Users\\netsz\\.codex\\packages\\standalone\\releases\\0.161.0",
+              "allocatedBytes": 460635242,
+              "isCurrent": false,
+              "keep": true
+            },
+            {
+              "name": "0.160.2",
+              "path": "C:\\Users\\netsz\\.codex\\packages\\standalone\\releases\\0.160.2",
+              "allocatedBytes": 456340275,
+              "isCurrent": false,
+              "keep": false
+            },
+            {
+              "name": "0.159.0",
+              "path": "C:\\Users\\netsz\\.codex\\packages\\standalone\\releases\\0.159.0",
+              "allocatedBytes": 452045308,
+              "isCurrent": false,
+              "keep": false
+            },
+            {
+              "name": "0.158.1",
+              "path": "C:\\Users\\netsz\\.codex\\packages\\standalone\\releases\\0.158.1",
+              "allocatedBytes": 449897824,
+              "isCurrent": false,
+              "keep": false
+            },
+            {
+              "name": "0.157.0",
+              "path": "C:\\Users\\netsz\\.codex\\packages\\standalone\\releases\\0.157.0",
+              "allocatedBytes": 446676599,
+              "isCurrent": false,
+              "keep": false
+            },
+            {
+              "name": "0.156.1",
+              "path": "C:\\Users\\netsz\\.codex\\packages\\standalone\\releases\\0.156.1",
+              "allocatedBytes": 444529115,
+              "isCurrent": false,
+              "keep": false
+            },
+            {
+              "name": "0.155.0",
+              "path": "C:\\Users\\netsz\\.codex\\packages\\standalone\\releases\\0.155.0",
+              "allocatedBytes": 441307890,
+              "isCurrent": false,
+              "keep": false
+            }
+          ]
+        },
+        "summary": {
+          "tierABytes": 46289010033,
+          "tierBBytes": 21498458800
+        }
+      },
+      "evidence": [
+        {
+          "label": "空间统计（实际分配口径）",
+          "command": "fs.lstat(bigint) blocks*512，按 dev:ino 去重，不跟随 junction/symlink",
+          "exitCode": null,
+          "ms": 590100,
+          "note": "仅读目录项和文件元数据，不读缓存、会话、凭据或数据库正文"
+        },
+        {
+          "label": "构建目录 Git 检查",
+          "command": "git ls-files; git check-ignore",
+          "exitCode": 0,
+          "ms": 1820,
+          "note": "ls-files 返回 0 个已跟踪文件，check-ignore 命中"
+        }
+      ],
+      "limits": [
+        "E 盘 pnpm store 达到有界扫描时限，未遍历完成，只能报告下界",
+        "Windows Temp 当前权限无法读取，未提权，不能记成 0",
+        "用户 Temp 有 3 处访问失败，统计为下界",
+        "未全面枚举候选文件的打开句柄",
+        "不包含不可访问项、目录元数据等全部文件系统开销"
+      ],
+      "errors": []
+    }
+  },
+  "analysis": null
+}

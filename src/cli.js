@@ -1,0 +1,132 @@
+'use strict';
+// 机械盘冷缓存下扩大 libuv 线程池可让空间测量快 1.3-1.5 倍（只影响本进程）。
+process.env.UV_THREADPOOL_SIZE = process.env.UV_THREADPOOL_SIZE || '16';
+// 命令行入口（无界面时使用，也供 Claude Code 工作流调用）：
+//   node src/cli.js scan [--phases system,agents]   运行只读巡检，打印摘要与产物路径
+//   node src/cli.js list                            列出巡检记录
+//   node src/cli.js report [scanId]                 输出报告 Markdown（默认最新）
+//   node src/cli.js handoff [scanId]                输出交接说明
+//   node src/cli.js summary [scanId]                输出分析摘要 JSON（headline/counts/findings/suggestions）
+//   node src/cli.js actions                         列出动作目录及其对最新巡检的可用实例
+//   node src/cli.js plan <动作> [--params JSON]      只生成计划（只读前置检查），不执行
+//   node src/cli.js do <动作> [--params JSON] --confirm <短语>   生成计划并在同一进程执行（短语必须与计划一致）
+//   node src/cli.js history                         执行记录
+//   node src/cli.js rollback <执行ID> --confirm "回滚 <ID前6位>"
+//   node src/cli.js playbook [safe] [--dry-run] [--confirm 执行安全优化] [--expect '[{"actionId":...,"params":{...}}]']
+//                                                   优化预案：复扫 → 低风险可回滚动作 → 复扫核验 → 优化记录；--expect 限定只执行预演展示过的动作
+
+const path = require('path');
+const U = require('./util');
+const scanner = require('./scan');
+
+async function pick(id) {
+  const scan = id ? await scanner.loadScan(id) : await scanner.latestScan();
+  if (!scan) throw new Error(id ? `找不到巡检 ${id}` : '还没有巡检记录，先运行 node src/cli.js scan');
+  return scan;
+}
+
+const opt = name => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : null; };
+const has = name => process.argv.includes(name);
+const out = v => process.stdout.write((typeof v === 'string' ? v : JSON.stringify(v, null, 2)) + '\n');
+const io = { log: line => process.stderr.write(`  ${line}\n`) };
+
+function planView(p) {
+  return {
+    planId: p.planId, actionId: p.actionId, params: p.params, summary: p.summary, blocked: p.blocked,
+    confirmPhrase: p.confirmPhrase, requiresConfirm: p.requiresConfirm, expiresAt: p.expiresAt,
+    targets: p.targets.map(t => ({ label: t.label, path: t.path, bytes: t.bytes })),
+    commands: p.commands.map(c => c.display), keep: p.keep, impact: p.impact, backup: p.backup, rollback: p.rollback,
+    prechecks: p.prechecks.map(c => `${c.ok ? 'OK ' : c.blocking ? 'BLOCK' : 'WARN'} ${c.name}：${c.detail}`),
+  };
+}
+
+async function main() {
+  const [cmd, arg] = process.argv.slice(2);
+  const pi = process.argv.indexOf('--phases');
+  if (['actions', 'plan', 'do', 'history', 'rollback', 'playbook'].includes(cmd)) {
+    const actions = require('./actions');
+    if (cmd === 'actions') {
+      const res = await actions.listActions(await scanner.latestScan(), U.loadConfig());
+      for (const a of res.actions) {
+        const inst = (a.instances || []).filter(i => i.available && i.available.ok !== false);
+        out(`${a.available && a.available.ok ? '可用' : '不可用'}  ${a.id}  [${a.risk}/${a.kind}]  ${a.title}${inst.length ? `  实例：${inst.map(i => JSON.stringify(i.params)).join(' ')}` : ''}${a.available && !a.available.ok ? `  （${a.available.reason}）` : ''}`);
+      }
+      return;
+    }
+    if (cmd === 'plan' || cmd === 'do') {
+      if (!arg) throw new Error(`用法：node src/cli.js ${cmd} <动作> [--params JSON]`);
+      const params = opt('--params') ? JSON.parse(opt('--params')) : {};
+      const plan = await actions.createPlan(arg, params);
+      out(planView(plan));
+      if (cmd === 'plan') return;
+      if (plan.blocked) { process.stderr.write('计划有阻断项，未执行。\n'); process.exit(3); }
+      const rec = await actions.executePlan(plan.planId, opt('--confirm') || '', io);
+      out({ execId: rec.id, status: rec.status, summary: rec.summary, verify: rec.verify, undo: !!rec.undo });
+      process.exit(rec.status === 'succeeded' ? 0 : 4);
+    }
+    if (cmd === 'history') {
+      for (const r of await actions.history()) out(`${r.startedAt}  ${r.id}  ${r.status}  ${r.actionId}  ${r.summary || ''}${r.rolledBack ? '  （已回滚）' : ''}`);
+      return;
+    }
+    if (cmd === 'rollback') {
+      if (!arg) throw new Error('用法：node src/cli.js rollback <执行ID> --confirm "回滚 <ID前6位>"');
+      const r = await actions.rollback(arg, opt('--confirm') || '', io);
+      out(r);
+      process.exit(r && r.ok ? 0 : 4);
+    }
+    if (cmd === 'playbook') {
+      const pb = require('./playbook');
+      const id = arg && !arg.startsWith('--') ? arg : 'safe';
+      if (!pb.get(id)) throw new Error(`没有这个预案：${id}；可用：${pb.list().map(p => p.id).join(', ')}`);
+      const expect = opt('--expect') ? JSON.parse(opt('--expect')) : undefined;
+      const res = await pb.runPlaybook(id, { dryRun: has('--dry-run'), confirmText: opt('--confirm') || '', expect, io,
+        onEvent: ev => { if (ev.type === 'phase') process.stderr.write(`  [复扫] ${ev.title}\n`); } });
+      out({
+        playbook: res.playbook, dryRun: res.dryRun, beforeScanId: res.beforeScanId, afterScanId: res.afterScanId,
+        items: res.items.map(x => ({ actionId: x.actionId, params: x.params, status: x.status, blocked: x.blocked, execId: x.execId, failedChecks: x.failedChecks, result: x.resultSummary, targets: x.targets })),
+        resolved: res.resolved, appeared: res.appeared, deferred: res.deferred.map(d => `${d.label || d.actionId}：${d.why}`), reportPath: res.reportPath,
+      });
+      process.exit(res.items.some(x => ['failed', 'verify-failed', 'rejected'].includes(x.status)) ? 4 : 0);
+    }
+  }
+  if (cmd === 'scan') {
+    const phases = pi > 0 ? String(process.argv[pi + 1] || '').split(',').filter(Boolean) : [];
+    const scan = await scanner.runScan({
+      phases,
+      onEvent: ev => {
+        if (ev.type === 'phase') process.stderr.write(`[${ev.index + 1}/${ev.total}] ${ev.title}\n`);
+        else if (ev.type === 'phase-done') process.stderr.write(`    ${ev.phase}: ${ev.status} ${Math.round(ev.durationMs / 1000)}s\n`);
+        else if (ev.type === 'log' && ev.message) process.stderr.write(`    ${ev.message}\n`);
+      },
+    });
+    const dir = path.join(U.DIRS.runs, scan.id);
+    process.stdout.write(JSON.stringify({
+      id: scan.id, durationMs: scan.durationMs,
+      phases: Object.fromEntries(Object.entries(scan.sections).map(([k, s]) => [k, s.status])),
+      headline: scan.analysis && scan.analysis.headline,
+      counts: scan.analysis && scan.analysis.counts,
+      files: { scan: path.join(dir, 'scan.json'), report: path.join(dir, 'report.md'), handoff: path.join(dir, 'handoff.md') },
+    }, null, 2) + '\n');
+    return;
+  }
+  if (cmd === 'list') {
+    for (const r of await scanner.listRuns()) process.stdout.write(`${r.id}  ${Math.round((r.durationMs || 0) / 1000)}s  ${r.headline || ''}\n`);
+    return;
+  }
+  if (cmd === 'report' || cmd === 'handoff') {
+    const scan = await pick(arg);
+    const report = require('./report');
+    process.stdout.write((cmd === 'report' ? report.renderMarkdown(scan, U.loadConfig()) : report.renderHandoff(scan, U.loadConfig())) + '\n');
+    return;
+  }
+  if (cmd === 'summary') {
+    const scan = await pick(arg);
+    const a = scan.analysis || {};
+    process.stdout.write(JSON.stringify({ id: scan.id, headline: a.headline, counts: a.counts, conclusions: a.conclusions, findings: a.findings, suggestions: a.suggestions, coverage: a.coverage }, null, 2) + '\n');
+    return;
+  }
+  process.stderr.write('用法：node src/cli.js scan [--phases a,b] | list | report [id] | handoff [id] | summary [id] | actions | plan <动作> | do <动作> --confirm <短语> | history | rollback <执行ID> --confirm <短语> | playbook [safe] [--dry-run|--confirm 执行安全优化]\n');
+  process.exit(2);
+}
+
+main().catch(e => { process.stderr.write(`${e.stack || e}\n`); process.exit(1); });

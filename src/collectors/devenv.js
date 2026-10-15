@@ -1,0 +1,642 @@
+'use strict';
+// 开发环境：Git / Node / Python / 包管理器 / WSL / Docker 的入口与版本。
+// 只执行 --version、py -0p、uv python list --offline、wsl.exe --list --verbose 这类查询；不执行 pip，不启动 WSL 发行版。
+
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const U = require('../util');
+const H = require('./_sys-helpers');
+
+const TOOL_DEFS = [
+  { id: 'git', name: 'Git', how: 'exec' },
+  { id: 'node', name: 'Node.js', how: 'exec' },
+  { id: 'python', name: 'Python', how: 'exec' },
+  { id: 'npm', name: 'npm', how: 'package', pkgNames: ['npm'] },
+  { id: 'pnpm', name: 'pnpm', how: 'package', pkgNames: ['pnpm', '@pnpm/exe'] },
+  { id: 'uv', name: 'uv', how: 'exec' },
+  { id: 'corepack', name: 'Corepack', how: 'package', pkgNames: ['corepack'] },
+  { id: 'winget', name: 'winget', how: 'winget' },
+  { id: 'scoop', name: 'Scoop', how: 'scoop' },
+  { id: 'choco', name: 'Chocolatey', how: 'choco' },
+  { id: 'wsl', name: 'WSL', how: 'wsl' },
+  { id: 'docker', name: 'Docker', how: 'docker' },
+];
+const COMMAND_NAMES = [...TOOL_DEFS.map(t => t.id), 'py'];
+const EXEC_TIMEOUT_MS = 20000;
+const NPM_WALK = { maxDepth: 6, budgetMs: 10000, maxDirs: 20000 };
+
+const PS_DEVENV = H.PS_STEP_FRAME + String.raw`
+Step 'path' '注册表 Machine + User PATH（与新开终端一致）' {
+  $m = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+  $u = [Environment]::GetEnvironmentVariable('Path', 'User')
+  $joined = (@($m, $u) | Where-Object { $_ }) -join ';'
+  if ($joined) { $env:Path = [Environment]::ExpandEnvironmentVariables($joined) }
+}
+Step 'commands' 'Get-Command <name> -All -CommandType Application' {
+  $cmds = [ordered]@{}
+  foreach ($n in @(__NAMES__)) {
+    $cmds[$n] = @(Get-Command -Name $n -All -CommandType Application -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+  }
+  $out.commands = $cmds
+}
+Step 'appx' 'Get-AppxPackage Microsoft.DesktopAppInstaller / MicrosoftCorporationII.WindowsSubsystemForLinux' {
+  $mod = Get-Module -ListAvailable -Name Appx | Select-Object -First 1
+  if ($null -eq $mod -or -not ($mod.CompatiblePSEditions -contains 'Core')) {
+    throw 'Appx 模块不能在 PowerShell 7 原生加载，已跳过（不启用 Windows PowerShell 兼容会话）'
+  }
+  Import-Module -Name Appx -ErrorAction Stop
+  $ai = Get-AppxPackage -Name 'Microsoft.DesktopAppInstaller' | Select-Object -First 1
+  $wp = Get-AppxPackage -Name 'MicrosoftCorporationII.WindowsSubsystemForLinux' | Select-Object -First 1
+  $out.appx = [ordered]@{ appInstaller = $null; wsl = $null }
+  if ($ai) { $out.appx.appInstaller = "$($ai.Version)" }
+  if ($wp) { $out.appx.wsl = "$($wp.Version)" }
+}
+Step 'lxss' 'HKCU Lxss 发行版登记（只读 DistributionName/BasePath/Version）' {
+  $list = [System.Collections.Generic.List[object]]::new()
+  foreach ($k in @(Get-ChildItem -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue)) {
+    $list.Add([ordered]@{ name = "$($k.GetValue('DistributionName'))"; basePath = "$($k.GetValue('BasePath'))"; version = $k.GetValue('Version') })
+  }
+  $out.lxss = $list
+}
+Step 'docker' 'Get-Service com.docker.service; Uninstall 登记 DisplayName ^Docker Desktop' {
+  $svc = Get-Service -Name 'com.docker.service' -ErrorAction SilentlyContinue
+  $names = [System.Collections.Generic.List[string]]::new()
+  $roots = @(
+    'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall',
+    'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+  )
+  foreach ($root in $roots) {
+    foreach ($k in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+      $dn = $k.GetValue('DisplayName')
+      if ($dn -and ("$dn" -match '^Docker Desktop')) { $names.Add("$dn") }
+    }
+  }
+  $status = $null
+  if ($svc) { $status = "$($svc.Status)" }
+  $out.docker = [ordered]@{ service = $status; uninstall = $names }
+}
+Step 'choco' 'choco.exe 文件版本' {
+  $root = $env:ChocolateyInstall
+  if (-not $root) { $root = Join-Path $env:ProgramData 'chocolatey' }
+  $exe = Join-Path $root 'choco.exe'
+  $ver = $null
+  $has = Test-Path -LiteralPath $exe
+  if ($has) { $ver = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion }
+  $out.choco = [ordered]@{ root = $root; exe = $exe; exeExists = $has; rootExists = (Test-Path -LiteralPath $root); version = $ver }
+}
+$out | ConvertTo-Json -Depth 6 -Compress
+`.replace('__NAMES__', COMMAND_NAMES.map(H.psQuote).join(', '));
+
+// ---------- 纯函数：解析 ----------
+
+const EXEC_EXT = /\.(exe|cmd|bat|com)$/i;
+const pickPrimary = paths => paths.find(p => EXEC_EXT.test(p)) || paths[0] || null;
+const isStoreAlias = p => /\\microsoft\\windowsapps\\[^\\]+$/i.test(String(p || ''));
+const keyOf = p => path.normalize(String(p)).replace(/[\\/]+$/, '').toLowerCase();
+
+function shortVersion(s) {
+  const full = U.matchVersion(s);
+  if (full) return full;
+  const m = U.stripAnsi(s).match(/\d+\.\d+/);
+  return m ? m[0] : null;
+}
+
+/** py -0p：" -V:3.14 *   C:\...\python.exe" 或旧格式 " -3.11-64 *  C:\..."。 */
+function parsePyList(text) {
+  const out = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = /^\s*-(?:V:)?(\S+)\s+(?:\*\s+)?([A-Za-z]:\\.+?)\s*$/.exec(line);
+    if (!m) continue;
+    out.push({ version: shortVersion(m[1]), path: m[2], source: 'py-launcher', isDefault: /\s\*\s/.test(line) });
+  }
+  return out;
+}
+
+/** uv python list：每行 "<key> <path>[ -> <target>]"，key 形如 cpython-3.11.9-windows-x86_64-none。 */
+function parseUvList(text) {
+  const out = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = /^\s*(\S+)\s+([A-Za-z]:\\.+?)(?:\s+->\s+.+)?\s*$/.exec(line);
+    if (!m) continue;
+    // 通用 VERSION_RE 会把 "-windows-x86" 也吞进去，这里只取 x.y.z 及预发布后缀
+    const v = /(\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?)/.exec(m[1]);
+    out.push({ version: v ? v[1] : null, path: m[2], source: 'uv' });
+  }
+  return out;
+}
+
+/** 合并去重（按路径，忽略大小写）；保留首次发现的来源，版本取更精确的一个。 */
+function mergePythons(...lists) {
+  const map = new Map();
+  const precision = v => (v ? String(v).split('.').length : 0);
+  for (const list of lists) {
+    for (const p of H.arr(list)) {
+      if (!p || !p.path) continue;
+      const k = keyOf(p.path);
+      const cur = map.get(k);
+      if (!cur) { map.set(k, { version: p.version || null, path: p.path, source: p.source }); continue; }
+      if (precision(p.version) > precision(cur.version)) cur.version = p.version;
+    }
+  }
+  return [...map.values()];
+}
+
+/** wsl.exe --list --verbose；名称前的 * 表示默认发行版。 */
+function parseWslList(text) {
+  const distros = [];
+  const lines = String(text || '').replace(/\u0000/g, '').split(/\r?\n/).map(l => l.replace(/\s+$/, ''));
+  for (const raw of lines) {
+    if (!raw.trim()) continue;
+    const isDefault = /^\s*\*/.test(raw);
+    const tokens = raw.replace(/^\s*\*?\s*/, '').split(/\s+/);
+    if (tokens.length < 3) continue;
+    const verTok = tokens[tokens.length - 1];
+    if (!/^\d+$/.test(verTok)) continue;   // 表头（NAME STATE VERSION）或说明文字
+    distros.push({
+      name: tokens.slice(0, tokens.length - 2).join(' '),
+      state: tokens[tokens.length - 2],
+      version: Number(verTok),
+      isDefault,
+    });
+  }
+  return distros;
+}
+
+/** 从 .cmd 包装器里提取 %~dp0 / %dp0% 相对路径，解析成绝对路径。 */
+function shimTargets(text, shimDir) {
+  const out = [];
+  for (const m of String(text || '').matchAll(/%(?:~dp0|dp0%)\\?([^"%\r\n*]+)/gi)) {
+    const rel = m[1].trim();
+    if (rel) out.push(path.resolve(shimDir, rel));
+  }
+  return out;
+}
+
+/** 路径中最后一个 node_modules 后面的包目录（含 @scope）。 */
+function packageRoot(p) {
+  const parts = path.normalize(String(p)).split(/[\\/]+/);
+  const i = parts.map(s => s.toLowerCase()).lastIndexOf('node_modules');
+  if (i < 0 || i + 1 >= parts.length) return null;
+  const n = parts[i + 1].startsWith('@') ? 3 : 2;
+  if (i + n > parts.length) return null;
+  return parts.slice(0, i + n).join(path.sep);
+}
+
+async function readPackage(dir) {
+  const pkg = await U.readJson(path.join(dir, 'package.json'));
+  if (!pkg || typeof pkg !== 'object' || !pkg.version) return null;
+  return { name: String(pkg.name || ''), version: String(pkg.version), dir };
+}
+
+/** 从 .cmd 包装器定位 node_modules/<pkg>/package.json；找不到时看包装器同目录的 node_modules。 */
+async function packageFromShim(shimPath, pkgNames) {
+  let text = '';
+  try { text = (await fsp.readFile(shimPath, 'utf8')).slice(0, 65536); } catch { /* 无法读取时只用同目录兜底 */ }
+  const dir = path.dirname(shimPath);
+  const roots = [];
+  for (const t of shimTargets(text, dir)) {
+    const r = packageRoot(t);
+    if (r && !roots.some(x => keyOf(x) === keyOf(r))) roots.push(r);
+  }
+  for (const n of pkgNames) roots.push(path.join(dir, 'node_modules', ...n.split('/')));
+  for (const r of roots) {
+    const pkg = await readPackage(r);
+    if (pkg && pkgNames.includes(pkg.name)) return { ...pkg, shimText: text };
+  }
+  return { shimText: text, name: null, version: null, dir: null };
+}
+
+/**
+ * 有界查找 node_modules/npm：不跟随 junction/symlink 下钻（pnpm 全局目录大量链接到 store），
+ * 但 node_modules 下名为 npm 的链接本身要记下来（pnpm 正是用 junction 指向 store 里的 npm）。
+ */
+async function findNpmDirs(root, opts = {}) {
+  const { maxDepth = NPM_WALK.maxDepth, budgetMs = NPM_WALK.budgetMs, maxDirs = NPM_WALK.maxDirs, aborted = () => false } = opts;
+  const t0 = Date.now();
+  const stats = { dirsVisited: 0, denied: 0, reparseSkipped: 0, truncated: false, aborted: false, ms: 0 };
+  const found = [];
+  const stack = [{ dir: root, depth: 0 }];
+  while (stack.length) {
+    if (aborted()) { stats.truncated = true; stats.aborted = true; break; }
+    if (Date.now() - t0 > budgetMs || stats.dirsVisited >= maxDirs) { stats.truncated = true; break; }
+    const { dir, depth } = stack.pop();
+    let entries;
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true });
+    } catch (e) {
+      if (e && e.code !== 'ENOENT' && e.code !== 'ENOTDIR') stats.denied++;
+      continue;
+    }
+    stats.dirsVisited++;
+    const inNodeModules = path.basename(dir).toLowerCase() === 'node_modules';
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      if (inNodeModules && e.name.toLowerCase() === 'npm') { found.push(full); continue; }
+      if (e.isSymbolicLink()) { stats.reparseSkipped++; continue; }
+      if (e.isDirectory() && depth < maxDepth && e.name !== '.bin') stack.push({ dir: full, depth: depth + 1 });
+    }
+  }
+  stats.ms = Date.now() - t0;
+  found.sort((a, b) => a.localeCompare(b));
+  return { found, stats };
+}
+
+/** 读取 npm 副本并按真实路径去重（多个 pnpm 全局项目常链接到同一份 store）。 */
+async function collectNpmCopies(dirs) {
+  const out = [];
+  const seen = new Set();
+  for (const d of dirs) {
+    const pkg = await readPackage(d);
+    if (!pkg || pkg.name !== 'npm') continue;
+    const real = (await U.realpathSafe(d)) || d;
+    const k = keyOf(real);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ version: pkg.version, path: d });
+  }
+  return out;
+}
+
+async function findChildCI(dir, name) {
+  try {
+    const hit = (await fsp.readdir(dir)).find(n => n.toLowerCase() === name.toLowerCase());
+    return hit ? path.join(dir, hit) : null;
+  } catch { return null; }
+}
+
+async function subdirs(dir) {
+  try {
+    return (await fsp.readdir(dir, { withFileTypes: true })).filter(e => e.isDirectory()).map(e => path.join(dir, e.name));
+  } catch { return []; }
+}
+
+function envDirs(env = process.env) {
+  const local = env.LOCALAPPDATA || path.join(env.USERPROFILE || '', 'AppData', 'Local');
+  return {
+    local,
+    roaming: env.APPDATA || path.join(env.USERPROFILE || '', 'AppData', 'Roaming'),
+    programFiles: env.ProgramFiles || 'C:\\Program Files',
+    programData: env.ProgramData || 'C:\\ProgramData',
+    userProfile: env.USERPROFILE || '',
+    pnpmHome: env.PNPM_HOME || path.join(local, 'pnpm'),
+    codex: path.join(local, 'OpenAI', 'Codex'),
+  };
+}
+
+function nodeSource(p, d) {
+  const inside = base => base && U.isInside(base, p);
+  if (inside(path.join(d.programFiles, 'nodejs'))) return 'system';
+  if (inside(d.pnpmHome) || inside(path.join(d.local, 'pnpm'))) return 'pnpm';
+  if (inside(path.join(d.codex, 'runtimes'))) return 'codex-runtime';
+  if (inside(d.codex)) return 'codex';
+  return 'path';
+}
+
+/** Node 运行时候选：PATH 上的 node.exe、pnpm 管理的 node、Codex 自带 node。 */
+async function nodeCandidates(pathNodes, d) {
+  const list = [];
+  for (const p of pathNodes) if (/\.exe$/i.test(p)) list.push(p);
+  const homes = [];
+  for (const h of [d.pnpmHome, path.join(d.local, 'pnpm')]) if (!homes.some(x => keyOf(x) === keyOf(h))) homes.push(h);
+  for (const h of homes) {
+    const bin = await findChildCI(path.join(h, 'bin'), 'node.exe');
+    if (bin) list.push(bin);
+    for (const v of await subdirs(path.join(h, 'nodejs'))) {
+      const n = await findChildCI(v, 'node.exe');
+      if (n) list.push(n);
+    }
+  }
+  for (const b of await subdirs(path.join(d.codex, 'bin'))) {
+    const n = await findChildCI(b, 'node.exe');
+    if (n) list.push(n);
+  }
+  for (const kind of await subdirs(path.join(d.codex, 'runtimes'))) {
+    for (const ver of await subdirs(kind)) {
+      const n = await findChildCI(path.join(ver, 'bin'), 'node.exe');
+      if (n) list.push(n);
+    }
+  }
+  const out = [];
+  const seen = new Set();
+  for (const p of list) {
+    const real = (await U.realpathSafe(p)) || p;
+    const k = keyOf(real);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ path: p, source: nodeSource(p, d) });
+  }
+  return out;
+}
+
+/** PowerShell 失败时的兜底：按本进程 PATH + PATHEXT 自行解析。 */
+function resolveOnPath(name, env = process.env) {
+  const dirs = String(env.PATH || env.Path || '').split(';').map(s => s.trim()).filter(Boolean);
+  const exts = String(env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
+  const out = [];
+  for (const dir of dirs) {
+    for (const ext of ['', ...exts]) {
+      const p = path.join(dir, name + ext.toLowerCase());
+      try { if (fs.statSync(p).isFile() && !out.some(x => keyOf(x) === keyOf(p))) out.push(p); } catch { /* 不存在 */ }
+    }
+  }
+  return out;
+}
+
+// ---------- 采集 ----------
+
+function execEnv(extra = {}) {
+  const env = { ...process.env, ...extra };
+  // 避免用户的 NODE_OPTIONS（如 --require）在查询版本时预加载脚本
+  delete env.NODE_OPTIONS;
+  return env;
+}
+
+async function execQuery(file, args, ctx, opts = {}) {
+  const runOpts = { timeoutMs: EXEC_TIMEOUT_MS, cwd: U.DIRS.root, env: execEnv(opts.env), signal: ctx.signal };
+  let res;
+  try {
+    res = /\.(cmd|bat)$/i.test(file) ? await U.runShim(file, args, runOpts) : await U.run(file, args, runOpts);
+  } catch (e) {
+    res = { code: -1, stdout: '', stderr: '', error: e.message, timedOut: false, truncated: false, ms: 0 };
+  }
+  ctx.addEvidence(opts.label || `${path.basename(file)} ${args.join(' ')}`, res, { command: `"${file}" ${args.join(' ')}` });
+  return res;
+}
+
+function baseTool(def, allPaths) {
+  const p = pickPrimary(allPaths);
+  return { id: def.id, name: def.name, found: !!p, path: p, allPaths, version: null, versionSource: null, exitCode: null, note: null };
+}
+
+function applyExec(tool, res, { prefix = null } = {}) {
+  tool.exitCode = res.code;
+  const v = res.code === 0 ? U.matchVersion(res.stdout) || U.matchVersion(res.stderr) : null;
+  if (v) { tool.version = v; tool.versionSource = 'exec'; }
+  else tool.note = [prefix, `版本查询失败（exit ${res.code}${res.error ? `，${res.error}` : ''}）`].filter(Boolean).join('；');
+}
+
+async function run(ctx) {
+  const d = envDirs();
+  const limit = U.pLimit(4);
+
+  ctx.progress(5, '解析 PATH 上的开发工具');
+  const pr = await U.pwshJson(PS_DEVENV, { timeoutMs: 90000, signal: ctx.signal });
+  ctx.addEvidence('开发工具入口解析（单次 pwsh）', pr.res, {
+    command: 'pwsh -NoProfile: Get-Command <name> -All -CommandType Application（按注册表 Machine+User PATH）; Get-AppxPackage; Get-Service com.docker.service',
+    note: pr.ok ? 'PATH 按注册表 Machine+User 组合解析，与新开终端一致' : pr.error,
+  });
+  const raw = pr.ok ? pr.data : {};
+  if (pr.ok) {
+    H.recordSteps(ctx, raw.steps, 'devenv/');
+    for (const s of H.arr(raw.steps)) if (!s.ok) ctx.addError(s.name, s.error);
+  } else {
+    ctx.addError('pwsh', pr.error);
+  }
+  const steps = H.stepMap(raw);
+  const commandsOk = pr.ok && steps.get('commands') && steps.get('commands').ok;
+  if (!commandsOk) ctx.addLimit('Get-Command 解析失败，入口改按本工具进程的 PATH 解析，可能与新开终端不同');
+  if (pr.ok && steps.get('path') && !steps.get('path').ok) ctx.addLimit('未能读取注册表 PATH，入口按本工具进程的 PATH 解析');
+  if (!(pr.ok && steps.get('appx') && steps.get('appx').ok)) ctx.addLimit('未能读取 App Installer / WSL 的 Appx 包版本');
+  if (!(pr.ok && steps.get('docker') && steps.get('docker').ok)) ctx.addLimit('Docker 服务与安装登记未能查询，Docker 结论只基于 PATH 和目录');
+  if (!(pr.ok && steps.get('choco') && steps.get('choco').ok)) ctx.addLimit('Chocolatey 安装目录未能查询，结论只基于 PATH');
+
+  const allPathsOf = name => (commandsOk ? H.arr(raw.commands && raw.commands[name]).map(String) : resolveOnPath(name));
+  const appx = raw.appx || {};
+  const lxss = Array.isArray(raw.lxss) ? raw.lxss : (raw.lxss ? [raw.lxss] : []);
+  const tools = new Map(TOOL_DEFS.map(def => [def.id, baseTool(def, allPathsOf(def.id))]));
+  const jobs = [];
+
+  // exec 类：git / node / python / uv
+  for (const id of ['git', 'node', 'python', 'uv']) {
+    const t = tools.get(id);
+    if (!t.found) continue;
+    if (id === 'python' && isStoreAlias(t.path)) { t.note = 'PATH 首个 python 是 Microsoft Store 应用执行别名（占位），未执行'; continue; }
+    jobs.push(limit(async () => applyExec(t, await execQuery(t.path, ['--version'], ctx, { label: `devenv/${id} --version` }))));
+  }
+
+  // package.json 类：npm / pnpm / corepack
+  for (const def of TOOL_DEFS.filter(x => x.how === 'package')) {
+    const t = tools.get(def.id);
+    if (!t.found) continue;
+    if (/\.exe$/i.test(t.path)) {
+      jobs.push(limit(async () => applyExec(t, await execQuery(t.path, ['--version'], ctx, { label: `devenv/${def.id} --version` }))));
+      continue;
+    }
+    jobs.push((async () => {
+      const pkg = await packageFromShim(t.path, def.pkgNames);
+      if (pkg.version) {
+        t.version = pkg.version;
+        t.versionSource = 'package.json';
+        t.note = `包元数据 ${path.join(pkg.dir, 'package.json')}`;
+      } else {
+        t.note = '未能从包装器定位 package.json';
+      }
+      // nodejs 自带的 npm.cmd 会优先转用全局前缀（默认 %APPDATA%\npm）下的 npm
+      if (def.id === 'npm' && /NPM_PREFIX_NPM_CLI_JS/.test(pkg.shimText || '')) {
+        const prefixNpm = await readPackage(path.join(d.roaming, 'npm', 'node_modules', 'npm'));
+        if (prefixNpm && prefixNpm.name === 'npm') {
+          t.version = prefixNpm.version;
+          t.versionSource = 'package.json';
+          t.note = `npm.cmd 优先使用全局前缀下的 npm：${path.join(prefixNpm.dir, 'package.json')}`;
+        }
+      }
+      ctx.addEvidence(`devenv/${def.id} package.json`, null, { command: `读取 ${t.path} 指向的 package.json`, note: t.note });
+    })());
+  }
+
+  // winget：命令入口 + App Installer 包版本
+  {
+    const t = tools.get('winget');
+    if (t.found) {
+      jobs.push(limit(async () => {
+        const res = await execQuery(t.path, ['--version'], ctx, { label: 'devenv/winget --version' });
+        t.exitCode = res.code;
+        const execVer = res.code === 0 ? U.matchVersion(res.stdout) : null;
+        if (appx.appInstaller) {
+          t.version = appx.appInstaller;
+          t.versionSource = 'appx';
+          t.note = execVer ? `winget --version 返回 ${execVer}` : `winget --version 失败（exit ${res.code}）`;
+        } else if (execVer) {
+          t.version = execVer;
+          t.versionSource = 'exec';
+        } else {
+          t.note = `winget --version 失败（exit ${res.code}）`;
+        }
+      }));
+    } else if (appx.appInstaller) {
+      t.note = `PATH 上没有 winget，但 App Installer 包已安装（${appx.appInstaller}）`;
+    }
+  }
+
+  // scoop：PATH、%USERPROFILE%\scoop、SCOOP / SCOOP_GLOBAL、ProgramData\scoop
+  {
+    const t = tools.get('scoop');
+    const dirs = [process.env.SCOOP, path.join(d.userProfile, 'scoop'), process.env.SCOOP_GLOBAL, path.join(d.programData, 'scoop')].filter(Boolean);
+    const existing = [];
+    for (const x of dirs) if (await U.exists(x)) existing.push(x);
+    if (!t.found && existing.length) { t.found = true; t.path = existing[0]; }
+    t.note = `已查 PATH、${dirs.join('、')}；${existing.length ? `存在：${existing.join('、')}` : '均未发现'}`;
+  }
+
+  // choco：PATH、ChocolateyInstall、ProgramData\chocolatey；版本取 choco.exe 文件版本（不执行）
+  {
+    const t = tools.get('choco');
+    const c = raw.choco || {};
+    if (!t.found && (c.exeExists || c.rootExists)) { t.found = true; t.path = c.exeExists ? c.exe : c.root; }
+    if (c.version) { t.version = String(c.version); t.versionSource = 'file-version'; }
+    t.note = `已查 PATH、${c.root || path.join(d.programData, 'chocolatey')}${t.found ? '' : '；均未发现'}`;
+  }
+
+  // WSL：只列发行版，不启动
+  const wsl = { installed: false, distros: [] };
+  {
+    const t = tools.get('wsl');
+    if (appx.wsl) { t.version = appx.wsl; t.versionSource = 'appx'; }
+    if (t.found) {
+      const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+      const exe = t.allPaths.find(p => U.isInside(sysRoot, p) && /\.exe$/i.test(p)) || t.path;
+      jobs.push(limit(async () => {
+        const res = await execQuery(exe, ['--list', '--verbose'], ctx, { label: 'devenv/wsl.exe --list --verbose', env: { WSL_UTF8: '1' } });
+        t.exitCode = res.code;
+        wsl.distros = res.code === 0 ? parseWslList(res.stdout) : [];
+        wsl.installed = res.code === 0 || !!appx.wsl;
+        // 发行版数据目录（ext4.vhdx 所在）来自注册表登记，供保护闸门使用
+        for (const dd of wsl.distros) {
+          const reg = lxss.find(x => x && String(x.name).toLowerCase() === String(dd.name).toLowerCase());
+          dd.basePath = reg && reg.basePath ? reg.basePath.replace(/^\\\\\?\\/, '') : null;
+        }
+        const def = wsl.distros.find(x => x.isDefault);
+        t.note = res.code === 0
+          ? `发行版 ${wsl.distros.length} 个${def ? `，默认 ${def.name}（${def.state}，WSL${def.version}）` : ''}；未启动任何发行版`
+          : `wsl.exe --list --verbose 失败（exit ${res.code}）：${H.truncate(U.firstLine(res.stdout || res.stderr), 120)}`;
+      }));
+    } else {
+      wsl.installed = !!appx.wsl;
+    }
+  }
+
+  // Docker：PATH、安装目录、服务、卸载登记、数据目录
+  const docker = { found: false, checked: [] };
+  {
+    const t = tools.get('docker');
+    const dk = raw.docker || {};
+    const dirChecks = [
+      path.join(d.programFiles, 'Docker'),
+      path.join(d.local, 'Docker'),
+      path.join(d.roaming, 'Docker'),
+      path.join(d.programData, 'DockerDesktop'),
+    ];
+    const hitDirs = [];
+    for (const x of dirChecks) if (await U.exists(x)) hitDirs.push(x);
+    docker.checked = ['PATH（docker）', ...dirChecks, '服务 com.docker.service', '卸载登记 Docker Desktop（HKLM / HKLM WOW6432Node / HKCU）'];
+    const evidence = [
+      t.found ? `PATH：${t.path}` : null,
+      ...hitDirs.map(x => `目录：${x}`),
+      dk.service ? `服务 com.docker.service：${dk.service}` : null,
+      ...H.arr(dk.uninstall).map(x => `卸载登记：${x}`),
+    ].filter(Boolean);
+    docker.found = evidence.length > 0;
+    if (!t.found && docker.found) { t.found = true; t.path = hitDirs[0] || null; }
+    t.note = docker.found ? evidence.join('；') : '已查位置均未发现 Windows 侧 Docker';
+    if (t.path && /\.exe$/i.test(t.path)) {
+      jobs.push(limit(async () => applyExec(t, await execQuery(t.path, ['--version'], ctx, { label: 'devenv/docker --version' }), { prefix: t.note })));
+    }
+  }
+
+  // Python：py -0p + uv python list（离线、只读）+ PATH 上的 python.exe
+  let pyList = [];
+  let uvList = [];
+  {
+    const py = allPathsOf('py').filter(p => /\.exe$/i.test(p) && !isStoreAlias(p))[0];
+    if (py) jobs.push(limit(async () => {
+      const res = await execQuery(py, ['-0p'], ctx, { label: 'devenv/py -0p' });
+      if (res.code === 0) pyList = parsePyList(res.stdout);
+    }));
+    const uv = tools.get('uv');
+    if (uv.found && /\.exe$/i.test(uv.path)) jobs.push(limit(async () => {
+      const res = await execQuery(uv.path, ['python', 'list', '--only-installed', '--offline'], ctx, { label: 'devenv/uv python list --only-installed --offline' });
+      if (res.code === 0) uvList = parseUvList(res.stdout);
+    }));
+  }
+
+  // Node 运行时
+  const nodeRuntimes = [];
+  jobs.push((async () => {
+    const cands = await nodeCandidates(allPathsOf('node'), d);
+    await Promise.all(cands.map(c => limit(async () => {
+      const res = await execQuery(c.path, ['--version'], ctx, { label: `devenv/node --version (${c.source})` });
+      const v = res.code === 0 ? U.matchVersion(res.stdout) : null;
+      nodeRuntimes.push({ version: v, path: c.path, source: c.source, _ok: !!v });
+    })));
+  })());
+
+  // npm 副本
+  let npmCopies = [];
+  jobs.push((async () => {
+    const direct = [
+      path.join(d.programFiles, 'nodejs', 'node_modules', 'npm'),
+      path.join(d.roaming, 'npm', 'node_modules', 'npm'),
+    ];
+    const walkRoot = path.join(d.pnpmHome, 'global');
+    const w = await findNpmDirs(walkRoot, { aborted: ctx.aborted });
+    ctx.addEvidence('devenv/npm 副本有界扫描', { ms: w.stats.ms }, {
+      command: `fs.readdir ${walkRoot}（深度 ${NPM_WALK.maxDepth}，不跟随链接）`,
+      note: `访问 ${w.stats.dirsVisited} 个目录，跳过链接 ${w.stats.reparseSkipped} 个，拒绝 ${w.stats.denied} 个${w.stats.truncated ? '，未完成' : ''}`,
+    });
+    if (w.stats.truncated) {
+      ctx.addLimit(w.stats.aborted
+        ? `巡检被取消：pnpm 全局目录扫描未完成，npm 副本列表只是下界（${walkRoot}）`
+        : `pnpm 全局目录扫描达到时间/数量上限，npm 副本列表只是下界（${walkRoot}）`);
+    }
+    if (w.stats.denied) ctx.addLimit(`pnpm 全局目录有 ${w.stats.denied} 个子目录拒绝访问，npm 副本可能不全`);
+    npmCopies = await collectNpmCopies([...direct, ...w.found]);
+  })());
+
+  ctx.progress(30, '查询版本、Python 列表、WSL 与 npm 副本');
+  await Promise.all(jobs);
+
+  // PATH 上的 python.exe；py/uv 没给版本的再单独 --version（Store 别名不执行）
+  const pathPythons = allPathsOf('python').filter(p => /(^|\\)python\.exe$/i.test(p)).map(p => ({ version: null, path: p, source: 'path' }));
+  const pythons = mergePythons(pyList, uvList, pathPythons);
+  ctx.progress(80, '补查 Python 版本');
+  await Promise.all(pythons.filter(p => !p.version && !isStoreAlias(p.path)).map(p => limit(async () => {
+    const res = await execQuery(p.path, ['--version'], ctx, { label: 'devenv/python --version (path)' });
+    if (res.code === 0) p.version = U.matchVersion(res.stdout) || U.matchVersion(res.stderr);
+  })));
+
+  // node --version 失败的，用文件版本兜底
+  const failedNodes = nodeRuntimes.filter(n => !n._ok);
+  if (failedNodes.length) {
+    const script = `@(${failedNodes.map(n => H.psQuote(n.path)).join(', ')}) | ForEach-Object { [ordered]@{ path = $_; version = (Get-Item -LiteralPath $_).VersionInfo.ProductVersion } } | ConvertTo-Json -Compress`;
+    const fr = await U.pwshJson(script, { timeoutMs: 30000, signal: ctx.signal });
+    ctx.addEvidence('devenv/node 文件版本兜底', fr.res, { command: 'Get-Item <node.exe>.VersionInfo.ProductVersion', note: fr.ok ? null : fr.error });
+    for (const r of H.arr(fr.ok ? fr.data : [])) {
+      const n = failedNodes.find(x => keyOf(x.path) === keyOf(r.path));
+      if (n && r.version) n.version = U.matchVersion(r.version) || String(r.version);
+    }
+  }
+  const sourceOrder = ['system', 'path', 'pnpm', 'codex', 'codex-runtime'];
+  nodeRuntimes.sort((a, b) => sourceOrder.indexOf(a.source) - sourceOrder.indexOf(b.source) || a.path.localeCompare(b.path));
+
+  ctx.addLimit('未启动 WSL 发行版，未检查 WSL 内部（包括其中是否装有 Docker）');
+  ctx.addLimit('未执行 pip，未检查各 Python 环境内的包');
+  ctx.progress(100, `工具 ${[...tools.values()].filter(t => t.found).length}/${tools.size} 个已发现`);
+
+  return {
+    tools: [...tools.values()],
+    pythons: pythons.map(p => ({ version: p.version || null, path: p.path, source: p.source })),
+    nodeRuntimes: nodeRuntimes.map(n => ({ version: n.version || null, path: n.path, source: n.source })),
+    npmCopies,
+    wsl,
+    docker,
+  };
+}
+
+module.exports = {
+  id: 'devenv', run,
+  parsePyList, parseUvList, mergePythons, parseWslList, shimTargets, packageRoot, packageFromShim,
+  findNpmDirs, collectNpmCopies, nodeSource, pickPrimary, isStoreAlias, resolveOnPath,
+  PS_DEVENV, TOOL_DEFS,
+};

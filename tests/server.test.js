@@ -1,0 +1,90 @@
+'use strict';
+// 本地服务安全边界：token、Host、Origin、Content-Type、静态目录穿越。
+const test = require('node:test');
+const assert = require('node:assert');
+const http = require('http');
+const path = require('path');
+const { spawn } = require('child_process');
+
+const PORT = 18997;
+const ROOT = path.resolve(__dirname, '..');
+
+function request({ method = 'GET', urlPath = '/', headers = {}, body }) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: PORT, method, path: urlPath, headers: { host: `127.0.0.1:${PORT}`, ...headers } }, res => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', reject);
+    if (body) req.end(body); else req.end();
+  });
+}
+
+let child;
+let token;
+
+test.before(async () => {
+  child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), '--port', String(PORT)], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CM_NO_SERVER_INFO: '1' } });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('server did not start')), 15000);
+    child.stdout.on('data', d => { if (String(d).includes('READY')) { clearTimeout(timer); resolve(); } });
+    child.on('exit', code => { clearTimeout(timer); reject(new Error(`server exited ${code}`)); });
+  });
+  const page = await request({ urlPath: '/' });
+  token = (page.text.match(/name="cm-token" content="([a-f0-9]+)"/) || [])[1];
+});
+
+test.after(() => { if (child) child.kill(); });
+
+test('ping 无需 token，index 注入 token 且带 CSP', async () => {
+  const ping = await request({ urlPath: '/api/ping' });
+  assert.strictEqual(ping.status, 200);
+  assert.strictEqual(JSON.parse(ping.text).app, 'compter-manager');
+  assert.ok(token && token.length >= 32, 'token injected');
+  const page = await request({ urlPath: '/' });
+  assert.match(page.headers['content-security-policy'], /default-src 'self'/);
+});
+
+test('缺少或错误 token 被拒绝', async () => {
+  assert.strictEqual((await request({ urlPath: '/api/state' })).status, 401);
+  assert.strictEqual((await request({ urlPath: '/api/state', headers: { 'x-cm-token': 'deadbeef' } })).status, 401);
+  assert.strictEqual((await request({ urlPath: '/api/state', headers: { 'x-cm-token': token } })).status, 200);
+});
+
+test('非本机 Host 被拒绝（防 DNS rebinding）', async () => {
+  const r = await request({ urlPath: '/api/state', headers: { host: `evil.example:${PORT}`, 'x-cm-token': token } });
+  assert.strictEqual(r.status, 403);
+});
+
+test('跨源 POST 与非 JSON POST 被拒绝', async () => {
+  const evil = await request({ method: 'POST', urlPath: '/api/heartbeat', headers: { 'x-cm-token': token, origin: 'http://evil.example', 'content-type': 'application/json' }, body: '{}' });
+  assert.strictEqual(evil.status, 403);
+  const form = await request({ method: 'POST', urlPath: '/api/heartbeat', headers: { 'x-cm-token': token, 'content-type': 'text/plain' }, body: '{}' });
+  assert.strictEqual(form.status, 415);
+  const good = await request({ method: 'POST', urlPath: '/api/heartbeat', headers: { 'x-cm-token': token, origin: `http://127.0.0.1:${PORT}`, 'content-type': 'application/json' }, body: '{}' });
+  assert.strictEqual(good.status, 200);
+});
+
+test('静态文件不能穿越到 web 目录之外', async () => {
+  for (const p of ['/..%2fconfig%2faudit.config.json', '/../config/audit.config.json', '/%2e%2e/src/server.js']) {
+    const r = await request({ urlPath: p });
+    assert.notStrictEqual(r.status, 200, p);
+  }
+});
+
+test('不存在的计划不能执行', async () => {
+  const r = await request({ method: 'POST', urlPath: '/api/plans/abcdef0123/execute', headers: { 'x-cm-token': token, 'content-type': 'application/json' }, body: '{"confirmText":""}' });
+  assert.strictEqual(r.status, 404);
+});
+
+test('优化预案：列表可读；执行必须带预案确认短语', async () => {
+  const list = await request({ urlPath: '/api/playbooks', headers: { 'x-cm-token': token } });
+  assert.strictEqual(list.status, 200);
+  const pb = JSON.parse(list.text).find(x => x.id === 'safe');
+  assert.ok(pb && pb.confirmPhrase === '执行安全优化');
+  const bad = await request({ method: 'POST', urlPath: '/api/playbooks/safe/run', headers: { 'x-cm-token': token, 'content-type': 'application/json' }, body: JSON.stringify({ dryRun: false, confirmText: '执行' }) });
+  assert.strictEqual(bad.status, 400);
+  const missing = await request({ method: 'POST', urlPath: '/api/playbooks/nope/run', headers: { 'x-cm-token': token, 'content-type': 'application/json' }, body: '{}' });
+  assert.strictEqual(missing.status, 404);
+});

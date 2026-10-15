@@ -1,0 +1,633 @@
+{
+  "app": {
+    "name": "多 Agent 巡检台",
+    "host": "127.0.0.1",
+    "port": 18086,
+    "portFallbacks": [
+      18087,
+      18186,
+      28086
+    ],
+    "keepRuns": 20,
+    "edge": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "windowSize": "1480,960",
+    "idleExitSeconds": 150
+  },
+  "thresholds": {
+    "diskFreeWarnPct": 15,
+    "diskFreeWarnGiB": 60,
+    "buildDirMinBytes": 524288000,
+    "tempOldDays": 30,
+    "processGroupWarnMiB": 3072,
+    "planTtlSeconds": 900,
+    "entryScanMaxAgeHours": 6
+  },
+  "cliAgents": [
+    {
+      "id": "claude",
+      "name": "Claude Code",
+      "command": "claude"
+    },
+    {
+      "id": "codex",
+      "name": "Codex 独立 CLI",
+      "command": "codex"
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode CLI",
+      "command": "opencode"
+    },
+    {
+      "id": "grok",
+      "name": "Grok CLI",
+      "command": "grok"
+    },
+    {
+      "id": "kimi",
+      "name": "Kimi Code CLI",
+      "command": "kimi"
+    },
+    {
+      "id": "qwen",
+      "name": "Qwen Code",
+      "command": "qwen",
+      "execVersion": false
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini CLI",
+      "command": "gemini",
+      "reinstall": {
+        "manager": "npm",
+        "package": "@google/gemini-cli"
+      }
+    },
+    {
+      "id": "dsh",
+      "name": "DeepSeek Harness CLI",
+      "command": "dsh"
+    },
+    {
+      "id": "agy",
+      "name": "Antigravity CLI",
+      "command": "agy"
+    },
+    {
+      "id": "mimo",
+      "name": "MiMo Code",
+      "command": "mimo"
+    },
+    {
+      "id": "codebuddy",
+      "name": "CodeBuddy CLI",
+      "command": "codebuddy",
+      "execVersion": false
+    }
+  ],
+  "extraCommands": [
+    {
+      "id": "code",
+      "name": "code 命令",
+      "command": "code",
+      "expect": "Microsoft VS Code"
+    }
+  ],
+  "desktopApps": [
+    {
+      "id": "codex-desktop",
+      "name": "Codex / ChatGPT 桌面",
+      "appx": "^OpenAI\\.Codex$"
+    },
+    {
+      "id": "claude-desktop",
+      "name": "Claude 桌面",
+      "appx": "^(Claude|AnthropicPBC\\.Claude|Anthropic\\.Claude)"
+    },
+    {
+      "id": "opencode-desktop",
+      "name": "OpenCode 桌面",
+      "exe": [
+        "%LOCALAPPDATA%\\Programs\\@opencode-aidesktop\\OpenCode.exe"
+      ]
+    },
+    {
+      "id": "zcode",
+      "name": "ZCode",
+      "exe": [
+        "%LOCALAPPDATA%\\Programs\\ZCode\\ZCode.exe"
+      ]
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "exe": [
+        "%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe"
+      ]
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "exe": [
+        "%LOCALAPPDATA%\\Programs\\antigravity\\Antigravity.exe"
+      ]
+    },
+    {
+      "id": "grok-build",
+      "name": "Grok Build Desktop",
+      "exe": [
+        "%LOCALAPPDATA%\\Programs\\Grok Build Desktop\\Grok Build Desktop.exe"
+      ]
+    },
+    {
+      "id": "grok-bot",
+      "name": "Grok Bot",
+      "exe": [
+        "%LOCALAPPDATA%\\Programs\\Grok Bot\\Grok Bot.exe"
+      ]
+    },
+    {
+      "id": "kimi-desktop",
+      "name": "Kimi 桌面",
+      "exe": [
+        "%LOCALAPPDATA%\\Programs\\kimi-desktop\\Kimi.exe"
+      ]
+    },
+    {
+      "id": "workbuddy",
+      "name": "WorkBuddy",
+      "exe": [
+        "%LOCALAPPDATA%\\Programs\\WorkBuddy\\WorkBuddy.exe"
+      ]
+    },
+    {
+      "id": "deepseek-harness",
+      "name": "DeepSeek Harness",
+      "exe": [
+        "%LOCALAPPDATA%\\Programs\\DeepSeek Harness\\DeepSeek Harness.exe"
+      ]
+    },
+    {
+      "id": "codebuddy-desktop",
+      "name": "CodeBuddy",
+      "uninstallName": "^CodeBuddy"
+    },
+    {
+      "id": "qoder",
+      "name": "Qoder",
+      "uninstallName": "^Qoder"
+    },
+    {
+      "id": "qianwen",
+      "name": "千问",
+      "uninstallName": "千问|Qwen"
+    },
+    {
+      "id": "mimo-desktop",
+      "name": "Xiaomi MiMo",
+      "uninstallName": "MiMo"
+    }
+  ],
+  "managementTools": [
+    {
+      "id": "version-center",
+      "name": "Agent 版本中心",
+      "kind": "version-center",
+      "root": "E:\\update",
+      "shortcut": "%USERPROFILE%\\Desktop\\Agent 版本中心.lnk",
+      "start": "E:\\update\\start.bat",
+      "defaultPort": 18080
+    },
+    {
+      "id": "orcaterm",
+      "name": "OrcaTerm",
+      "exe": [
+        "%LOCALAPPDATA%\\OrcaTerm\\OrcaTerm.exe"
+      ],
+      "doc": "https://orcaterm.ai/doc/quickstart/desktop"
+    },
+    {
+      "id": "cc-switch",
+      "name": "CC Switch",
+      "uninstallName": "^CC[ -]?Switch",
+      "exe": [
+        "%LOCALAPPDATA%\\Programs\\CC Switch\\cc-switch.exe",
+        "%LOCALAPPDATA%\\Programs\\cc-switch\\cc-switch.exe"
+      ]
+    },
+    {
+      "id": "windows-terminal",
+      "name": "Windows Terminal",
+      "appx": "^Microsoft\\.WindowsTerminal$"
+    },
+    {
+      "id": "ai-usage-dashboard",
+      "name": "AI 用量面板",
+      "startupShortcut": "AIUsageDashboardDesktop.lnk"
+    },
+    {
+      "id": "procexp",
+      "name": "Process Explorer",
+      "exe": [
+        "E:\\cc\\bin\\procexp64.exe",
+        "%LOCALAPPDATA%\\Microsoft\\WinGet\\Links\\procexp64.exe"
+      ],
+      "pathCommand": "procexp64",
+      "doc": "https://learn.microsoft.com/en-us/sysinternals/downloads/process-explorer"
+    },
+    {
+      "id": "wiztree",
+      "name": "WizTree",
+      "uninstallName": "^WizTree",
+      "exe": [
+        "C:\\Program Files\\WizTree\\WizTree64.exe",
+        "E:\\cc\\bin\\wiztree\\WizTree64.exe"
+      ],
+      "pathCommand": "WizTree64",
+      "winget": "AntibodySoftware.WizTree",
+      "doc": "https://diskanalyzer.com/guide"
+    },
+    {
+      "id": "pane",
+      "name": "Pane",
+      "uninstallName": "^Pane$",
+      "exe": [
+        "%LOCALAPPDATA%\\Programs\\Pane\\Pane.exe",
+        "%LOCALAPPDATA%\\Programs\\pane\\Pane.exe"
+      ],
+      "release": "https://github.com/greenfield-inc/Pane/releases",
+      "doc": "https://github.com/greenfield-inc/Pane"
+    }
+  ],
+  "processGroups": [
+    {
+      "id": "codex",
+      "name": "Codex",
+      "exePrefix": [
+        "C:\\Program Files\\WindowsApps\\OpenAI.Codex_",
+        "%LOCALAPPDATA%\\OpenAI\\Codex\\"
+      ]
+    },
+    {
+      "id": "zcode",
+      "name": "ZCode",
+      "exePrefix": [
+        "%LOCALAPPDATA%\\Programs\\ZCode\\"
+      ]
+    },
+    {
+      "id": "orcaterm",
+      "name": "OrcaTerm",
+      "exePrefix": [
+        "%LOCALAPPDATA%\\OrcaTerm\\"
+      ]
+    },
+    {
+      "id": "claude-desktop",
+      "name": "Claude 桌面",
+      "exePrefix": [
+        "C:\\Program Files\\WindowsApps\\Claude_",
+        "C:\\Program Files\\WindowsApps\\AnthropicPBC.Claude_",
+        "%LOCALAPPDATA%\\AnthropicClaude\\"
+      ]
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "exePrefix": [
+        "%LOCALAPPDATA%\\Programs\\cursor\\"
+      ]
+    },
+    {
+      "id": "kimi-desktop",
+      "name": "Kimi 桌面",
+      "exePrefix": [
+        "%LOCALAPPDATA%\\Programs\\kimi-desktop\\"
+      ]
+    },
+    {
+      "id": "workbuddy",
+      "name": "WorkBuddy",
+      "exePrefix": [
+        "%LOCALAPPDATA%\\Programs\\WorkBuddy\\"
+      ]
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "exePrefix": [
+        "%LOCALAPPDATA%\\Programs\\antigravity\\"
+      ]
+    },
+    {
+      "id": "ai-usage-dashboard",
+      "name": "AI 用量面板",
+      "nameRegex": "AIUsageDashboard|ai-usage"
+    }
+  ],
+  "projectRoots": [
+    {
+      "path": "E:\\cc",
+      "depth": 5
+    },
+    {
+      "path": "E:\\codex",
+      "depth": 3
+    },
+    {
+      "path": "E:\\cursor",
+      "depth": 3
+    },
+    {
+      "path": "E:\\zcode",
+      "depth": 4
+    },
+    {
+      "path": "E:\\gmcli",
+      "depth": 3
+    },
+    {
+      "path": "E:\\知识库",
+      "depth": 2
+    },
+    {
+      "path": "E:\\YouTube_",
+      "depth": 2
+    },
+    {
+      "path": "E:\\quantitative",
+      "depth": 3
+    },
+    {
+      "path": "E:\\update",
+      "depth": 1
+    },
+    {
+      "path": "%USERPROFILE%\\Documents\\Codex",
+      "depth": 3
+    },
+    {
+      "path": "%USERPROFILE%\\.codex\\worktrees",
+      "depth": 3
+    },
+    {
+      "path": "J:\\ai-media",
+      "depth": 3
+    }
+  ],
+  "discoverySkipDirs": [
+    "node_modules",
+    ".venv",
+    "venv",
+    "env",
+    "target",
+    ".next",
+    "dist",
+    "build",
+    "out",
+    "__pycache__",
+    ".cache",
+    "site-packages",
+    ".pnpm-store",
+    ".git",
+    ".tox",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".gradle",
+    "models",
+    "checkpoints",
+    "outputs",
+    "output",
+    "input",
+    "custom_nodes",
+    "$RECYCLE.BIN",
+    "System Volume Information",
+    ".uv-cache",
+    "uv-cache"
+  ],
+  "spaceTargets": [
+    {
+      "id": "npm-cache",
+      "name": "npm 缓存",
+      "path": "%LOCALAPPDATA%\\npm-cache",
+      "category": "cache",
+      "tier": "A",
+      "breakdown": true,
+      "parts": [
+        {
+          "id": "npm-cacache",
+          "name": "npm 内容缓存 _cacache",
+          "rel": "_cacache",
+          "tier": "A"
+        },
+        {
+          "id": "npm-npx",
+          "name": "npx 缓存 _npx",
+          "rel": "_npx",
+          "tier": "B"
+        }
+      ],
+      "manager": "npm cache clean --force（仅删除 _cacache，不含 _npx）",
+      "doc": "https://docs.npmjs.com/cli/v11/commands/npm-cache/"
+    },
+    {
+      "id": "pip-cache",
+      "name": "pip 缓存",
+      "path": "%LOCALAPPDATA%\\pip\\Cache",
+      "category": "cache",
+      "tier": "A",
+      "manager": "python -m pip cache purge",
+      "doc": "https://pip.pypa.io/en/stable/cli/pip_cache/"
+    },
+    {
+      "id": "uv-cache",
+      "name": "uv 缓存",
+      "path": "%LOCALAPPDATA%\\uv\\cache",
+      "category": "cache",
+      "tier": "B",
+      "hardlinkCheck": true,
+      "timeBudgetSec": 180,
+      "manager": "uv cache prune",
+      "doc": "https://docs.astral.sh/uv/concepts/cache/"
+    },
+    {
+      "id": "pnpm-store-c",
+      "name": "C 盘 pnpm store",
+      "path": "%LOCALAPPDATA%\\pnpm\\store",
+      "category": "cache",
+      "tier": "B",
+      "hardlinkCheck": true,
+      "manager": "pnpm store prune --store-dir <该 store>",
+      "doc": "https://pnpm.io/cli/store"
+    },
+    {
+      "id": "pnpm-store-e",
+      "name": "E 盘 pnpm store",
+      "path": "E:\\.pnpm-store",
+      "category": "cache",
+      "tier": "B",
+      "hardlinkCheck": true,
+      "timeBudgetSec": 300,
+      "manager": "pnpm store prune --store-dir <该 store>",
+      "doc": "https://pnpm.io/cli/store"
+    },
+    {
+      "id": "user-temp",
+      "name": "用户 Temp",
+      "path": "%TEMP%",
+      "category": "temp",
+      "tier": "C",
+      "oldDays": 30
+    },
+    {
+      "id": "windows-temp",
+      "name": "Windows Temp",
+      "path": "%SystemRoot%\\Temp",
+      "category": "temp",
+      "tier": "C"
+    },
+    {
+      "id": "codex-runtime",
+      "name": "Codex 桌面配套运行时",
+      "path": "%LOCALAPPDATA%\\OpenAI\\Codex",
+      "category": "runtime",
+      "tier": "C",
+      "breakdown": true
+    },
+    {
+      "id": "wsl",
+      "name": "WSL 发行版数据",
+      "path": "%USERPROFILE%\\wsl-distros",
+      "category": "wsl",
+      "tier": "C",
+      "breakdown": true,
+      "protected": true
+    },
+    {
+      "id": "codex-home",
+      "name": "~/.codex（会话与配置）",
+      "path": "%USERPROFILE%\\.codex",
+      "category": "session",
+      "tier": "C",
+      "breakdown": true,
+      "protected": true
+    },
+    {
+      "id": "claude-home",
+      "name": "~/.claude（配置与项目历史）",
+      "path": "%USERPROFILE%\\.claude",
+      "category": "session",
+      "tier": "C",
+      "protected": true
+    },
+    {
+      "id": "opencode-data",
+      "name": "OpenCode 数据",
+      "path": "%USERPROFILE%\\.local\\share\\opencode",
+      "category": "session",
+      "tier": "C",
+      "protected": true
+    }
+  ],
+  "spaceDefaults": {
+    "timeBudgetSec": 120,
+    "concurrency": 48
+  },
+  "codexStandalone": {
+    "root": "%USERPROFILE%\\.codex\\packages\\standalone",
+    "keep": 2
+  },
+  "buildScan": {
+    "roots": [
+      "E:\\cc",
+      "E:\\codex",
+      "E:\\cursor",
+      "E:\\zcode",
+      "E:\\gmcli",
+      "E:\\quantitative",
+      "%USERPROFILE%\\Documents\\Codex"
+    ],
+    "depth": 5,
+    "kinds": [
+      {
+        "kind": "cargo-target",
+        "dirName": "target",
+        "sibling": "Cargo.toml"
+      },
+      {
+        "kind": "next-build",
+        "dirName": ".next",
+        "sibling": "package.json"
+      },
+      {
+        "kind": "node-modules",
+        "dirName": "node_modules",
+        "sibling": "package.json",
+        "summaryOnly": true
+      },
+      {
+        "kind": "python-venv",
+        "dirName": ".venv",
+        "sibling": "pyvenv.cfg",
+        "siblingInside": true,
+        "summaryOnly": true
+      }
+    ],
+    "timeBudgetSec": 240
+  },
+  "protectedPaths": [
+    "%USERPROFILE%\\.codex",
+    "%USERPROFILE%\\.claude",
+    "%USERPROFILE%\\.local\\share\\opencode",
+    "%USERPROFILE%\\.kimi-code",
+    "%USERPROFILE%\\.grok",
+    "%USERPROFILE%\\.gemini",
+    "%LOCALAPPDATA%\\wsl",
+    "%USERPROFILE%\\wsl-distros",
+    "%LOCALAPPDATA%\\Packages",
+    "%SystemRoot%",
+    "C:\\Program Files",
+    "C:\\Program Files (x86)",
+    "C:\\ProgramData",
+    "E:\\cc\\doctrine",
+    "E:\\cc\\skills",
+    "J:\\ai-media"
+  ],
+  "protectedPathExceptions": [
+    "%USERPROFILE%\\.codex\\packages\\standalone\\releases"
+  ],
+  "protectedNames": [
+    {
+      "pattern": "clash|verge|mihomo|vpn07",
+      "reason": "代理链路（勿动清单）"
+    },
+    {
+      "pattern": "gameviewer|raylink|uu ?远程|netease",
+      "reason": "远程控制链路（勿动清单）"
+    },
+    {
+      "pattern": "hyper-?v|vmcompute|vmms|wsl",
+      "reason": "Hyper-V / WSL 依赖"
+    },
+    {
+      "pattern": "tyj|fundselector|fund-selector",
+      "reason": "用户业务计划任务"
+    },
+    {
+      "pattern": "coworkvm|codexsandbox|codex.*sandbox",
+      "reason": "Agent 沙箱服务"
+    },
+    {
+      "pattern": "hermes",
+      "reason": "用户业务服务"
+    }
+  ],
+  "entryPolicy": {
+    "keepShadowed": [
+      {
+        "command": "dsh",
+        "reason": "MACHINE.md 2026-10-13：npm 版 dsh 与 E:\\cc\\bin\\dsh.cmd 是刻意保留的同版本兜底"
+      }
+    ]
+  }
+}

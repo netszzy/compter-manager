@@ -1,0 +1,1276 @@
+'use strict';
+// 分析层：把巡检各区块归纳为发现、清理分级、勿动清单与下一步建议。
+// 纯函数、同步、不访问磁盘；任一区块缺失或出错只降级并写进 coverage，不抛异常。
+
+const U = require('./util');
+
+const SECTION_IDS = ['system', 'processes', 'devenv', 'agents', 'git', 'space'];
+const SECTION_TITLES = {
+  system: '系统与磁盘', processes: '进程与启动项', devenv: '开发环境',
+  agents: 'Agent 安装与入口', git: '项目、Git 与 Worktree', space: '缓存与空间',
+};
+const DEFAULT_THRESHOLDS = { diskFreeWarnPct: 15, diskFreeWarnGiB: 60, processGroupWarnMiB: 3072 };
+const SEVERITIES = ['high', 'medium', 'low', 'info'];
+const RISKS = ['none', 'low', 'medium', 'high'];
+
+// 与 src/actions 动作目录一致；这里只用于推导建议的整体风险。
+const ACTION_RISK = {
+  'launch.version-center': 'none', 'launch.orcaterm': 'none', 'launch.procexp': 'none', 'launch.wiztree': 'none',
+  'open.storage-sense': 'none', 'open.url': 'none', 'open.folder': 'none',
+  'export.report': 'none', 'export.protect-list': 'none', 'pane.trial-checklist': 'none',
+  'entry.quarantine-wrapper': 'low', 'entry.quarantine-shadowed': 'low', 'entry.reinstall': 'medium', 'entry.remove-duplicate': 'medium',
+  'cache.npm-clean': 'medium', 'cache.pip-purge': 'medium', 'cache.uv-prune': 'medium', 'cache.pnpm-prune': 'medium',
+  'build.quarantine': 'medium', 'codex.quarantine-old': 'medium', 'quarantine.purge': 'high',
+  'tools.install-wiztree': 'medium', 'tools.install-procexp': 'medium',
+};
+// spaceTargets / parts 的 id 到动作的映射（_npx 故意没有动作）。
+const TARGET_ACTION = {
+  'npm-cacache': 'cache.npm-clean', 'pip-cache': 'cache.pip-purge', 'uv-cache': 'cache.uv-prune',
+  'pnpm-store-c': 'cache.pnpm-prune', 'pnpm-store-e': 'cache.pnpm-prune',
+};
+const PNPM_STORE = { 'pnpm-store-c': 'c', 'pnpm-store-e': 'e' };
+const BUILD_KIND_LABEL = { 'cargo-target': 'Rust 构建目录', 'next-build': 'Next.js 构建产物' };
+const MANAGER_LABEL = {
+  npm: 'npm 全局包', pnpm: 'pnpm 全局包', native: '用户目录原生程序', standalone: '独立安装',
+  'desktop-bundled': '桌面应用配套', unknown: '未知',
+};
+
+// ---------- 小工具 ----------
+
+const arr = v => (Array.isArray(v) ? v.filter(x => x != null && typeof x === 'object' || typeof x === 'string') : []);
+const objs = v => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : []);
+const isNum = v => typeof v === 'number' && Number.isFinite(v);
+const str = v => (v == null ? '' : String(v));
+const groupDigits = s => s.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+
+function fmtNum(n, digits = 2) {
+  if (!isNum(n)) return '未知';
+  const [i, d] = Math.abs(n).toFixed(digits).split('.');
+  return (n < 0 ? '-' : '') + groupDigits(i) + (d ? '.' + d : '');
+}
+const fmtInt = n => (isNum(n) ? (n < 0 ? '-' : '') + groupDigits(String(Math.round(Math.abs(n)))) : '未知');
+const fmtGiB = b => (isNum(b) ? `${fmtNum(U.toGiB(b))} GiB` : '未知');
+const fmtMiB = b => (isNum(b) ? `${fmtNum(U.toMiB(b))} MiB` : '未知');
+const sumKnown = list => list.reduce((s, v) => (isNum(v) ? s + v : s), 0);
+const volumeOf = p => { const m = /^([A-Za-z]):/.exec(str(p)); return m ? m[1].toUpperCase() + ':' : null; };
+const driveName = letter => `${str(letter).replace(/:$/, '')} 盘`;
+const samePath = (a, b) => { try { return !!a && !!b && U.norm(a) === U.norm(b); } catch { return false; } };
+const inside = (base, p) => { try { return !!base && !!p && U.isInside(base, p); } catch { return false; } };
+const uniq = list => [...new Set(list.filter(Boolean))];
+// 中文名后接「约」时，ASCII 结尾补一个空格，避免「_cacache约」。
+const cat = (a, b) => (/[A-Za-z0-9_)）]$/.test(a) && !/[)）]$/.test(a) ? `${a} ${b}` : `${a}${b}`);
+const basename = p => str(p).split(/[\\/]/).filter(Boolean).pop() || str(p);
+// 「约 X」或「至少 X」：下界数字不能说成约数。
+const about = (bytes, lower) => (isNum(bytes) ? `${lower ? '至少' : '约'} ${fmtGiB(bytes)}` : '大小未知');
+const tierALower = (sp, A) => !!sp && A.items.some(i => sp.lower(i.id));
+const aItemText = (sp, i) => cat(i.name, about(i.bytes, sp && sp.lower(i.id)));
+// A 级合计的说法：有未知项时只能说「至少」，全部未知时不给数字。
+function aTotalText(sp, A) {
+  if (!isNum(A.totalBytes) || !A.items.some(i => isNum(i.bytes))) return '合计大小未知';
+  return about(A.totalBytes, A.lowerBound || tierALower(sp, A));
+}
+
+/** 把 Measure 解释成「已知 / 下界 / 未知」，未知绝不当成 0。 */
+function measureState(m) {
+  if (!m || typeof m !== 'object') return { known: false, bytes: null, lowerBound: false, label: '本次未采集' };
+  if (m.exists === false) return { known: true, bytes: 0, lowerBound: false, missing: true, label: '不存在' };
+  const bytes = isNum(m.allocatedBytes) ? m.allocatedBytes : null;
+  const denied = isNum(m.denied) && m.denied > 0;
+  const incomplete = m.complete === false;
+  if (bytes == null || ((incomplete || denied) && bytes === 0)) {
+    return { known: false, bytes: null, lowerBound: false, label: denied ? '未知（当前权限无法读取）' : '未知（扫描未完成）' };
+  }
+  if (incomplete || denied) return { known: true, bytes, lowerBound: true, label: `至少 ${fmtGiB(bytes)}` };
+  return { known: true, bytes, lowerBound: false, label: fmtGiB(bytes) };
+}
+
+function sectionInfo(scan, id) {
+  const s = scan && scan.sections && typeof scan.sections === 'object' ? scan.sections[id] : null;
+  if (!s || typeof s !== 'object') return { id, status: 'missing', data: null, usable: false, sec: null };
+  const usable = s.data != null && typeof s.data === 'object' && s.status !== 'error' && s.status !== 'skipped';
+  return { id, status: s.status || 'unknown', data: usable ? s.data : null, usable, sec: s };
+}
+
+function maxRisk(actions) {
+  let r = 0;
+  for (const a of actions) r = Math.max(r, RISKS.indexOf(ACTION_RISK[a.actionId] || 'none'));
+  return RISKS[r];
+}
+
+const act = (actionId, params, label, available, reason = null) =>
+  ({ actionId, params: params || {}, label, available: !!available, reason: reason || null });
+
+// ---------- 事实提取（每个区块各自容错） ----------
+
+function diskFacts(sys, th) {
+  if (!sys) return null;
+  const vols = objs(sys.volumes).filter(v => typeof v.letter === 'string' && isNum(v.sizeBytes) && v.sizeBytes > 0 && isNum(v.freeBytes)).map(v => {
+    const pct = isNum(v.freePct) ? v.freePct : Math.round((v.freeBytes / v.sizeBytes) * 1000) / 10;
+    const freeGiB = U.toGiB(v.freeBytes);
+    return Object.assign({}, v, { pct, freeGiB, low: pct < th.diskFreeWarnPct || freeGiB < th.diskFreeWarnGiB });
+  });
+  const groups = (Array.isArray(sys.sharedDiskGroups) ? sys.sharedDiskGroups : [])
+    .map(g => (Array.isArray(g) ? g.map(String) : [])).filter(g => g.length > 1);
+  return { vols, low: vols.filter(v => v.low), groups, disks: objs(sys.physicalDisks) };
+}
+
+function gitFacts(git) {
+  if (!git) return null;
+  const repos = objs(git.repos);
+  const sum = git.summary && typeof git.summary === 'object' ? git.summary : {};
+  const n = (v, fb) => (isNum(v) ? v : fb);
+  const dirtyRepos = repos.filter(r => r.dirty);
+  const linked = repos.filter(r => r.isLinkedWorktree);
+  const linkedDirty = linked.filter(r => r.dirty);
+  const conflictRepos = repos.filter(r => isNum(r.conflicts) && r.conflicts > 0);
+  const wtEntries = repos.flatMap(r => objs(r.worktrees));
+  return {
+    repos, dirtyRepos, linked, linkedDirty, conflictRepos, wtEntries,
+    total: n(sum.total, repos.length),
+    dirty: n(sum.dirty, dirtyRepos.length),
+    clean: n(sum.clean, repos.length - dirtyRepos.length),
+    linkedCount: n(sum.linkedWorktrees, linked.length),
+    linkedDirtyCount: n(sum.linkedDirty, linkedDirty.length),
+    conflicts: n(sum.conflicts, sumKnown(conflictRepos.map(r => r.conflicts))),
+    ahead: n(sum.aheadOfUpstream, repos.filter(r => isNum(r.ahead) && r.ahead > 0).length),
+    invalid: objs(git.invalidMarkers),
+    detachedLinked: linked.filter(r => r.detached),
+    prunable: wtEntries.filter(w => w.prunable),
+    missingWt: wtEntries.filter(w => w.exists === false),
+    discovery: git.discovery && typeof git.discovery === 'object' ? git.discovery : null,
+  };
+}
+
+/** 多份安装里哪一份是当前首选：primary 或其包装目标落在哪份安装的 root 下。 */
+function preferredInstall(agent) {
+  const installs = objs(agent && agent.installs);
+  if (!installs.length) return null;
+  const res = objs(agent.resolutions).find(r => samePath(r.path, agent.primary));
+  for (const p of [agent.primary, res && res.wrapperTarget]) {
+    const hit = p && installs.find(i => inside(i.root, p));
+    if (hit) return hit;
+  }
+  if (res) {
+    const same = installs.filter(i => i.manager === res.manager);
+    if (same.length === 1) return same[0];
+  }
+  return installs.find(i => i.onPath) || installs[0];
+}
+
+// 采集层会把「旧版不在 PATH 上 / 同版本并存」的多份安装降为 low，这里沿用；最高只到 medium。
+function issueSeverity(issues, fallback) {
+  let best = -1;
+  for (const i of issues) {
+    const k = SEVERITIES.indexOf(i.severity);
+    if (k >= 0 && (best < 0 || k < best)) best = k;
+  }
+  return best < 0 ? fallback : SEVERITIES[Math.max(best, 1)];
+}
+
+function entryFacts(agents, cfg) {
+  if (!agents) return null;
+  const cli = objs(agents.cli);
+  const cfgAgents = objs(cfg.cliAgents);
+  const f = { cli, broken: [], multi: [], disabled: [], other: [], quarantined: [] };
+  for (const a of cli) {
+    const issues = objs(a.issues);
+    const of = code => issues.filter(i => i.code === code);
+    const conf = cfgAgents.find(c => c.id === a.id || (c.command && c.command === a.command)) || null;
+    if (of('broken-wrapper').length || a.status === 'broken') f.broken.push({ agent: a, issues: of('broken-wrapper'), conf });
+    if (of('multiple-installs').length) {
+      const sev = issueSeverity(of('multiple-installs'), 'medium');
+      f.multi.push({ agent: a, issues: of('multiple-installs'), severity: sev, major: sev === 'medium' });
+    }
+    if (of('disabled-wrapper').length) f.disabled.push({ agent: a, issues: of('disabled-wrapper') });
+    if (a.status === 'missing' && conf && conf.reinstall && objs(a.resolutions).some(r => r.kind === 'disabled' && /disabled-by-compter-manager$/i.test(str(r.path)))) {
+      f.quarantined.push({ agent: a, conf });
+    }
+    for (const code of ['shadowed', 'version-query-failed']) {
+      if (of(code).length) f.other.push({ agent: a, code, issues: of(code) });
+    }
+  }
+  f.mismatches = objs(agents.extraCommands).filter(c => c.matchesExpect === false);
+  f.codexCli = cli.find(a => a.id === 'codex' && a.status !== 'missing') || null;
+  f.backends = objs(agents.codexBackends);
+  const bv = f.backends.map(b => b.version).filter(Boolean);
+  f.codexDiffers = !!(f.codexCli && f.codexCli.version && bv.length && !bv.includes(f.codexCli.version));
+  f.tools = {};
+  for (const t of objs(agents.managementTools)) if (t.id) f.tools[t.id] = t;
+  f.pathDirs = objs(agents.pathDirs);
+  f.desktop = objs(agents.desktop);
+  f.problemCount = f.broken.length + f.multi.length + f.mismatches.length + f.other.filter(o => o.code === 'shadowed').length;
+  // 影响当前使用的入口问题（不含仅有旧版残留的 low 级多份安装）
+  f.majorCount = f.broken.length + f.multi.filter(m => m.major).length + f.mismatches.length;
+  return f;
+}
+
+function spaceFacts(space) {
+  if (!space) return null;
+  const targets = objs(space.targets);
+  const cs = space.codexStandalone && typeof space.codexStandalone === 'object' ? space.codexStandalone : null;
+  const versions = cs ? objs(cs.versions) : [];
+  const oldCodex = versions.filter(v => v.keep === false && !v.isCurrent);
+  const find = id => targets.find(t => t.id === id) || null;
+  const findPart = id => { for (const t of targets) for (const p of objs(t.parts)) if (p.id === id) return p; return null; };
+  return {
+    targets, find, findPart,
+    // 某个目标或子项的统计是否只是下界（未完成或有拒绝访问）
+    lower: id => { const m = find(id) || findPart(id); return !!(m && measureState(m).lowerBound); },
+    buildDirs: objs(space.buildDirs),
+    buildSummary: objs(space.buildSummary),
+    cs, versions, oldCodex,
+    oldCodexBytes: sumKnown(oldCodex.map(v => v.allocatedBytes)),
+    // 旧版本里有未知或下界时，合计也只能算下界；全部未知则为未知
+    oldCodexState: (() => {
+      const st = oldCodex.map(v => measureState(v));
+      const known = st.filter(x => x.known);
+      return { lowerBound: known.length > 0 && (known.length < st.length || known.some(x => x.lowerBound)), unknown: st.length > 0 && !known.length };
+    })(),
+  };
+}
+
+function procFacts(proc, th) {
+  if (!proc) return null;
+  const groups = objs(proc.groups);
+  return {
+    groups,
+    large: groups.filter(g => isNum(g.privateBytes) && g.privateBytes > th.processGroupWarnMiB * U.MiB),
+    hits: objs(proc.protectedHits),
+  };
+}
+
+function devFacts(dev) {
+  if (!dev) return null;
+  const tools = {};
+  for (const t of objs(dev.tools)) if (t.id) tools[t.id] = t;
+  return { tools };
+}
+
+// devenv 未采集时返回 null（未知），否则返回是否找到。
+const toolFound = (facts, id) => (facts.dev ? !!(facts.dev.tools[id] && facts.dev.tools[id].found) : null);
+
+// ---------- 清理分级 ----------
+
+function emptyCleanup() {
+  return {
+    tiers: [
+      { tier: 'A', title: 'A 级：可先申请批准', items: [], totalBytes: 0, lowerBound: false, unknownItems: 0 },
+      { tier: 'B', title: 'B 级：需项目级确认后处理', items: [], totalBytes: 0, lowerBound: false, unknownItems: 0 },
+      { tier: 'C', title: 'C 级：默认不动', items: [], totalBytes: 0, lowerBound: false, unknownItems: 0 },
+    ],
+    notAdded: [],
+  };
+}
+
+// 把一项计入分级合计：未知项不加数字但让合计变成下界；全部未知时合计为 null（未知，不是 0）
+function countInto(tier, ms) {
+  if (ms.known && ms.bytes != null) {
+    tier.totalBytes += ms.bytes;
+    tier.knownItems = (tier.knownItems || 0) + 1;
+    if (ms.lowerBound) tier.lowerBound = true;
+  } else {
+    tier.unknownItems += 1;
+  }
+}
+function finishTier(tier) {
+  if (tier.unknownItems && !tier.knownItems) tier.totalBytes = null;
+  else if (tier.unknownItems) tier.lowerBound = true;
+  delete tier.knownItems;
+  return tier;
+}
+
+function sizeText(ms) {
+  if (!ms.known) return '大小未知';
+  return ms.lowerBound ? `至少 ${fmtGiB(ms.bytes)}` : fmtGiB(ms.bytes);
+}
+
+// 不相加的原因：未完成扫描、无权限、硬链接、年龄、口径未确认。
+function reasonsFor(u, ms) {
+  const why = [];
+  if (!ms.known) why.push(u.denied > 0 ? '当前权限无法读取，不能记成 0' : '扫描未完成，不能记成 0');
+  else if (u.complete === false) why.push(`扫描未完成${u.truncatedReason === 'time-budget' ? '（达到时间预算）' : ''}，只是下界`);
+  else if (u.denied > 0) why.push(`${u.denied} 处访问失败，只是下界`);
+  if (isNum(u.logicalBytes) && isNum(u.allocatedBytes) && u.allocatedBytes > 0 && u.logicalBytes > u.allocatedBytes * 1.2) {
+    why.push(`逻辑大小约 ${fmtGiB(u.logicalBytes)}，存在硬链接复用`);
+  }
+  if (isNum(u.externalHardlinkBytes) && u.externalHardlinkBytes > 0) {
+    why.push(`约 ${fmtGiB(u.externalHardlinkBytes)} 存在目录外硬链接引用，清理不能回收全部`);
+  }
+  if (u.category === 'temp') {
+    why.push(isNum(u.oldBytes) && u.oldBytes > 0
+      ? `其中约 ${fmtGiB(u.oldBytes)} 修改时间超过 ${u.oldDays || 30} 天，但年龄不是删除许可`
+      : '年龄不是删除许可');
+  }
+  if (u.category === 'runtime') why.push('包含当前运行时及旧／临时目录，口径未确认，不能整体删除');
+  if (u.category === 'wsl') why.push('WSL 虚拟磁盘与发行版数据，不是普通缓存');
+  if (u.id === 'npm-npx') why.push('不宜与内容缓存一起盲删');
+  if (TARGET_ACTION[u.id] && u.tier === 'B') why.push(`只用原管理器命令处理${u.manager ? `（${u.manager}）` : ''}，按实际占用复核`);
+  return why;
+}
+
+function buildCleanup(facts, cfg) {
+  const out = emptyCleanup();
+  const [A, B, C] = out.tiers;
+  const sp = facts.space;
+  const g = facts.git;
+  const bucket = { build: [], codex: [], targetsB: [], nodeModules: [] };
+
+  if (sp) {
+    for (const t of sp.targets) {
+      if (t.exists === false) continue;
+      const tier = t.tier || 'C';
+      if (tier === 'A' || tier === 'B') {
+        const parts = objs(t.parts);
+        const units = parts.length
+          ? parts.map(p => Object.assign({}, p, { category: t.category, manager: t.manager, tier: p.tier || tier }))
+          : [t];
+        for (const u of units) {
+          const ms = measureState(u);
+          const actionId = TARGET_ACTION[u.id] || null;
+          if (u.tier === 'A') {
+            A.items.push({
+              id: u.id, name: u.name, path: u.path, bytes: ms.bytes, actionId, lowerBound: !!ms.lowerBound, unknown: !ms.known,
+              note: `需批准、占用检查和恢复条件确认，不等于已可回收空间；缓存可重新下载，不等于逐字节恢复${ms.lowerBound ? '；统计只是下界' : ''}`,
+            });
+            countInto(A, ms);
+          } else {
+            const why = reasonsFor(u, ms);
+            bucket.targetsB.push({ id: u.id, name: u.name, path: u.path, bytes: ms.bytes, actionId, lowerBound: !!ms.lowerBound, unknown: !ms.known, note: why.join('；') || '需项目级确认' });
+            out.notAdded.push(`${u.name} ${sizeText(ms)}：${why.join('；') || '需项目级确认'}；未相加`);
+          }
+        }
+      } else {
+        const ms = measureState(t);
+        const notes = {
+          session: '会话、认证与配置：只统计存在性和大小，默认保护',
+          temp: '年龄不是删除许可；系统临时文件交给存储感知',
+          runtime: '包含当前运行时，不能整体删除',
+          wsl: 'WSL 虚拟磁盘，不是普通缓存',
+        };
+        C.items.push({ id: t.id, name: t.name, path: t.path, bytes: ms.bytes, actionId: null, lowerBound: !!ms.lowerBound, unknown: !ms.known,
+          note: (notes[t.category] || '默认不动') + (ms.known ? (ms.lowerBound ? '；统计只是下界' : '') : '；大小未知，不能记成 0') });
+        if (t.category !== 'session') out.notAdded.push(`${t.name} ${sizeText(ms)}：${reasonsFor(t, ms).join('；') || '默认不动'}；未相加`);
+      }
+    }
+
+    for (const b of sp.buildDirs) {
+      const ms = measureState(b);
+      const eligible = b.trackedFiles === 0 && b.ignored === true;
+      const item = {
+        id: `build-dir:${b.path}`, name: `${BUILD_KIND_LABEL[b.kind] || '构建目录'} ${basename(b.path)}`,
+        path: b.path, bytes: ms.bytes, actionId: eligible ? 'build.quarantine' : null, lowerBound: !!ms.lowerBound, unknown: !ms.known,
+        note: eligible
+          ? '无已跟踪文件、命中忽略规则；仍需检查文件占用、运行依赖和重建条件'
+          : `不满足隔离前置（已跟踪文件 ${isNum(b.trackedFiles) ? b.trackedFiles : '未知'}，忽略规则${b.ignored === true ? '命中' : '未命中或未知'}）`,
+      };
+      bucket.build.push(item);
+      if (eligible) countInto(B, ms);
+      else out.notAdded.push(`${b.path} ${sizeText(ms)}：${item.note}；未相加`);
+    }
+
+    if (sp.oldCodex.length) {
+      bucket.codex.push({
+        id: 'codex-old-versions', name: `Codex 独立 CLI 旧版本（${sp.oldCodex.length} 个）`,
+        path: sp.cs.root || null, bytes: sp.oldCodexState.unknown ? null : sp.oldCodexBytes, actionId: 'codex.quarantine-old',
+        lowerBound: sp.oldCodexState.lowerBound, unknown: sp.oldCodexState.unknown,
+        note: '保留当前版与上一版；需确认 current 不指向它们、没有进程从这些目录运行',
+      });
+      countInto(B, sp.oldCodexState.unknown ? { known: false } : { known: true, bytes: sp.oldCodexBytes, lowerBound: sp.oldCodexState.lowerBound });
+    }
+
+    for (const s of sp.buildSummary) {
+      const label = s.kind === 'node-modules' ? `${fmtInt(s.count)} 个 node_modules 目录` : `${fmtInt(s.count)} 个 Python 虚拟环境类目录`;
+      const incomplete = s.complete === false ? '（扫描未完成，只是下界）' : '';
+      out.notAdded.push(`${label}逻辑大小约 ${fmtGiB(s.logicalBytes)}${incomplete}：包含不同项目及部分备份中的副本，不加入承诺释放量`);
+      if (s.kind === 'node-modules') {
+        bucket.nodeModules.push({ id: 'node-modules', name: label, path: null, bytes: isNum(s.allocatedBytes) ? s.allocatedBytes : null,
+          actionId: null, note: '仅限确认不再使用的项目，需项目级确认；无批量动作' });
+      }
+    }
+  }
+  B.items.push(...bucket.build, ...bucket.nodeModules, ...bucket.codex, ...bucket.targetsB);
+
+  // C 级其余默认不动项：未提交工作、.git/数据库、模型与业务数据、代理远控沙箱服务。
+  const cHead = [];
+  const cTail = [];
+  if (g) {
+    for (const r of g.linkedDirty) {
+      cHead.push({ id: `worktree:${r.path}`, name: '有改动的附加 Worktree', path: r.path,
+        bytes: isNum(r.allocatedBytes) ? r.allocatedBytes : null, actionId: null,
+        note: `已跟踪改动 ${fmtInt(r.trackedChanges)}，未跟踪条目 ${fmtInt(r.untrackedEntries)}` });
+    }
+    if (g.dirty > 0) {
+      cHead.push({ id: 'dirty-repos', name: `${fmtInt(g.dirty)} 个有改动的工作副本`, path: null, bytes: null, actionId: null,
+        note: 'Worktree 与未提交代码默认保护，清单见「导出必须保留清单」' });
+    }
+  }
+  cHead.push({ id: 'git-and-databases', name: '.git、数据库及 WAL／SHM', path: null, bytes: null, actionId: null,
+    note: '运行中的 SQLite 不能只复制主数据库文件就宣称获得一致备份' });
+  const venv = sp ? sp.buildSummary.find(s => s.kind === 'python-venv') : null;
+  const dataPaths = classifyProtected(cfg).data.filter(p => !/\\wsl$/i.test(p));
+  cHead.push({ id: 'models-business-data', name: '模型、虚拟环境、业务数据、原始素材和交付文件', path: null,
+    bytes: null, actionId: null,
+    note: [dataPaths.length ? `含保护路径 ${dataPaths.join('、')}` : '', venv ? `虚拟环境逻辑大小约 ${fmtGiB(venv.logicalBytes)}` : '']
+      .filter(Boolean).join('；') || '不能归为普通缓存' });
+  const hits = facts.proc ? facts.proc.hits : [];
+  cTail.push({ id: 'protected-services', name: '代理、远控、沙箱和业务服务', path: null, bytes: null, actionId: null,
+    note: hits.length ? uniq(hits.map(h => h.name)).join('、') : '代理、远控、Hyper-V/WSL 及业务任务不属于清理对象' });
+  // 会话目录排在最前，其余 C 级目标（Temp/运行时/WSL）放在模型与业务数据之后。
+  const sessions = C.items.filter(i => sp && (sp.find(i.id) || {}).category === 'session');
+  // WSL 数据不在默认目录时也要留在勿动清单里，只是没有测量值。
+  if (!C.items.some(i => sp && (sp.find(i.id) || {}).category === 'wsl')) {
+    cTail.unshift({ id: 'wsl-disk', name: 'WSL 虚拟磁盘', path: null, bytes: null, actionId: null,
+      note: '本次未在默认目录测到 WSL 数据；无论位置在哪，都不是普通缓存' });
+  }
+  const others = C.items.filter(i => !sessions.includes(i));
+  C.items = [...sessions, ...cHead, ...others, ...cTail];
+  finishTier(A);
+  finishTier(B);
+  delete C.knownItems;
+  return out;
+}
+
+// config.protectedPaths 分成：会话配置 / 系统与应用目录 / 其他数据。展开 %VAR% 只读环境变量。
+function classifyProtected(cfg) {
+  const out = { session: [], system: [], data: [] };
+  for (const raw of Array.isArray(cfg.protectedPaths) ? cfg.protectedPaths : []) {
+    let p;
+    try { p = U.expandPath(String(raw)); } catch { p = String(raw); }
+    if (/^[A-Za-z]:\\(Windows|Program Files|Program Files \(x86\)|ProgramData)(\\|$)/i.test(p) || /\\Packages$/i.test(p)) out.system.push(p);
+    else if (/\\\.[^\\]+$/.test(p) || /\\\.local\\share\\/i.test(p)) out.session.push(p);
+    else out.data.push(p);
+  }
+  return out;
+}
+
+// ---------- 发现 ----------
+
+function diskFindings(d, th, add) {
+  if (!d) return;
+  for (const v of d.low) {
+    add({
+      id: `disk-low-${v.letter}`, severity: 'medium', category: 'space', section: 'system',
+      title: `${v.letter} 剩余空间偏低：约 ${fmtGiB(v.freeBytes)}（${v.pct}%）`,
+      detail: `低于提示阈值（可用比例低于 ${th.diskFreeWarnPct}% 或可用低于 ${th.diskFreeWarnGiB} GiB）。先按实际分配口径定位大目录，再按批次申请清理，不按「看起来很大」直接删除。`,
+      paths: [`${v.letter}\\`],
+    });
+  }
+  for (const grp of d.groups) {
+    const disk = d.disks.find(x => Array.isArray(x.letters) && x.letters.includes(grp[0]));
+    add({
+      id: `shared-disk-${grp.join('-')}`, severity: 'info', category: 'environment', section: 'system',
+      title: `${grp.join(' 与 ')} 是同一块物理盘的分区${disk && disk.model ? `（${disk.model}）` : ''}`,
+      detail: `同盘分区不能互为备份：把 ${grp[0]} 的内容复制到 ${grp.slice(1).join('、')} 不能抵御物理盘故障，重要内容应保存在另一块物理盘。`,
+      paths: [],
+    });
+  }
+}
+
+const changeText = r => `已跟踪 ${fmtInt(r.trackedChanges)}，未跟踪 ${fmtInt(r.untrackedEntries)}`;
+
+function gitFindings(g, add) {
+  if (!g) return;
+  if (g.dirty > 0) {
+    const examples = g.dirtyRepos.filter(r => !r.isLinkedWorktree)
+      .sort((a, b) => ((b.trackedChanges || 0) + (b.untrackedEntries || 0)) - ((a.trackedChanges || 0) + (a.untrackedEntries || 0)))
+      .slice(0, 6).map(r => `${r.path}（${changeText(r)}）`);
+    add({
+      id: 'dirty-repos', severity: 'high', category: 'data-risk', section: 'git',
+      title: `${fmtInt(g.dirty)} 个工作副本有未提交修改或未跟踪条目（共 ${fmtInt(g.total)} 个）`,
+      detail: `默认保护，不得删除、重置或清理。${examples.length ? `重点例子：${examples.join('；')}。` : ''}「未跟踪条目」采用 Git normal 模式，目录可能计为一个条目，不是逐文件总数。`,
+      paths: g.dirtyRepos.map(r => r.path),
+    });
+  }
+  const linkedDirtyN = Math.max(g.linkedDirty.length, g.linkedDirtyCount || 0);
+  if (linkedDirtyN > 0) {
+    const all = g.linkedCount > 0 && linkedDirtyN >= g.linkedCount;
+    const total = sumKnown(g.linkedDirty.map(r => r.allocatedBytes));
+    const listed = g.linkedDirty.map(r => `${r.path}（${changeText(r)}，约 ${fmtMiB(r.allocatedBytes)}）`);
+    const notes = [];
+    if (g.linkedDirty.length < linkedDirtyN) notes.push(`明细列出 ${g.linkedDirty.length} 个，统计为 ${linkedDirtyN} 个`);
+    if (g.detachedLinked.length) notes.push(`其中 ${g.detachedLinked.length} 个处于 detached HEAD，这本身不表示孤立或可删除`);
+    if (g.wtEntries.length) {
+      notes.push(g.prunable.length || g.missingWt.length
+        ? `Git 标记 ${g.prunable.length} 个为 prunable、${g.missingWt.length} 个注册路径不存在，仍需逐个确认`
+        : '所有已列出的注册路径均存在，没有发现 Git 标记为 prunable 的项');
+    }
+    add({
+      id: 'linked-worktrees-dirty', severity: 'high', category: 'data-risk', section: 'git',
+      title: `${linkedDirtyN} 个附加 Worktree ${all ? '全部' : ''}有改动，必须保留`,
+      detail: `${listed.length ? `${listed.join('；')}；合计实际占用约 ${fmtMiB(total)}。` : '巡检明细未列出具体路径。'}这些 Worktree 的数据风险远高于空间收益。${notes.length ? notes.join('；') + '。' : ''}`,
+      paths: g.linkedDirty.map(r => r.path),
+    });
+  }
+  if (g.conflicts > 0 || g.conflictRepos.length) {
+    add({
+      id: 'git-conflicts', severity: 'high', category: 'data-risk', section: 'git',
+      title: `${fmtInt(g.conflictRepos.length || g.conflicts)} 个工作副本存在未合并冲突`,
+      detail: '冲突状态下的工作副本最容易在清理或切换时丢失改动，先由用户在对应工具里处理冲突。',
+      paths: g.conflictRepos.map(r => r.path),
+    });
+  }
+  if (g.invalid.length) {
+    add({
+      id: 'invalid-git-markers', severity: 'low', category: 'data-risk', section: 'git',
+      title: `${g.invalid.length} 处 .git 标记不能被 Git 识别`,
+      detail: '不是可清理的孤立 Worktree，也不按正常仓库计数；本工具不修复、不删除它们，需要时由用户逐个确认来历。',
+      paths: g.invalid.map(m => m.path),
+    });
+  }
+}
+
+function shadowedWrapperPaths(a) {
+  if (!a || a.status !== 'ok' || !a.primary || !a.version) return [];
+  const installs = objs(a.installs);
+  const own = p => installs.find(i => i.root && p && inside(i.root, p)) || null;
+  const pr = objs(a.resolutions).find(r => samePath(r.path, a.primary));
+  const prim = own(a.primary) || (pr && pr.wrapperTarget ? own(pr.wrapperTarget) : null);
+  return objs(a.resolutions).filter(r => {
+    if (r.kind !== 'wrapper' || r.targetExists !== true || !r.wrapperTarget || samePath(r.path, a.primary)) return false;
+    if (prim && inside(prim.root, r.wrapperTarget)) return false;
+    const inst = own(r.wrapperTarget);
+    return !!inst && require('./version').isOlder(inst.version, a.version); // 只算严格更旧；同版本多半是刻意兜底，更新的不当旧入口
+  }).map(r => r.path);
+}
+
+function installText(i) {
+  const label = i.manager === 'npm' && i.npmPrefix ? `npm 全局包（prefix ${i.npmPrefix}）` : (MANAGER_LABEL[i.manager] || i.manager || '未知来源');
+  return `${label} ${i.version || '版本未知'}${i.packageName ? `（${i.packageName}）` : ''}`;
+}
+
+// 能由本工具移除的重复安装：pnpm 全局包，或以非默认 prefix 安装的 npm 包
+const removableDup = i => i.manager === 'pnpm' || (i.manager === 'npm' && !!i.npmPrefix);
+const removeCmdText = (i, pkg) => i.manager === 'pnpm' ? `pnpm remove -g ${pkg}` : `npm uninstall -g --prefix ${i.npmPrefix} ${pkg}`;
+
+function entryFindings(e, add) {
+  if (!e) return;
+  for (const { agent: a, issues } of e.broken) {
+    const brokenRes = objs(a.resolutions).filter(r => r.targetExists === false);
+    const targets = uniq(brokenRes.map(r => r.wrapperTarget));
+    add({
+      id: `entry-broken-${a.id}`, severity: 'medium', category: 'entry', section: 'agents',
+      title: brokenRes.length || issues.length
+        ? `${a.name} 入口失效：包装器仍在，但目标程序已不存在`
+        : `${a.name} 入口失效`,
+      detail: [issues.map(i => i.detail).filter(Boolean).join('；'),
+        targets.length && !issues.some(i => targets.some(t => str(i.detail).includes(t))) ? `包装器指向：${targets.join('、')}` : '',
+        '后续由用户选择「恢复安装」还是「仅隔离失效包装器」；本工具不会自动执行任何一种。']
+        .filter(Boolean).join('。').replace(/。。/g, '。'),
+      paths: uniq([...issues.flatMap(i => arr(i.paths)), ...brokenRes.map(r => r.path)]),
+    });
+  }
+  for (const { agent: a, issues, severity } of e.multi) {
+    const installs = objs(a.installs);
+    const pref = preferredInstall(a);
+    const others = installs.filter(i => i !== pref);
+    const n = Math.max(installs.length, 2);
+    const offPathOnly = others.length > 0 && others.every(i => i.onPath === false);
+    add({
+      id: `entry-multi-${a.id}`, severity, category: 'entry', section: 'agents',
+      title: offPathOnly ? `${a.name} 另有 ${others.length} 份不在 PATH 上的安装` : `${a.name} 有 ${n} 套入口并存`,
+      detail: [
+        pref ? `当前优先入口：${installText(pref)}${a.primary ? `，${a.primary}` : ''}` : (a.primary ? `当前优先入口：${a.primary}` : ''),
+        others.length ? `另有 ${others.map(i => installText(i) + (i.onPath === false ? '，无 PATH 入口指向' : '')).join('、')}` : issues.map(i => i.detail).filter(Boolean).join('；'),
+        '不要直接删除旧目录：先检查快捷方式和启动配置是否仍引用旧版',
+      ].filter(Boolean).join('；') + '。',
+      paths: uniq([...issues.flatMap(i => arr(i.paths)), ...others.map(i => i.root)]),
+    });
+  }
+  for (const { agent: a, issues } of e.disabled) {
+    const offPath = objs(a.installs).filter(i => i.onPath === false);
+    add({
+      id: `entry-disabled-${a.id}`, severity: 'info', category: 'entry', section: 'agents',
+      title: `${a.name} 有已停用的包装器`,
+      detail: [issues.map(i => i.detail).filter(Boolean).join('；'),
+        offPath.length ? `另有不在 PATH 上的安装：${offPath.map(installText).join('、')}` : '',
+        '属于入口与用途需要厘清，不是自动卸载依据'].filter(Boolean).join('；') + '。',
+      paths: uniq(issues.flatMap(i => arr(i.paths))),
+    });
+  }
+  for (const { agent: a, code, issues } of e.other) {
+    add({
+      id: `entry-${code}-${a.id}`, severity: SEVERITIES.includes(issues[0].severity) ? issues[0].severity : 'low',
+      category: 'entry', section: 'agents',
+      title: code === 'shadowed' ? `${a.name} 的入口被同名命令遮蔽` : `${a.name} 版本查询失败`,
+      detail: issues.map(i => i.detail).filter(Boolean).join('；') || '需要人工核对实际入口。',
+      paths: uniq(issues.flatMap(i => arr(i.paths))),
+    });
+  }
+  for (const c of e.mismatches) {
+    const expected = objs(c.resolutions).filter(r => !samePath(r.path, c.primary)).map(r => r.path);
+    add({
+      id: `${c.id}-command-mismatch`, severity: 'low', category: 'entry', section: 'agents',
+      title: `${c.command || c.id} 命令优先解析到 ${c.resolvesTo || c.primary || '未知程序'}，而不是 ${c.expect || '预期程序'}`,
+      detail: `首选入口：${c.primary || '未知'}${expected.length ? `；其他同名入口：${expected.slice(0, 3).join('、')}` : ''}。这是入口与用途需要厘清，不是自动卸载依据。`,
+      paths: uniq([c.primary, ...expected]),
+    });
+  }
+  if (e.codexDiffers) {
+    const bv = uniq(e.backends.map(b => b.version));
+    add({
+      id: 'codex-backend-differs', severity: 'info', category: 'entry', section: 'agents',
+      title: `Codex 独立 CLI ${e.codexCli.version} 与桌面内置后端 ${bv.join('、')} 版本不同`,
+      detail: '两者用途不同：独立 CLI 供终端使用，桌面后端随桌面应用更新。不能简单当作「重复垃圾」删除。',
+      paths: uniq([e.codexCli.primary, ...e.backends.map(b => b.path)]),
+    });
+  }
+}
+
+function toolFindings(e, add) {
+  if (!e) return;
+  const t = e.tools;
+  const ver = x => (x && x.version ? ` ${x.version}` : '');
+  if (t.procexp) {
+    add(t.procexp.installed ? {
+      id: 'procexp-installed', severity: 'info', category: 'tooling', section: 'agents',
+      title: `Process Explorer${ver(t.procexp)} 已安装，可直接用于诊断`,
+      detail: '先普通权限运行；显示进程树并增加 PID、CPU、Private Bytes、Working Set 等列；文件删不掉时用句柄搜索定位占用者；优先在应用内正常结束任务，不用 Kill Process Tree。',
+      paths: [t.procexp.path],
+    } : {
+      id: 'procexp-missing', severity: 'info', category: 'tooling', section: 'agents',
+      title: 'Process Explorer 未安装（进程与占用诊断可另行批准安装）',
+      detail: '批准后从微软 Sysinternals 官方页面取得，先普通权限运行，不当「加速器」。',
+      paths: [],
+    });
+  }
+  if (t.wiztree) {
+    add(t.wiztree.installed ? {
+      id: 'wiztree-installed', severity: 'info', category: 'tooling', section: 'agents',
+      title: `WizTree${ver(t.wiztree)} 已安装，可用于磁盘可视化盘点`,
+      detail: '用 Allocated／实际分配空间排序，先定位报告列出的缓存目录；不启用任何清理动作，不对会话、数据库、模型或源码执行「看起来很大就删」。',
+      paths: [t.wiztree.path],
+    } : {
+      id: 'wiztree-missing', severity: 'info', category: 'tooling', section: 'agents',
+      title: 'WizTree 未安装（磁盘可视化盘点可另行批准安装）',
+      detail: '批准安装后从官方入口取得，先不启用任何清理动作，用 Allocated／实际分配空间排序。',
+      paths: [],
+    });
+  }
+  if (t.pane) {
+    add(t.pane.installed ? {
+      id: 'pane-installed', severity: 'info', category: 'tooling', section: 'agents',
+      title: 'Pane 已安装：只用于无敏感数据试点，不直接接管正式项目',
+      detail: '先核查自动复制密钥文件、跨机器访问、删除会话时清理 Worktree 等行为的实际开关。',
+      paths: [t.pane.path],
+    } : {
+      id: 'pane-missing', severity: 'info', category: 'tooling', section: 'agents',
+      title: 'Pane 未安装，仅建议无敏感数据试点',
+      detail: 'README 描述了自动复制项目密钥文件、跨机器访问、删除会话时清理 Worktree 等行为，需先验证边界；不必立即安装。',
+      paths: [],
+    });
+  }
+}
+
+function spaceFindings(sp, cleanup, add) {
+  if (!sp) return;
+  const A = cleanup.tiers[0];
+  if (A.items.length) {
+    const total = aTotalText(sp, A);
+    add({
+      id: 'cache-tier-a', severity: 'low', category: 'space', section: 'space',
+      title: `第一轮缓存候选${total.startsWith('合计') ? `（${total}）` : total}：${A.items.map(i => aItemText(sp, i)).join(' + ')}`,
+      detail: `需批准、占用检查和恢复条件确认，不等于已可回收空间。缓存不是备份，清理后可能需要重新下载，影响离线使用和恢复速度。${total.startsWith('至少') ? '部分统计未完成或大小未知，合计只是下界。' : ''}`,
+      paths: A.items.map(i => i.path).filter(Boolean),
+    });
+  }
+  if (sp.buildDirs.length) {
+    const total = sumKnown(sp.buildDirs.map(b => b.allocatedBytes));
+    add({
+      id: 'build-dirs', severity: 'low', category: 'space', section: 'space',
+      title: `${sp.buildDirs.length} 个构建目录约 ${fmtGiB(total)}（条件性候选）`,
+      detail: `${sp.buildDirs.map(b => `${b.path} 约 ${fmtGiB(b.allocatedBytes)}（${b.trackedFiles === 0 ? '无已跟踪文件' : `已跟踪文件 ${isNum(b.trackedFiles) ? b.trackedFiles : '未知'}`}，${b.ignored === true ? '命中忽略规则' : '未命中忽略规则'}）`).join('；')}。命中忽略规则不等于可以立即删除：.next 可能是运行服务依赖的构建产物，Rust 构建目录也可能包含正在使用的程序；处理前仍需检查文件占用和重建条件。`,
+      paths: sp.buildDirs.map(b => b.path),
+    });
+  }
+  if (sp.oldCodex.length) {
+    add({
+      id: 'codex-old-versions', severity: 'low', category: 'space', section: 'space',
+      title: `Codex 独立 CLI 保留了 ${sp.versions.length} 个版本目录，${sp.oldCodex.length} 个旧版约 ${fmtGiB(sp.oldCodexBytes)}`,
+      detail: '保留当前版与上一版；确认 current 不指向它们、没有进程从这些目录运行后才可隔离。这是待审候选，不是删除授权。',
+      paths: sp.oldCodex.map(v => v.path),
+    });
+  }
+  for (const t of sp.targets) {
+    if (t.exists === false) continue;
+    const ms = measureState(t);
+    if (!ms.known) {
+      add({
+        id: `${t.id}-unknown`, severity: 'info', category: 'coverage', section: 'space',
+        title: cat(t.name, `大小未知（${t.denied > 0 ? '当前权限无法读取' : '扫描未完成'}）`),
+        detail: '未提权读取，不能记成 0；需要时由用户在提权环境或存储感知里核对。',
+        paths: [t.path],
+      });
+    } else if (ms.lowerBound) {
+      const why = [];
+      if (t.complete === false) why.push(t.truncatedReason === 'aborted' ? '扫描被取消' : '达到有界扫描时限，未遍历完成');
+      if (t.denied > 0) why.push(`${t.denied} 处访问失败`);
+      add({
+        id: `scan-incomplete-${t.id}`, severity: 'info', category: 'coverage', section: 'space',
+        title: cat(t.name, `统计不完整，只能报告至少 ${fmtGiB(ms.bytes)}`),
+        detail: `${why.join('，')}。这是下界，不是实际总量。`,
+        paths: [t.path, ...arr(t.deniedSamples).slice(0, 3)],
+      });
+    }
+  }
+  for (const s of sp.buildSummary) {
+    if (s.complete === false) {
+      add({
+        id: `scan-incomplete-${s.kind}`, severity: 'info', category: 'coverage', section: 'space',
+        title: `${s.kind === 'node-modules' ? 'node_modules' : 'Python 虚拟环境'} 统计未完成，数字只是下界`,
+        detail: '构建目录扫描达到时间预算，未覆盖的目录不计入。', paths: [],
+      });
+    }
+  }
+}
+
+function procFindings(p, th, add) {
+  if (!p) return;
+  for (const g of p.large) {
+    add({
+      id: `process-group-large-${g.id}`, severity: 'info', category: 'process', section: 'processes',
+      title: `${g.name} 私有提交内存约 ${fmtMiB(g.privateBytes)}（${fmtInt(g.processCount)} 个进程）`,
+      detail: `超过提示阈值 ${fmtInt(th.processGroupWarnMiB)} MiB。进程数不是会话数，工作集可能包含共享页；没有证据支持一键结束所有 node.exe/python.exe，优先在应用内正常结束任务。`,
+      paths: arr(g.exeSamples).slice(0, 3),
+    });
+  }
+  if (p.hits.length) {
+    const byReason = new Map();
+    for (const h of p.hits) {
+      const k = h.reason || '勿动清单';
+      if (!byReason.has(k)) byReason.set(k, []);
+      byReason.get(k).push(h.name);
+    }
+    add({
+      id: 'protected-items', severity: 'info', category: 'environment', section: 'processes',
+      title: `${p.hits.length} 个启动项、任务、服务或进程属于勿动范围`,
+      detail: `${[...byReason].map(([k, v]) => `${k}：${uniq(v).join('、')}`).join('；')}。代理、远控、Hyper-V/WSL、沙箱与业务任务不属于清理对象。`,
+      paths: [],
+    });
+  }
+}
+
+// ---------- 下一步建议 ----------
+
+function versionCenterAction(e) {
+  const vc = e && e.tools['version-center'];
+  if (!e) return act('launch.version-center', {}, '打开 Agent 版本中心', false, 'Agent 区块本次未采集，无法确认版本中心是否存在');
+  return act('launch.version-center', {}, '打开 Agent 版本中心核对入口与版本', !!(vc && vc.installed),
+    vc && vc.installed ? null : '本次未发现 Agent 版本中心');
+}
+
+function launchToolAction(e, id, actionId, label) {
+  const t = e && e.tools[id];
+  if (!e) return act(actionId, {}, label, false, 'Agent 区块本次未采集，无法确认是否已安装');
+  return act(actionId, {}, label, !!(t && t.installed), t && t.installed ? null : '本次未发现已安装');
+}
+
+function npmGlobalIndex(e) {
+  let idx = null;
+  for (const a of e.cli) {
+    for (const r of objs(a.resolutions)) {
+      if (r.manager === 'npm' && r.targetExists !== false && isNum(r.pathIndex)) idx = idx == null ? r.pathIndex : Math.min(idx, r.pathIndex);
+    }
+  }
+  if (idx == null) {
+    const d = e.pathDirs.find(x => /[\\/]npm$/i.test(str(x.dir)));
+    if (d && isNum(d.index)) idx = d.index;
+  }
+  return idx;
+}
+
+function entrySuggestion(facts, ctx) {
+  const e = facts.entry;
+  const base = { id: 'entry', letter: 'B', title: '入口治理', order: 1 };
+  if (!e) {
+    const actions = [versionCenterAction(null)];
+    return [Object.assign(base, {
+      summary: 'Agent 区块本次未采集，无法判断入口状态。', rationale: '先补采 Agent 区块再决定是否需要入口治理。',
+      recommended: false, risk: maxRisk(actions), actions,
+    })];
+  }
+  const actions = [];
+  const problems = [];
+  const npmIdx = npmGlobalIndex(e);
+  for (const b of e.broken) {
+    const a = b.agent;
+    const cmd = a.command || a.id;
+    const brokenRes = objs(a.resolutions).filter(r => r.targetExists === false && r.kind !== 'disabled');
+    problems.push(`${a.name} 失效包装器`);
+    actions.push(act('entry.quarantine-wrapper', { command: cmd },
+      `隔离失效的 ${cmd} 包装器（原地改名为 .disabled-by-compter-manager，可回滚）`,
+      brokenRes.length > 0, brokenRes.length ? null : '巡检没有发现目标缺失的包装器文件'));
+    const re = b.conf && b.conf.reinstall;
+    if (re && re.package) {
+      const npmOk = (re.manager || 'npm') === 'npm';
+      const ahead = brokenRes.some(r => !isNum(r.pathIndex) || npmIdx == null || r.pathIndex < npmIdx);
+      actions.push(act('entry.reinstall', { command: cmd }, `恢复安装 ${a.name}（npm install -g ${re.package}）`, npmOk,
+        !npmOk ? '目前只支持经 npm 重新安装'
+          : (ahead && brokenRes.length ? '前置：同名失效包装器排在 PATH 前面，须先完成上一步隔离，否则执行时会被阻断' : null)));
+    }
+  }
+  for (const q of e.quarantined) {
+    const re = q.conf.reinstall;
+    const npmOk = (re.manager || 'npm') === 'npm';
+    actions.push(act('entry.reinstall', { command: q.agent.command || q.agent.id },
+      `恢复安装 ${q.agent.name}（npm install -g ${re.package}；失效入口已隔离，也可以保持移除）`, npmOk,
+      npmOk ? '由你决定：需要这个 CLI 就恢复安装，不需要就保持现状' : '目前只支持经 npm 重新安装'));
+  }
+  const manual = [];
+  const minor = [];
+  const dupActions = [];
+  for (const m of e.multi) {
+    const a = m.agent;
+    const pref = preferredInstall(a);
+    if (m.major) problems.push(`${a.name} 多套入口`);
+    else minor.push(a.name);
+    for (const o of objs(a.installs).filter(i => i !== pref)) {
+      if (!removableDup(o)) { manual.push(`${a.name} 的 ${installText(o)}`); continue; }
+      const ok = a.status === 'ok' && !!o.packageName;
+      dupActions.push(act('entry.remove-duplicate', { command: a.command || a.id, manager: o.manager, packageName: o.packageName },
+        `移除 ${a.name} 的 ${o.manager} 重复安装 ${o.version || ''}（${removeCmdText(o, o.packageName || '?')}）`.replace(/ （/, '（'),
+        ok,
+        !o.packageName ? '巡检没有识别出这份安装的包名'
+          : a.status !== 'ok' ? '首选入口状态不是正常，先修复首选入口'
+            : '前置：执行前会检查快捷方式、版本中心配置和计划任务没有引用这份安装路径'));
+    }
+  }
+  // 被遮蔽的旧入口：原地改名即可让 PATH 上只剩首选入口，包文件不动、可回滚，属于入口治理的安全动作
+  const keepShadowed = objs(ctx.cfg && ctx.cfg.entryPolicy && ctx.cfg.entryPolicy.keepShadowed);
+  for (const a of e.cli) {
+    // 只在采集层确实报告了多份安装或遮蔽时才给动作，「入口无问题」时不凭解析细节另起动作
+    if (!objs(a.issues).some(i => i.code === 'shadowed' || i.code === 'multiple-installs')) continue;
+    const paths = shadowedWrapperPaths(a);
+    if (!paths.length) continue;
+    if (keepShadowed.some(x => str(x.command).toLowerCase() === str(a.command || a.id).toLowerCase())) continue;
+    const cmd = a.command || a.id;
+    actions.push(act('entry.quarantine-shadowed', { command: cmd },
+      `隔离 ${a.name} 被遮蔽的旧入口（${paths.length} 个包装器原地改名，包文件不动，可回滚）`, true,
+      '前置：执行前会检查快捷方式、版本中心配置和计划任务没有引用这些包装器'));
+  }
+  for (const c of e.mismatches) problems.push(`${c.command || c.id} 命令指向 ${c.resolvesTo || '其他程序'}`);
+  // 同一 Agent 已按多套入口报告时，被遮蔽的旧入口不再重复列出。
+  const multiIds = new Set(e.multi.map(m => m.agent.id));
+  for (const o of e.other.filter(x => x.code === 'shadowed' && !multiIds.has(x.agent.id))) problems.push(`${o.agent.name} 入口被遮蔽`);
+  // 只有「不在 PATH 前列 / 同版本」的旧安装时不影响当前使用，不据此推荐入口治理。
+  const major = problems.length > 0;
+  if (minor.length) problems.push(`${minor.join('、')} 另有多份安装`);
+  actions.push(versionCenterAction(e));
+  const disabledNames = e.disabled.map(d => d.agent.name);
+  const has = problems.length > 0;
+  const steps = [];
+  if (e.broken.length) steps.push('先隔离失效包装器，再由你决定恢复安装还是保持移除');
+  if (e.multi.length) steps.push('重复安装先核对快捷方式与启动配置的引用再处理');
+  if (dupActions.length) steps.push('重复安装的卸载动作单列在「移除重复安装」，不随本项推荐');
+  if (manual.length) steps.push(cat(manual.join('、'), '与首选入口同在 npm 默认目录或来源不明，本工具不提供移除动作，需人工核对'));
+  if (disabledNames.length) steps.push(`${disabledNames.join('、')} 的停用包装器只需厘清`);
+  steps.push('处理完回 Agent 版本中心核对实际版本');
+  const summary = has
+    ? `发现 ${problems.join('、')}。${steps.join('；')}。`
+    : `本次未发现失效入口或重复安装，入口无需处理${disabledNames.length ? `（${disabledNames.join('、')} 的停用包装器只需厘清）` : ''}。`;
+  const confirmed = [...e.broken.map(b => `${b.agent.name} 失效`), ...e.multi.filter(m => m.major).map(m => `${m.agent.name} 多入口`)];
+  const rationale = major
+    ? `${confirmed.length ? confirmed.join('、') + '是已经确认的问题；' : ''}入口治理不触碰缓存、会话和项目数据；隔离失效包装器是原地改名，可回滚。${ctx.pressure || ctx.lowElsewhere.length
+      ? '磁盘虽有压力，仍建议把入口治理与缓存清理分开执行。'
+      : '磁盘目前足够宽裕，没必要为了几十 GiB 冒险触碰正在使用的环境。'}`
+    : has
+      ? '只有不在 PATH 前列或版本相同的旧安装，不影响当前使用；需要时先核对快捷方式与启动配置的引用再处理。'
+      : '没有入口问题时无需治理；需要时用版本中心核对版本即可。';
+  const entry = Object.assign(base, { summary, rationale, recommended: major, risk: maxRisk(actions), actions });
+  if (!dupActions.length) return [entry];
+  const dup = {
+    id: 'entry-dup', letter: 'B', title: '移除重复安装（暂缓，逐项核对）', order: 3.5,
+    summary: `共 ${dupActions.length} 份非首选的重复安装可由包管理器移除。先在版本中心核对实际使用的是哪一份，再逐项决定。`,
+    rationale: '重复安装属于入口与用途需要厘清，不是自动卸载依据。卸载后只能重装原版本来回滚（需联网，不是原地恢复），所以不随入口治理一起推荐。',
+    recommended: false, risk: maxRisk(dupActions), actions: dupActions,
+  };
+  return [entry, dup];
+}
+
+function buildSuggestions(facts, cleanup, scan, cfg) {
+  const e = facts.entry;
+  const g = facts.git;
+  const sp = facts.space;
+  const [A] = cleanup.tiers;
+  const aVolumes = uniq(A.items.map(i => volumeOf(i.path)));
+  const pressureVols = facts.disk ? facts.disk.low.filter(v => !aVolumes.length || aVolumes.includes(v.letter)) : [];
+  // 空间偏低、但第一轮缓存不在其上的卷：清缓存缓解不了，不能据此推荐清理，也不能说「磁盘宽裕」。
+  const lowElsewhere = facts.disk ? facts.disk.low.filter(v => !pressureVols.includes(v)).map(v => v.letter) : [];
+  const ctx = { pressure: pressureVols.length > 0, lowElsewhere, cfg };
+  const list = [];
+
+  list.push(...entrySuggestion(facts, ctx));
+
+  {
+    const actions = [act('export.protect-list', { scanId: scan && scan.id ? scan.id : null }, '导出必须保留清单（有改动的仓库、Worktree、会话目录）',
+      !!(scan && scan.id), scan && scan.id ? null : '巡检缺少编号')];
+    list.push({
+      id: 'protect', letter: null, title: '保护未提交工作', order: 2,
+      summary: g
+        ? `导出 ${fmtInt(g.dirty)} 个有改动的工作副本${g.linkedDirtyCount ? `（含 ${fmtInt(g.linkedDirtyCount)} 个附加 Worktree）` : ''}、会话目录等必须保留项清单。`
+        : 'Git 区块本次未采集；仍可导出会话目录等保留项清单，有改动的仓库需补采后再确认。',
+      rationale: '最需要防范的是误删工作成果；清单供后续任何清理、迁移或交接时对照，导出只写本工具的 reports 目录。',
+      recommended: true, risk: maxRisk(actions), actions,
+    });
+  }
+
+  {
+    const actions = [
+      versionCenterAction(e),
+      launchToolAction(e, 'orcaterm', 'launch.orcaterm', '打开 OrcaTerm 整理多个 CLI 终端'),
+      launchToolAction(e, 'procexp', 'launch.procexp', '以普通权限打开 Process Explorer'),
+      act('open.storage-sense', {}, '打开存储感知设置（只管系统临时文件）', true),
+    ];
+    const names = e ? Object.values(e.tools).filter(t => t.installed && !['wiztree', 'pane'].includes(t.id)).map(t => t.name || t.id) : [];
+    list.push({
+      id: 'reuse', letter: null, title: '复用现有工具', order: 3,
+      summary: names.length
+        ? `本机已有 ${names.join('、')}；用版本中心核对版本与入口，用终端工具整理多个 CLI，用 Process Explorer 诊断进程与占用，Windows 临时文件交给存储感知。`
+        : '本次没有确认到已安装的管理工具；存储感知仍可用于系统临时文件。',
+      rationale: '现有工具已经能覆盖大半需求，没有必要先叠加另一套统一管理器；桌面应用继续用原快捷方式启动。',
+      recommended: names.length > 0, risk: maxRisk(actions), actions,
+    });
+  }
+
+  {
+    const npmItem = A.items.find(i => i.actionId === 'cache.npm-clean');
+    const pipItem = A.items.find(i => i.actionId === 'cache.pip-purge');
+    const noSpace = sp ? null : '缓存与空间区块本次未采集';
+    const npmFound = toolFound(facts, 'npm');
+    const pyFound = toolFound(facts, 'python');
+    const actions = [
+      act('cache.npm-clean', {}, `清理 npm 内容缓存 _cacache${npmItem && npmItem.bytes != null ? `（${about(npmItem.bytes, sp && sp.lower(npmItem.id))}，不含 _npx）` : ''}`,
+        !noSpace && !!npmItem && npmItem.bytes > 0 && npmFound !== false,
+        noSpace || (!npmItem ? '巡检没有发现 npm 内容缓存' : npmItem.bytes > 0 ? (npmFound === false ? '未找到 npm' : null) : '缓存为空或大小未知')),
+      act('cache.pip-purge', {}, `清理 pip 缓存${pipItem && pipItem.bytes != null ? `（${about(pipItem.bytes, sp && sp.lower(pipItem.id))}）` : ''}`,
+        !noSpace && !!pipItem && pipItem.bytes > 0 && pyFound !== false,
+        noSpace || (!pipItem ? '巡检没有发现 pip 缓存' : pipItem.bytes > 0 ? (pyFound === false ? '未找到主 Python' : null) : '缓存为空或大小未知')),
+    ];
+    const rationale = ctx.pressure
+      ? `${pressureVols.map(v => v.letter).join('、')} 空间偏低，第一轮缓存清理的收益最明确；每批单独确认，清理后可能需要重新下载。`
+      : ctx.lowElsewhere.length
+        ? `${ctx.lowElsewhere.join('、')} 空间偏低，但第一轮缓存候选不在这些盘上，清理它们缓解不了；应先按实际分配口径定位该盘的大目录。需要时再单独批准。`
+        : facts.disk
+          ? '磁盘宽裕，不必为几十 GiB 冒险；需要时再单独批准，清理后可能需要重新下载，影响离线使用和恢复速度。'
+          : '磁盘状态本次未采集，无法判断是否有空间压力；需要时再单独批准。';
+    list.push({
+      id: 'cache-a', letter: 'A', title: '第一轮缓存清理', order: 4,
+      summary: A.items.length
+        ? `${A.items.map(i => aItemText(sp, i)).join(' + ')}，${aTotalText(sp, A).replace(/^(约|至少)/, '合计$1')}；仍需批准、占用检查和恢复条件确认，不等于已可回收空间。`
+        : (noSpace ? '缓存与空间区块本次未采集，无法给出第一轮候选。' : '本次没有发现第一轮缓存候选。'),
+      rationale, recommended: ctx.pressure && A.items.length > 0, risk: maxRisk(actions), actions,
+    });
+  }
+
+  {
+    const actions = [];
+    const noSpace = sp ? null : '缓存与空间区块本次未采集';
+    if (sp) {
+      for (const b of sp.buildDirs) {
+        const ok = b.trackedFiles === 0 && b.ignored === true;
+        actions.push(act('build.quarantine', { path: b.path }, `隔离构建目录 ${b.path}（约 ${fmtGiB(b.allocatedBytes)}，原地改名，不释放空间）`, ok,
+          ok ? null : '有已跟踪文件或未命中忽略规则，不满足隔离前置'));
+      }
+    }
+    actions.push(act('codex.quarantine-old', {},
+      sp && sp.oldCodex.length ? `隔离 ${sp.oldCodex.length} 个旧 Codex 独立版（约 ${fmtGiB(sp.oldCodexBytes)}，保留当前版与上一版）` : '隔离旧 Codex 独立版',
+      !!(sp && sp.oldCodex.length), noSpace || (sp.oldCodex.length ? null : '没有可隔离的旧版本（保留当前版与上一版）')));
+    const uv = sp && sp.find('uv-cache');
+    const uvFound = toolFound(facts, 'uv');
+    actions.push(act('cache.uv-prune', {}, '运行 uv cache prune（只清理未引用缓存）',
+      !!(uv && uv.exists !== false) && uvFound !== false,
+      noSpace || (!uv || uv.exists === false ? '巡检没有发现 uv 缓存' : uvFound === false ? '未找到 uv' : '收益不相加：存在目录外硬链接引用时不能回收全部')));
+    const pnpmFound = toolFound(facts, 'pnpm');
+    for (const id of ['pnpm-store-c', 'pnpm-store-e']) {
+      const t = sp && sp.find(id);
+      const ms = measureState(t);
+      actions.push(act('cache.pnpm-prune', { store: PNPM_STORE[id] }, `运行 pnpm store prune（${t ? t.name : id}）`,
+        !!(t && t.exists !== false) && pnpmFound !== false,
+        noSpace || (!t || t.exists === false ? '巡检没有发现该 store' : pnpmFound === false ? '未找到 pnpm'
+          : ms.lowerBound || !ms.known ? '扫描未完成，收益只是下界' : null)));
+    }
+    const B = cleanup.tiers[1];
+    const bd = sp ? sumKnown(sp.buildDirs.filter(b => b.trackedFiles === 0 && b.ignored === true).map(b => b.allocatedBytes)) : 0;
+    list.push({
+      id: 'cache-b', letter: null, title: '第二轮条件性候选', order: 5,
+      summary: sp
+        ? `${sp.buildDirs.length} 个构建目录${about(bd, sp.buildDirs.some(b => measureState(b).lowerBound || !measureState(b).known))}${sp.oldCodex.length ? ` + 旧 Codex 独立版${sp.oldCodexState.unknown ? '大小未知' : about(sp.oldCodexBytes, sp.oldCodexState.lowerBound)}` : ''}，合计${about(B.totalBytes, B.lowerBound)}；uv、pnpm 只走原管理器命令，收益不相加。`
+        : '缓存与空间区块本次未采集，无法给出第二轮候选。',
+      rationale: '命中忽略规则不等于可以立即删除；目录隔离是同卷原地改名，不释放空间，观察无影响后才能经单独的永久删除动作释放。uv、pnpm 存在硬链接引用或未完成扫描，不能承诺回收量。',
+      recommended: false, risk: maxRisk(actions), actions,
+    });
+  }
+
+  {
+    const wiz = e && e.tools.wiztree;
+    const pe = e && e.tools.procexp;
+    const unknown = e ? null : 'Agent 区块本次未采集，无法确认是否已安装';
+    const actions = [
+      wiz && wiz.installed
+        ? act('launch.wiztree', {}, '打开 WizTree（按 Allocated 排序，只看不删）', true)
+        : act('tools.install-wiztree', {}, '安装 WizTree（winget：AntibodySoftware.WizTree）', !!e, unknown),
+      pe && pe.installed
+        ? act('launch.procexp', {}, '以普通权限打开 Process Explorer', true)
+        : act('tools.install-procexp', {}, '安装 Process Explorer（winget：Microsoft.Sysinternals.ProcessExplorer）', !!e, unknown),
+    ];
+    const state = (t, name) => (!e ? `${name} 安装情况未知` : t && t.installed ? `${name} 已安装` : `${name} 未安装`);
+    list.push({
+      id: 'tools', letter: 'C', title: '补充诊断工具', order: 6,
+      summary: `${state(wiz, 'WizTree')}；${state(pe, 'Process Explorer')}${pe && pe.installed ? '，可直接用于进程与占用诊断' : ''}。`,
+      rationale: 'WizTree 适合磁盘可视化盘点（只看不删），Process Explorer 适合进程与句柄诊断，不当「加速器」；安装需单独批准。',
+      recommended: false, risk: maxRisk(actions), actions,
+    });
+  }
+
+  {
+    const paneCfg = objs(cfg.managementTools).find(t => t.id === 'pane');
+    const url = paneCfg && (paneCfg.release || paneCfg.doc) || null;
+    const pane = e && e.tools.pane;
+    const actions = [
+      act('pane.trial-checklist', {}, '生成 Pane 安全试点清单', true),
+      act('open.url', { url }, '打开 Pane 发布页', !!url, url ? null : '配置里没有 Pane 发布页地址'),
+    ];
+    list.push({
+      id: 'pane', letter: 'D', title: 'Pane 无敏感数据试点', order: 7,
+      summary: pane && pane.installed
+        ? 'Pane 已安装：先按试点清单核查边界，不直接接管正式项目。'
+        : 'Pane 未安装，不必立即安装；如需跨 Agent Worktree 编排，只在无密钥、无真实业务数据的测试仓库试点。',
+      rationale: 'README 描述了自动复制项目密钥文件、跨机器访问、删除会话时清理 Worktree 等行为，需先验证边界；通过后再讨论少量正式项目迁入。',
+      recommended: false, risk: maxRisk(actions), actions,
+    });
+  }
+  list.sort((x, y) => x.order - y.order);
+  return { list, ctx };
+}
+
+// ---------- 结论与汇总 ----------
+
+function buildConclusions(facts, cleanup, S) {
+  const out = [];
+  const d = facts.disk;
+  if (d && d.vols.length) {
+    if (!d.low.length) {
+      const c = d.vols.find(v => v.letter === 'C:');
+      const big = d.vols.filter(v => v.letter !== 'C:').sort((a, b) => b.freeBytes - a.freeBytes)[0];
+      const tight = d.vols.slice().sort((a, b) => a.pct - b.pct)[0];
+      const parts = [c, big].filter(Boolean).map(v => `${driveName(v.letter)}剩余约 ${fmtInt(v.freeGiB)} GiB`);
+      const tail = tight && tight !== c && tight !== big ? `；${driveName(tight.letter)}相对更满，但仍剩约 ${fmtInt(tight.freeGiB)} GiB` : '';
+      out.push(`没有紧迫的磁盘空间压力。${parts.join('，')}${tail}。`);
+    } else {
+      const aVols = uniq(cleanup.tiers[0].items.map(i => volumeOf(i.path)));
+      const helps = !aVols.length || d.low.some(v => aVols.includes(v.letter));
+      out.push(`${d.low.map(v => `${v.letter} 剩余约 ${fmtInt(v.freeGiB)} GiB（${v.pct}%）`).join('，')}，低于提示阈值；${helps
+        ? '可以按批次推进第一轮缓存清理，但仍需逐项批准。'
+        : '第一轮缓存候选不在这些盘上，清理缓存缓解不了，应先按实际分配口径定位该盘的大目录。'}`);
+    }
+  }
+  const e = facts.entry;
+  if (e) {
+    const names = Object.values(e.tools).filter(t => t.installed && !['wiztree', 'pane'].includes(t.id))
+      .map(t => (t.version ? `${t.name || t.id} ${t.version}` : (t.name || t.id)));
+    if (names.length >= 2) out.push(`现有工具已经能覆盖大半需求。本机已有 ${names.join('、')}。没有必要先叠加另一套统一管理器。`);
+  }
+  const g = facts.git;
+  if (g) {
+    if (g.dirty > 0) {
+      const linked = g.linkedDirtyCount > 0
+        ? `其中 ${fmtInt(g.linkedDirtyCount)} 个附加 Worktree ${g.linkedCount > 0 && g.linkedDirtyCount >= g.linkedCount ? '全部' : ''}有改动。` : '';
+      out.push(`最需要防范的是误删工作成果。去重后检查到 ${fmtInt(g.total)} 个独立 Git 工作副本：${fmtInt(g.dirty)} 个有未提交修改或未跟踪条目，${fmtInt(g.clean)} 个干净。${linked}`);
+    } else {
+      out.push(`检查到 ${fmtInt(g.total)} 个独立 Git 工作副本，均没有未提交修改或未跟踪条目。`);
+    }
+  }
+  const [A] = cleanup.tiers;
+  const sp = facts.space;
+  if (sp && A.items.length) {
+    const total = aTotalText(sp, A);
+    out.push(`最明确的第一轮清理候选${total.startsWith('合计') ? `（${total}）` : total}：${A.items.map(i => aItemText(sp, i)).join('，')}。它们仍需批准、占用检查和恢复条件确认，不能直接视为已可回收空间。`);
+  }
+  if (e) {
+    const bits = [];
+    for (const b of e.broken) bits.push(`${b.agent.name} 的命令包装器仍在，但目标程序已不存在`);
+    for (const m of e.multi.filter(x => x.major)) bits.push(`${m.agent.name} 有 ${Math.max(objs(m.agent.installs).length, 2)} 套入口`);
+    for (const c of e.mismatches) bits.push(`${c.command || c.id} 命令优先解析到 ${c.resolvesTo || '其他程序'}`);
+    const minor = e.multi.filter(x => !x.major).map(x => x.agent.name);
+    if (minor.length && bits.length) bits.push(`另有 ${minor.join('、')} 存在多份安装，需厘清用途`);
+    const codex = e.codexDiffers ? 'Codex 独立 CLI 与桌面内置后端版本不同，则不能简单当作「重复垃圾」删除。' : '';
+    if (bits.length) out.push(`确实存在入口维护问题。${bits.join('；')}。${codex}`);
+    else if (minor.length) out.push(`没有发现失效入口。${minor.join('、')} 存在多份安装，属于入口与用途需要厘清，不是自动卸载依据。${codex}`);
+    else if (codex) out.push(`没有发现失效入口。${codex}`);
+  }
+  const missing = SECTION_IDS.filter(id => !S[id].usable).map(id => SECTION_TITLES[id]);
+  if (missing.length) out.push(`本次有 ${missing.length} 个区块未采集或失败（${missing.join('、')}），相关结论缺失，不能视为「没有问题」。`);
+  const pad = [
+    '本轮为只读盘点；实际清理、入口修复、安装工具和设置修改均尚未执行。',
+    '下一步每次只推进一种明确范围：先列出确切对象、影响、保留项与回滚方式，再取得批准。',
+    '缓存不是备份；任何清理都要先确认恢复条件。',
+  ];
+  for (const p of pad) if (out.length < 3) out.push(p);
+  if (out.length > 6) {
+    // 超长时保留末尾的覆盖提示，截掉中间的次要项。
+    const last = missing.length ? out[out.length - 1] : null;
+    const head = out.slice(0, last ? 5 : 6);
+    return last ? [...head, last] : head;
+  }
+  return out;
+}
+
+function buildHeadline(facts, suggestions, ctx) {
+  const e = facts.entry;
+  const g = facts.git;
+  const hasTools = e && Object.values(e.tools).some(t => t.installed && !['wiztree', 'pane'].includes(t.id));
+  const doing = [];
+  if (e && e.broken.length) doing.push('修正失效入口');
+  else if (e && e.majorCount > 0) doing.push('厘清重复入口');
+  if (!g || g.dirty > 0) doing.push('保护未提交工作');
+  let head = hasTools ? `先复用你已经拥有的管理工具${doing.length ? '，' + doing.join('、') : ''}` : (doing.length ? '先' + doing.join('、') : '本次没有发现必须立即处理的问题');
+  head += ctx.pressure ? '；磁盘空间偏低，可按批次推进第一轮缓存清理' : '；不要先做全局清理';
+  const pane = e && e.tools.pane;
+  if (pane && !pane.installed) head += '，也不必立即安装 Pane';
+  return head + '。';
+}
+
+function buildKeep(facts, cfg) {
+  const keep = [];
+  const g = facts.git;
+  const sp = facts.space;
+  const prot = classifyProtected(cfg);
+  if (g) {
+    const items = [
+      ...g.linkedDirty.map(r => `${r.path}（附加 Worktree，${changeText(r)}）`),
+      ...g.dirtyRepos.filter(r => !r.isLinkedWorktree).map(r => `${r.path}（${changeText(r)}）`),
+    ];
+    if (g.dirty > g.dirtyRepos.length) items.push(`另有 ${fmtInt(g.dirty - g.dirtyRepos.length)} 个有改动的工作副本未在明细中列出，以 Git 统计为准`);
+    if (items.length) keep.push({ title: '有改动的仓库与 Worktree', items });
+  }
+  {
+    const sessions = sp ? sp.targets.filter(t => t.category === 'session' && t.exists !== false).map(t => `${t.path}：${t.name}`) : [];
+    const listed = sp ? sp.targets.filter(t => t.category === 'session').map(t => t.path) : [];
+    const extra = prot.session.filter(p => !listed.some(x => samePath(x, p)));
+    const items = [...sessions, ...extra];
+    if (items.length) keep.push({ title: 'Agent 会话、认证与配置', items });
+  }
+  {
+    const hits = facts.proc ? facts.proc.hits : [];
+    const items = uniq(hits.map(h => `${h.name}：${h.reason || '勿动清单'}`));
+    items.push('不按进程名或「后台很多」批量结束 node.exe／python.exe／MCP 进程');
+    keep.push({ title: '代理、远控、Hyper-V/WSL、沙箱与业务服务', items });
+  }
+  if (prot.data.length) keep.push({ title: '其他保护路径（模型、业务数据、WSL、规则源）', items: prot.data });
+  if (prot.system.length) keep.push({ title: '系统与应用安装目录', items: prot.system });
+  if (g && g.invalid.length) keep.push({ title: '无效 .git 标记（不修复、不删除）', items: g.invalid.map(m => m.path) });
+  return keep;
+}
+
+function buildCoverage(S, facts, extra) {
+  const out = [];
+  const push = s => { if (s && !out.includes(s)) out.push(s); };
+  for (const id of SECTION_IDS) {
+    const s = S[id];
+    const title = SECTION_TITLES[id];
+    if (!s.usable) {
+      const err = s.sec && Array.isArray(s.sec.errors) && s.sec.errors[0] ? `：${s.sec.errors[0].message || s.sec.errors[0].step}` : '';
+      const why = { missing: '区块缺失', skipped: '已跳过', error: '采集失败' }[s.status] || `状态 ${s.status}`;
+      push(`「${title}」本次未采集（${why}${err}），相关结论缺失`);
+    } else if (s.status === 'partial') {
+      const errs = Array.isArray(s.sec.errors) ? s.sec.errors : [];
+      push(`「${title}」部分完成：${errs.length} 个步骤出错（${errs.slice(0, 3).map(x => x.step).join('、') || '未知步骤'}）`);
+    }
+    if (s.sec && s.sec.reusedFrom) push(`「${title}」沿用巡检 ${s.sec.reusedFrom} 的结果，不是本次实测`);
+  }
+  for (const id of SECTION_IDS) {
+    const s = S[id];
+    for (const l of s.sec && Array.isArray(s.sec.limits) ? s.sec.limits : []) push(String(l));
+  }
+  const g = facts.git;
+  if (g && g.repos.length < g.total) push(`Git 明细列出 ${g.repos.length} 个工作副本，统计以汇总为准（共 ${g.total} 个）`);
+  if (g && g.discovery && g.discovery.truncated) push('项目发现达到遍历上限，可能有仓库未纳入');
+  const sp = facts.space;
+  if (sp) {
+    for (const t of sp.targets) {
+      const ms = measureState(t);
+      if (t.exists === false || (ms.known && !ms.lowerBound)) continue;
+      if (out.some(l => l.includes(t.name))) continue;
+      push(ms.known ? `${t.name} 统计不完整，只能报告至少 ${fmtGiB(ms.bytes)}` : `${t.name} 大小未知，不能记成 0`);
+    }
+  }
+  for (const x of extra) push(x);
+  return out;
+}
+
+// ---------- 入口 ----------
+
+function analyze(scan, config) {
+  const cfg = config && typeof config === 'object' ? config : {};
+  const th = Object.assign({}, DEFAULT_THRESHOLDS, cfg.thresholds && typeof cfg.thresholds === 'object' ? cfg.thresholds : {});
+  const S = {};
+  for (const id of SECTION_IDS) S[id] = sectionInfo(scan, id);
+  const extra = [];
+  const safe = (label, fn, fallback) => {
+    try { return fn(); } catch (e) {
+      extra.push(`分析步骤「${label}」出错，相关结论可能缺失：${e && e.message ? e.message : e}`);
+      return fallback;
+    }
+  };
+
+  const facts = {
+    disk: safe('磁盘', () => diskFacts(S.system.data, th), null),
+    git: safe('Git', () => gitFacts(S.git.data), null),
+    entry: safe('入口', () => entryFacts(S.agents.data, cfg), null),
+    space: safe('空间', () => spaceFacts(S.space.data), null),
+    proc: safe('进程', () => procFacts(S.processes.data, th), null),
+    dev: safe('开发环境', () => devFacts(S.devenv.data), null),
+  };
+
+  const cleanup = safe('清理分级', () => buildCleanup(facts, cfg), null) || emptyCleanup();
+
+  const findings = [];
+  const add = f => findings.push({
+    id: f.id, severity: SEVERITIES.includes(f.severity) ? f.severity : 'info', category: f.category,
+    title: f.title, detail: f.detail || '', paths: uniq(arr(f.paths).map(String)), section: f.section,
+  });
+  safe('磁盘发现', () => diskFindings(facts.disk, th, add));
+  safe('数据风险发现', () => gitFindings(facts.git, add));
+  safe('入口发现', () => entryFindings(facts.entry, add));
+  safe('空间发现', () => spaceFindings(facts.space, cleanup, add));
+  safe('进程发现', () => procFindings(facts.proc, th, add));
+  safe('工具发现', () => toolFindings(facts.entry, add));
+  findings.sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
+
+  const sug = safe('下一步建议', () => buildSuggestions(facts, cleanup, scan, cfg), null) || { list: [], ctx: { pressure: false } };
+  const conclusions = safe('结论', () => buildConclusions(facts, cleanup, S), null)
+    || ['本次分析未能生成结论，请查看覆盖范围中的错误说明。', '本轮为只读盘点；实际清理、入口修复、安装工具和设置修改均尚未执行。', '下一步每次只推进一种明确范围。'];
+  const headline = safe('核心建议', () => buildHeadline(facts, sug.list, sug.ctx), null) || '先保护未提交工作，不要先做全局清理。';
+  const keep = safe('勿动清单', () => buildKeep(facts, cfg), null) || [];
+  const [A, B] = cleanup.tiers;
+  let coverage;
+  try { coverage = buildCoverage(S, facts, extra); } catch (e) {
+    coverage = [...extra, `覆盖范围汇总出错，以下结论可能不完整：${e && e.message ? e.message : e}`];
+  }
+
+  return {
+    generatedAt: U.nowIso(),
+    headline,
+    counts: {
+      findingsHigh: findings.filter(f => f.severity === 'high').length,
+      findingsMedium: findings.filter(f => f.severity === 'medium').length,
+      dirtyRepos: facts.git ? facts.git.dirty : null,
+      brokenEntries: facts.entry ? facts.entry.broken.length : null,
+      tierABytes: facts.space ? A.totalBytes : null,
+      tierBBytes: facts.space ? B.totalBytes : null,
+      tierALowerBound: !!(facts.space && A.lowerBound),
+      tierBLowerBound: !!(facts.space && B.lowerBound),
+    },
+    conclusions,
+    findings,
+    cleanup,
+    suggestions: sug.list,
+    keep,
+    coverage,
+  };
+}
+
+module.exports = {
+  analyze, measureState, preferredInstall, sectionInfo,
+  fmtNum, fmtInt, fmtGiB, fmtMiB,
+  SECTION_IDS, SECTION_TITLES, ACTION_RISK, MANAGER_LABEL, BUILD_KIND_LABEL,
+};

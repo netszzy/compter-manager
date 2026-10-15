@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="cm-token" content="{{CM_TOKEN}}">
+  <title>多 Agent 巡检台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="shell">
+    <nav class="rail" aria-label="主导航">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">&#xE9D9;</span>
+        <div>
+          <div class="brand-name">多 Agent 巡检台</div>
+          <div class="brand-sub">Windows 11 本机只读巡检</div>
+        </div>
+      </div>
+      <ul class="nav" id="nav"></ul>
+      <div class="rail-foot">
+        <label class="field-label" for="runSelect">巡检记录</label>
+        <select id="runSelect" class="select"></select>
+        <p class="rail-note" id="railNote">采集只读；变更只在你确认计划后执行。</p>
+      </div>
+    </nav>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <h1 id="viewTitle">总览</h1>
+          <div class="meta" id="scanMeta">正在加载</div>
+        </div>
+        <div class="topbar-actions">
+          <div class="phase-picker" id="phasePicker">
+            <button class="btn" id="phaseToggle" aria-haspopup="true" aria-expanded="false">
+              <span class="icon" aria-hidden="true">&#xE71C;</span><span id="phaseLabel">全部阶段</span>
+            </button>
+            <div class="popover" id="phasePopover" hidden></div>
+          </div>
+          <button class="btn primary" id="scanBtn">
+            <span class="icon" aria-hidden="true">&#xE72C;</span><span>重新巡检</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="jobbar" id="jobbar" hidden>
+        <div class="jobbar-row">
+          <div class="jobbar-text"><strong id="jobTitle"></strong><span id="jobPhase"></span></div>
+          <div class="jobbar-actions">
+            <button class="btn ghost small" id="jobLogToggle">日志</button>
+            <button class="btn ghost small" id="jobCancel">取消</button>
+          </div>
+        </div>
+        <div class="progress" aria-hidden="true"><div class="progress-bar" id="jobProgress"></div></div>
+        <pre class="log" id="jobLog" hidden></pre>
+      </div>
+
+      <div class="banner danger" id="connBanner" role="alert" hidden>与本地服务的连接已断开（可能是空闲自动退出或被关闭）。请关闭此窗口，重新双击「多 Agent 巡检台」打开。</div>
+      <div class="banner" id="olderBanner" hidden></div>
+      <main id="view" class="view" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <div class="overlay" id="overlay" hidden></div>
+  <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" hidden>
+    <header class="drawer-head">
+      <h2 id="drawerTitle"></h2>
+      <button class="btn ghost icon-only" id="drawerClose" aria-label="关闭"><span class="icon" aria-hidden="true">&#xE711;</span></button>
+    </header>
+    <div class="drawer-body" id="drawerBody"></div>
+  </aside>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>
