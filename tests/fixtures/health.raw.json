@@ -1,0 +1,45 @@
+{
+  "steps": [
+    { "name": "admin", "command": "WindowsPrincipal.IsInRole(Administrator)", "ok": true, "ms": 3, "error": null },
+    { "name": "physical", "command": "Get-PhysicalDisk", "ok": true, "ms": 410, "error": null },
+    { "name": "partitions", "command": "Get-Partition", "ok": true, "ms": 120, "error": null },
+    { "name": "reliability", "command": "Get-PhysicalDisk | Get-StorageReliabilityCounter", "ok": true, "ms": 980, "error": null },
+    { "name": "events", "command": "Get-WinEvent System", "ok": true, "ms": 1500, "error": null },
+    { "name": "gpu", "command": "nvidia-smi --query-gpu", "ok": true, "ms": 260, "error": null }
+  ],
+  "isAdmin": true,
+  "physical": [
+    { "deviceId": "0", "model": "Samsung SSD 990 PRO 2TB", "mediaType": "SSD", "busType": "NVMe", "size": 2000398934016, "health": "Healthy", "operational": "OK" },
+    { "deviceId": "1", "model": "GLOWAY 1TB NVMe SSD", "mediaType": "SSD", "busType": "NVMe", "size": 1024209543168, "health": "Healthy", "operational": "OK" },
+    { "deviceId": "2", "model": "WDC WD40EZRZ-00GXCB0", "mediaType": "HDD", "busType": "SATA", "size": 4000787030016, "health": "Healthy", "operational": "OK" },
+    { "deviceId": "3", "model": "WDC WD20EARX-00PASB0", "mediaType": "HDD", "busType": "SATA", "size": 2000398934016, "health": "Healthy", "operational": "OK" },
+    { "deviceId": "4", "model": "ST2000DX002-2DV164", "mediaType": "HDD", "busType": "SATA", "size": 2000398934016, "health": "Healthy", "operational": "OK" },
+    { "deviceId": "5", "model": "Samsung SSD 840 Series", "mediaType": "SSD", "busType": "SATA", "size": 120034123776, "health": "Healthy", "operational": "OK" }
+  ],
+  "partitions": [
+    { "letter": "C:", "disk": 0 }, { "letter": "J:", "disk": 1 }, { "letter": "E:", "disk": 2 }, { "letter": "F:", "disk": 2 },
+    { "letter": "D:", "disk": 3 }, { "letter": "K:", "disk": 3 }, { "letter": "G:", "disk": 4 }, { "letter": "H:", "disk": 5 }
+  ],
+  "reliability": [
+    { "deviceId": "0", "ok": true, "temperature": 41, "temperatureMax": 81, "powerOnHours": 5210, "readErrorsTotal": 0, "readErrorsUncorrected": 0, "writeErrorsTotal": 0, "writeErrorsUncorrected": 0, "startStop": null, "loadUnload": null, "wear": 2 },
+    { "deviceId": "1", "ok": true, "temperature": 38, "temperatureMax": 70, "powerOnHours": 3120, "readErrorsTotal": 0, "readErrorsUncorrected": 0, "writeErrorsTotal": 0, "writeErrorsUncorrected": 0, "startStop": null, "loadUnload": null, "wear": 1 },
+    { "deviceId": "2", "ok": true, "temperature": 36, "temperatureMax": 45, "powerOnHours": 24301, "readErrorsTotal": 0, "readErrorsUncorrected": 0, "writeErrorsTotal": null, "writeErrorsUncorrected": null, "startStop": 1873, "loadUnload": 40112, "wear": null },
+    { "deviceId": "3", "ok": true, "temperature": 38, "temperatureMax": 49, "powerOnHours": 37338, "readErrorsTotal": 0, "readErrorsUncorrected": 0, "writeErrorsTotal": null, "writeErrorsUncorrected": null, "startStop": 3021, "loadUnload": 286455, "wear": null },
+    { "deviceId": "4", "ok": true, "temperature": 0, "temperatureMax": 0, "powerOnHours": null, "readErrorsTotal": null, "readErrorsUncorrected": null, "writeErrorsTotal": null, "writeErrorsUncorrected": null, "startStop": null, "loadUnload": null, "wear": null },
+    { "deviceId": "5", "ok": true, "temperature": 33, "temperatureMax": 60, "powerOnHours": 21877, "readErrorsTotal": 0, "readErrorsUncorrected": 0, "writeErrorsTotal": 0, "writeErrorsUncorrected": 0, "startStop": null, "loadUnload": null, "wear": 9 }
+  ],
+  "events": {
+    "days": 7,
+    "groups": [
+      { "provider": "disk", "id": 153, "level": 3, "count": 3, "last": "2026-10-14T02:11:09.0000000Z" }
+    ],
+    "latest": [
+      { "time": "2026-10-14T02:11:09.0000000Z", "provider": "disk", "id": 153, "level": 3, "message": "The IO operation at logical block address 0x1a2b3c for Disk 4 (PDO name: \\Device\\0000003a) was retried." }
+    ]
+  },
+  "gpu": {
+    "tool": "C:\\Windows\\System32\\nvidia-smi.exe",
+    "lines": ["NVIDIA GeForce RTX 4070, 581.42, 46, 7, 1830, 12282, 23.15, 30"],
+    "code": 0
+  }
+}

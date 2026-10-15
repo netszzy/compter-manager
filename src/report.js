@@ -23,7 +23,7 @@ const STORAGE_SENSE_DOC = 'https://support.microsoft.com/en-us/windows/experienc
 const STATUS_LABEL = { ok: '完成', partial: '部分完成', error: '失败', skipped: '已跳过', missing: '缺失' };
 const SEVERITY_LABEL = { high: '高', medium: '中', low: '低', info: '提示' };
 const CATEGORY_LABEL = {
-  'data-risk': '数据风险', entry: '入口', space: '空间', process: '进程', tooling: '工具', environment: '环境', coverage: '覆盖限制',
+  'data-risk': '数据风险', entry: '入口', space: '空间', process: '进程', tooling: '工具', environment: '环境', coverage: '覆盖限制', hardware: '硬件',
 };
 const VERSION_SOURCE = { exec: '实际执行 --version', 'package.json': '包元数据', 'file-version': '文件版本', appx: 'Appx 包版本' };
 
@@ -301,6 +301,43 @@ function chSystem(scan, a) {
     for (const l of strs(D.sec && D.sec.limits)) out.push(`**边界：** ${mdText(l)}。`.replace(/。。$/, '。'));
     out.push('');
   }
+  out.push(...healthPart(scan, a));
+  return out;
+}
+
+// 2.0：硬件健康（只读）。放在第二节末尾，不改变九节结构。
+function healthPart(scan, a) {
+  const out = ['### 4. 硬件健康', ''];
+  const S = sectionInfo(scan, 'health');
+  const h = S.data;
+  if (!h) { out.push(notCollected(S), ''); return out; }
+  out.push(...sectionBanner(S));
+  const disks = objs(h.disks);
+  if (disks.length) {
+    const n = v => (isNum(v) ? fmtInt(v) : '-');
+    out.push(...table(['物理盘', '盘符', '介质', '健康', '温度 °C', '通电小时', '读错误（不可纠正）', '写错误（不可纠正）', '启停／磁头停靠'], disks.map(d => {
+      const r = d.reliability || null;
+      return [`#${isNum(d.number) ? d.number : '?'} ${esc(d.model || '未知')}`, strs(d.letters).join('/') || '-', [d.busType, d.mediaType].filter(Boolean).join(' ') || '-',
+        d.healthStatus || '未知', r ? n(r.temperatureC) : '读不到', r ? n(r.powerOnHours) : '读不到',
+        r ? `${n(r.readErrorsTotal)}（${n(r.readErrorsUncorrected)}）` : '读不到', r ? `${n(r.writeErrorsTotal)}（${n(r.writeErrorsUncorrected)}）` : '读不到',
+        r ? `${n(r.startStopCycles)}／${n(r.loadUnloadCycles)}` : '读不到'];
+    })), '');
+  } else out.push('没有列出物理盘。', '');
+  const ev = h.events;
+  if (ev) {
+    out.push(`近 ${ev.days} 天 System 日志（${strs(ev.providers).join('、')}）：错误 **${fmtInt(ev.errors)}** 条，警告 ${fmtInt(ev.warnings)} 条。`, '');
+    if (objs(ev.groups).length) out.push(...table(['来源', '事件 ID', '级别', '次数', '最近一次'], objs(ev.groups).slice(0, 10).map(g => [g.provider, String(g.id), g.level, fmtInt(g.count), localTime(g.last)])), '');
+  } else out.push('System 日志：本次未能读取。', '');
+  const gpus = objs(h.gpus);
+  if (gpus.length) {
+    out.push(...table(['GPU', '驱动', '温度 °C', '使用率 %', '显存 MiB', '功耗 W'], gpus.map(g => [g.name || '未知', g.driver || '-', isNum(g.temperatureC) ? String(g.temperatureC) : '-',
+      isNum(g.utilizationPct) ? String(g.utilizationPct) : '-', `${isNum(g.memoryUsedMiB) ? fmtInt(g.memoryUsedMiB) : '?'} / ${isNum(g.memoryTotalMiB) ? fmtInt(g.memoryTotalMiB) : '?'}`,
+      isNum(g.powerW) ? fmtNum(g.powerW, 1) : '-'])), '');
+  } else out.push(h.gpuTool ? 'GPU：nvidia-smi 没有返回数据。' : 'GPU：没有找到 nvidia-smi，已跳过。', '');
+  const fs = findingsOf(a, f => f.section === 'health' && f.severity !== 'info');
+  if (fs.length) out.push(...fs.map(f => `- **${SEVERITY_LABEL[f.severity] || f.severity}**：${mdText(f.title)}。${mdText(f.detail)}`), '');
+  for (const l of strs(S.sec && S.sec.limits)) out.push(`**边界：** ${mdText(l)}。`.replace(/。。$/, '。'));
+  out.push('');
   return out;
 }
 

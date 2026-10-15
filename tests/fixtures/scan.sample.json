@@ -16,7 +16,8 @@
       "devenv",
       "agents",
       "git",
-      "space"
+      "space",
+      "health"
     ]
   },
   "sections": {
@@ -2880,6 +2881,213 @@
         "用户 Temp 有 3 处访问失败，统计为下界",
         "未全面枚举候选文件的打开句柄",
         "不包含不可访问项、目录元数据等全部文件系统开销"
+      ],
+      "errors": []
+    },
+    "health": {
+      "status": "ok",
+      "startedAt": "2026-10-15T07:12:40.000Z",
+      "durationMs": 3280,
+      "data": {
+        "isAdmin": true,
+        "disks": [
+          {
+            "number": 0,
+            "model": "Samsung SSD 990 PRO 2TB",
+            "mediaType": "SSD",
+            "busType": "NVMe",
+            "sizeBytes": 2000398934016,
+            "healthStatus": "Healthy",
+            "operationalStatus": "OK",
+            "letters": [
+              "C:"
+            ],
+            "reliability": {
+              "temperatureC": 41,
+              "temperatureMaxC": 81,
+              "powerOnHours": 5210,
+              "readErrorsTotal": 0,
+              "readErrorsUncorrected": 0,
+              "writeErrorsTotal": 0,
+              "writeErrorsUncorrected": 0,
+              "startStopCycles": null,
+              "loadUnloadCycles": null,
+              "wearPct": 2
+            },
+            "reliabilityError": null
+          },
+          {
+            "number": 1,
+            "model": "GLOWAY 1TB NVMe SSD",
+            "mediaType": "SSD",
+            "busType": "NVMe",
+            "sizeBytes": 1024209543168,
+            "healthStatus": "Healthy",
+            "operationalStatus": "OK",
+            "letters": [
+              "J:"
+            ],
+            "reliability": {
+              "temperatureC": 38,
+              "temperatureMaxC": 70,
+              "powerOnHours": 3120,
+              "readErrorsTotal": 0,
+              "readErrorsUncorrected": 0,
+              "writeErrorsTotal": 0,
+              "writeErrorsUncorrected": 0,
+              "startStopCycles": null,
+              "loadUnloadCycles": null,
+              "wearPct": 1
+            },
+            "reliabilityError": null
+          },
+          {
+            "number": 2,
+            "model": "WDC WD40EZRZ-00GXCB0",
+            "mediaType": "HDD",
+            "busType": "SATA",
+            "sizeBytes": 4000787030016,
+            "healthStatus": "Healthy",
+            "operationalStatus": "OK",
+            "letters": [
+              "E:",
+              "F:"
+            ],
+            "reliability": {
+              "temperatureC": 36,
+              "temperatureMaxC": 45,
+              "powerOnHours": 24301,
+              "readErrorsTotal": 0,
+              "readErrorsUncorrected": 0,
+              "writeErrorsTotal": null,
+              "writeErrorsUncorrected": null,
+              "startStopCycles": 1873,
+              "loadUnloadCycles": 40112,
+              "wearPct": null
+            },
+            "reliabilityError": null
+          },
+          {
+            "number": 3,
+            "model": "WDC WD20EARX-00PASB0",
+            "mediaType": "HDD",
+            "busType": "SATA",
+            "sizeBytes": 2000398934016,
+            "healthStatus": "Healthy",
+            "operationalStatus": "OK",
+            "letters": [
+              "D:",
+              "K:"
+            ],
+            "reliability": {
+              "temperatureC": 38,
+              "temperatureMaxC": 49,
+              "powerOnHours": 37338,
+              "readErrorsTotal": 0,
+              "readErrorsUncorrected": 0,
+              "writeErrorsTotal": null,
+              "writeErrorsUncorrected": null,
+              "startStopCycles": 3021,
+              "loadUnloadCycles": 286455,
+              "wearPct": null
+            },
+            "reliabilityError": null
+          },
+          {
+            "number": 4,
+            "model": "ST2000DX002-2DV164",
+            "mediaType": "HDD",
+            "busType": "SATA",
+            "sizeBytes": 2000398934016,
+            "healthStatus": "Healthy",
+            "operationalStatus": "OK",
+            "letters": [
+              "G:"
+            ],
+            "reliability": null,
+            "reliabilityError": "控制器没有提供可靠性计数（字段全部为空）"
+          },
+          {
+            "number": 5,
+            "model": "Samsung SSD 840 Series",
+            "mediaType": "SSD",
+            "busType": "SATA",
+            "sizeBytes": 120034123776,
+            "healthStatus": "Healthy",
+            "operationalStatus": "OK",
+            "letters": [
+              "H:"
+            ],
+            "reliability": {
+              "temperatureC": 33,
+              "temperatureMaxC": 60,
+              "powerOnHours": 21877,
+              "readErrorsTotal": 0,
+              "readErrorsUncorrected": 0,
+              "writeErrorsTotal": 0,
+              "writeErrorsUncorrected": 0,
+              "startStopCycles": null,
+              "loadUnloadCycles": null,
+              "wearPct": 9
+            },
+            "reliabilityError": null
+          }
+        ],
+        "events": {
+          "days": 7,
+          "providers": [
+            "disk",
+            "Ntfs",
+            "Microsoft-Windows-Ntfs",
+            "stornvme",
+            "storahci"
+          ],
+          "errors": 0,
+          "warnings": 3,
+          "groups": [
+            {
+              "provider": "disk",
+              "id": 153,
+              "level": "warning",
+              "count": 3,
+              "last": "2026-10-14T02:11:09.000Z"
+            }
+          ],
+          "latest": [
+            {
+              "time": "2026-10-14T02:11:09.000Z",
+              "provider": "disk",
+              "id": 153,
+              "level": "warning",
+              "message": "The IO operation at logical block address 0x1a2b3c for Disk 4 (PDO name: \\Device\\0000003a) was retried."
+            }
+          ]
+        },
+        "gpus": [
+          {
+            "name": "NVIDIA GeForce RTX 4070",
+            "driver": "581.42",
+            "temperatureC": 46,
+            "utilizationPct": 7,
+            "memoryUsedMiB": 1830,
+            "memoryTotalMiB": 12282,
+            "powerW": 23.15,
+            "fanPct": 30
+          }
+        ],
+        "gpuTool": "C:\\Windows\\System32\\nvidia-smi.exe"
+      },
+      "evidence": [
+        {
+          "label": "硬件健康查询（单次 pwsh）",
+          "command": "pwsh -NoProfile: Get-PhysicalDisk; Get-Partition; Get-StorageReliabilityCounter; Get-WinEvent System 近 7 天; nvidia-smi --query-gpu",
+          "exitCode": 0,
+          "ms": 3280,
+          "note": null
+        }
+      ],
+      "limits": [
+        "4 号 ST2000DX002-2DV164（G:） 没有可靠性计数（控制器或驱动不提供），温度与通电时间未知；可用厂商工具或 CrystalDiskInfo 只读查看 SMART"
       ],
       "errors": []
     }

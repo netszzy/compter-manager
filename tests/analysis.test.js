@@ -40,6 +40,8 @@ test('主路径：关键发现、级别与稳定 id', () => {
     'shared-disk-E:-F:': 'info', 'shared-disk-D:-K:': 'info', 'entry-disabled-qwen': 'info', 'codex-backend-differs': 'info',
     'windows-temp-unknown': 'info', 'scan-incomplete-pnpm-store-e': 'info', 'scan-incomplete-user-temp': 'info',
     'protected-items': 'info', 'procexp-installed': 'info', 'wiztree-missing': 'info', 'pane-missing': 'info',
+    // 2.0 硬件健康：两块老机械盘通电时间高（E:/F: 24301h、D:/K: 37338h），G: 盘读不到可靠性计数，disk 153 警告
+    'disk-old-hdd-2': 'medium', 'disk-old-hdd-3': 'medium', 'disk-reliability-unknown': 'info', 'disk-event-warnings': 'low',
   };
   for (const [id, sev] of Object.entries(expect)) {
     const f = byId(a, id);
@@ -63,7 +65,7 @@ test('主路径：关键发现、级别与稳定 id', () => {
   assert.match(byId(a, 'codex-backend-differs').detail, /重复垃圾/);
   assert.equal(byId(a, 'windows-temp-unknown').category, 'coverage');
   assert.deepEqual(a.counts, {
-    findingsHigh: 2, findingsMedium: 2, dirtyRepos: 44, brokenEntries: 1,
+    findingsHigh: 2, findingsMedium: 4, dirtyRepos: 44, brokenEntries: 1,
     tierABytes: a.cleanup.tiers[0].totalBytes, tierBBytes: a.cleanup.tiers[1].totalBytes,
     tierALowerBound: false, tierBLowerBound: false,
   });
@@ -96,9 +98,11 @@ test('下一步建议：顺序、推荐与动作参数与源报告一致', () =>
   const s = sample();
   const a = A.analyze(s, config);
   assert.deepEqual(a.suggestions.map(x => [x.id, x.letter, x.order]), [
-    ['entry', 'B', 1], ['protect', null, 2], ['reuse', null, 3], ['entry-dup', 'B', 3.5], ['cache-a', 'A', 4], ['cache-b', null, 5], ['tools', 'C', 6], ['pane', 'D', 7],
+    ['entry', 'B', 1], ['protect', null, 2], ['reuse', null, 3], ['entry-dup', 'B', 3.5], ['repair', 'B', 3.6], ['cache-a', 'A', 4], ['cache-b', null, 5], ['tools', 'C', 6], ['pane', 'D', 7],
   ]);
-  assert.deepEqual(a.suggestions.map(x => x.recommended), [true, true, true, false, false, false, false, false]);
+  assert.deepEqual(a.suggestions.map(x => x.recommended), [true, true, true, false, false, false, false, false, false]);
+  // 2.0 可回滚的修复：三处 Git 不认的 .git 标记逐个给出隔离动作；样例用户级 PATH 没有失效或重复，不出 PATH 清理
+  assert.deepEqual(acts(a, 'repair'), s.sections.git.data.invalidMarkers.map(m => ['git.quarantine-marker', { path: m.path }]));
   assert.match(sug(a, 'cache-a').rationale, /磁盘宽裕，不必为几十 GiB 冒险/);
   assert.deepEqual(acts(a, 'entry'), [
     ['entry.quarantine-wrapper', { command: 'gemini' }],
@@ -164,8 +168,8 @@ test('降级：任一区块 error/skipped/缺失时仍能产出并在 coverage �
       if (mode === 'missing') delete s.sections[id];
       else s.sections[id] = { status: mode, data: mode === 'error' ? { junk: true } : null, evidence: [], limits: [], errors: [{ step: 'collector', message: 'boom' }] };
       const a = A.analyze(s, config);
-      // Agent 区块缺失时没有重复安装可列，少一个暂缓项
-      assert.equal(a.suggestions.length, id === 'agents' ? 7 : 8, `${id}/${mode}`);
+      // Agent 区块缺失时没有重复安装可列，少一个暂缓项（「可回滚的修复」总是在列）
+      assert.equal(a.suggestions.length, id === 'agents' ? 8 : 9, `${id}/${mode}`);
       assert.ok(a.conclusions.length >= 3 && a.conclusions.length <= 6, `${id}/${mode}`);
       assert.ok(a.coverage.some(c => c.includes(`「${A.SECTION_TITLES[id]}」本次未采集`)), `${id}/${mode} coverage`);
     }
@@ -186,7 +190,8 @@ test('降级：任一区块 error/skipped/缺失时仍能产出并在 coverage �
 
   for (const bad of [null, undefined, {}, { sections: null }, 'x']) {
     const c = A.analyze(bad, config);
-    assert.equal(c.suggestions.length, 7);
+    assert.equal(c.suggestions.length, 8); // 2.0 起「可回滚的修复」总是在列
+    assert.ok(sug(c, 'repair').actions.length === 0, '没有数据时不给修复动作');
     assert.ok(c.coverage.length >= 6);
   }
   assert.doesNotThrow(() => A.analyze(sample(), undefined));
@@ -260,7 +265,9 @@ test('边界：入口无问题时不推荐治理；采集层标为 low 的多份
   t.sections.agents.data.cli.find(x => x.id === 'kimi').issues[0].severity = 'low';
   const b = A.analyze(t, config);
   assert.equal(byId(b, 'entry-multi-kimi').severity, 'low');
-  assert.equal(b.counts.findingsMedium, 1);
+  // 另有 2 条硬件健康的中风险发现（老机械盘通电时间高），与入口无关
+  assert.equal(b.counts.findingsMedium, 3);
+  assert.equal(b.findings.filter(f => f.severity === 'medium' && f.section !== 'health').length, 1);
   // 仍为可移除的重复安装生成移除动作（在暂缓项里）
   assert.ok(sug(b, 'entry-dup').actions.some(x => x.actionId === 'entry.remove-duplicate' && x.params.packageName === '@moonshot-ai/kimi-code'));
 

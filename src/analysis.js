@@ -4,12 +4,15 @@
 
 const U = require('./util');
 
-const SECTION_IDS = ['system', 'processes', 'devenv', 'agents', 'git', 'space'];
+const SECTION_IDS = ['system', 'processes', 'devenv', 'agents', 'git', 'space', 'health'];
 const SECTION_TITLES = {
   system: '系统与磁盘', processes: '进程与启动项', devenv: '开发环境',
-  agents: 'Agent 安装与入口', git: '项目、Git 与 Worktree', space: '缓存与空间',
+  agents: 'Agent 安装与入口', git: '项目、Git 与 Worktree', space: '缓存与空间', health: '硬件健康',
 };
-const DEFAULT_THRESHOLDS = { diskFreeWarnPct: 15, diskFreeWarnGiB: 60, processGroupWarnMiB: 3072 };
+const DEFAULT_THRESHOLDS = {
+  diskFreeWarnPct: 15, diskFreeWarnGiB: 60, processGroupWarnMiB: 3072,
+  hddPowerOnWarnHours: 20000, hddTempWarnC: 55, ssdTempWarnC: 70, gpuTempWarnC: 85,
+};
 const SEVERITIES = ['high', 'medium', 'low', 'info'];
 const RISKS = ['none', 'low', 'medium', 'high'];
 
@@ -22,6 +25,7 @@ const ACTION_RISK = {
   'cache.npm-clean': 'medium', 'cache.pip-purge': 'medium', 'cache.uv-prune': 'medium', 'cache.pnpm-prune': 'medium',
   'build.quarantine': 'medium', 'codex.quarantine-old': 'medium', 'quarantine.purge': 'high',
   'tools.install-wiztree': 'medium', 'tools.install-procexp': 'medium',
+  'git.quarantine-marker': 'medium', 'path.user-clean': 'medium',
 };
 // spaceTargets / parts 的 id 到动作的映射（_npx 故意没有动作）。
 const TARGET_ACTION = {
@@ -513,9 +517,123 @@ function gitFindings(g, add) {
     add({
       id: 'invalid-git-markers', severity: 'low', category: 'data-risk', section: 'git',
       title: `${g.invalid.length} 处 .git 标记不能被 Git 识别`,
-      detail: '不是可清理的孤立 Worktree，也不按正常仓库计数；本工具不修复、不删除它们，需要时由用户逐个确认来历。',
+      detail: '不是可清理的孤立 Worktree，也不按正常仓库计数；本工具永不删除它们。孤立标记可用「隔离无效 .git 标记」原地改名（内容不变、可回滚，标准级自动修复）；worktree list 登记的路径需在主仓库里自行核对。',
       paths: g.invalid.map(m => m.path),
     });
+  }
+}
+
+// ---------- 2.0：用户级 PATH 与硬件健康 ----------
+
+/** 用户级 PATH 里目录不存在或与前面（系统级/用户级）重复的条目。 */
+function userPathFacts(agents) {
+  if (!agents) return null;
+  const seen = new Set();
+  const missing = [], dup = [];
+  for (const p of objs(agents.pathDirs)) {
+    const key = str(p.dir).trim().replace(/[\\/]+$/, '').toLowerCase();
+    if (!key) continue;
+    if (p.scope === 'user' && seen.has(key)) dup.push(p.dir);
+    else if (p.scope === 'user' && p.exists === false && /^[a-z]:\\/.test(key)) missing.push(p.dir);
+    seen.add(key);
+  }
+  return { missing, dup };
+}
+
+function userPathFindings(u, add) {
+  if (!u || (!u.missing.length && !u.dup.length)) return;
+  add({
+    id: 'user-path-stale', severity: 'low', category: 'entry', section: 'agents',
+    title: `用户级 PATH 有 ${u.missing.length} 个失效、${u.dup.length} 个重复条目`,
+    detail: '失效条目会拖慢命令查找、重复条目让入口判断更难读。可用「清理用户级 PATH」动作处理：只动 HKCU，先导出备份，可写回原值；属于改注册表，必须单独确认，不进自动修复批次。',
+    paths: [...u.missing, ...u.dup],
+  });
+}
+
+function healthFacts(h, th) {
+  if (!h) return null;
+  const disks = objs(h.disks).map(d => {
+    const r = d.reliability && typeof d.reliability === 'object' ? d.reliability : null;
+    const hdd = /hdd/i.test(str(d.mediaType));
+    const name = `${isNum(d.number) ? `${d.number} 号盘 ` : ''}${d.model || '未知型号'}${arr(d.letters).length ? `（${d.letters.join('/')}）` : ''}`;
+    return {
+      d, r, hdd, name,
+      unhealthy: !!d.healthStatus && !/^healthy$/i.test(str(d.healthStatus)),
+      uncorrected: r ? (r.readErrorsUncorrected || 0) + (r.writeErrorsUncorrected || 0) : 0,
+      oldHdd: hdd && r && isNum(r.powerOnHours) && r.powerOnHours >= th.hddPowerOnWarnHours,
+      hot: r && isNum(r.temperatureC) && r.temperatureC >= (hdd ? th.hddTempWarnC : th.ssdTempWarnC),
+    };
+  });
+  return { raw: h, disks, events: h.events || null, gpus: objs(h.gpus), isAdmin: h.isAdmin };
+}
+
+function healthFindings(hf, th, add) {
+  if (!hf) return;
+  for (const x of hf.disks) {
+    if (x.unhealthy || x.uncorrected > 0) {
+      add({
+        id: `disk-unhealthy-${x.d.number}`, severity: 'high', category: 'hardware', section: 'health',
+        title: `${x.name} ${x.unhealthy ? `健康状态为 ${x.d.healthStatus}` : ''}${x.unhealthy && x.uncorrected ? '，且' : ''}${x.uncorrected ? `有 ${fmtInt(x.uncorrected)} 次不可纠正读写错误` : ''}`,
+        detail: '先把这块盘上的重要数据复制到另一块物理盘（同盘分区不算备份），再考虑更换；在此之前不要在这块盘上做大批量清理或整理。',
+        paths: arr(x.d.letters).map(l => `${l}\\`),
+      });
+    }
+    if (x.oldHdd) {
+      const yrs = Math.round(x.r.powerOnHours / 8760 * 10) / 10;
+      add({
+        id: `disk-old-hdd-${x.d.number}`, severity: 'medium', category: 'hardware', section: 'health',
+        title: `${x.name} 通电约 ${fmtInt(x.r.powerOnHours)} 小时（约 ${yrs} 年），建议确认重要数据有备份`,
+        detail: `机械盘通电时间超过 ${fmtInt(th.hddPowerOnWarnHours)} 小时后故障率明显上升；${isNum(x.r.loadUnloadCycles) ? `磁头停靠 ${fmtInt(x.r.loadUnloadCycles)} 次、` : ''}${isNum(x.r.startStopCycles) ? `启停 ${fmtInt(x.r.startStopCycles)} 次。` : ''}不能只靠同盘的另一个分区做备份。`,
+        paths: arr(x.d.letters).map(l => `${l}\\`),
+      });
+    }
+    if (x.hot) {
+      add({
+        id: `disk-hot-${x.d.number}`, severity: 'medium', category: 'hardware', section: 'health',
+        title: `${x.name} 温度 ${x.r.temperatureC}°C 偏高`,
+        detail: `${x.hdd ? '机械盘' : '固态盘'}长期高于 ${x.hdd ? th.hddTempWarnC : th.ssdTempWarnC}°C 会缩短寿命；检查机箱风道与散热。`,
+        paths: [],
+      });
+    }
+  }
+  const noRel = hf.disks.filter(x => !x.r);
+  if (noRel.length) {
+    add({
+      id: 'disk-reliability-unknown', severity: 'info', category: 'hardware', section: 'health',
+      title: `${noRel.length} 块盘读不到温度、通电时间与读写错误计数`,
+      detail: hf.isAdmin === false
+        ? '当前不是管理员。请用管理员身份打开 PowerShell 7，在本目录运行一次 node src/cli.js scan --phases health（仍然只读）。'
+        : `读不到的盘：${noRel.map(x => x.name).join('、')}。控制器或驱动不提供这些计数时，可用厂商工具或 CrystalDiskInfo 只读查看 SMART。`,
+      paths: [],
+    });
+  }
+  const ev = hf.events;
+  if (ev && ev.errors > 0) {
+    const top = objs(ev.groups).filter(g => g.level !== 'warning').slice(0, 4).map(g => `${g.provider} ${g.id}×${g.count}`);
+    add({
+      id: 'disk-event-errors', severity: 'high', category: 'hardware', section: 'health',
+      title: `近 ${ev.days} 天 System 日志有 ${fmtInt(ev.errors)} 条磁盘/文件系统错误`,
+      detail: `${top.join('、')}。磁盘或 NTFS 报错常是坏道、线缆或供电问题的早期信号：先备份受影响盘上的重要数据，再查看事件查看器里的详细信息。`,
+      paths: [],
+    });
+  } else if (ev && ev.warnings > 0) {
+    const top = objs(ev.groups).filter(g => g.level === 'warning').slice(0, 4).map(g => `${g.provider} ${g.id}×${g.count}`);
+    add({
+      id: 'disk-event-warnings', severity: 'low', category: 'hardware', section: 'health',
+      title: `近 ${ev.days} 天 System 日志有 ${fmtInt(ev.warnings)} 条磁盘/文件系统警告`,
+      detail: `${top.join('、')}。偶发警告（如 disk 153 重试）多与休眠唤醒或线缆有关；持续增加时请先备份再排查。`,
+      paths: [],
+    });
+  }
+  for (const [i, g] of hf.gpus.entries()) {
+    if (isNum(g.temperatureC) && g.temperatureC >= th.gpuTempWarnC) {
+      add({
+        id: `gpu-hot-${i}`, severity: 'medium', category: 'hardware', section: 'health',
+        title: `${g.name || 'GPU'} 温度 ${g.temperatureC}°C 偏高`,
+        detail: '巡检时刻的单次读数；若空闲时也很高，检查风扇与散热。',
+        paths: [],
+      });
+    }
   }
 }
 
@@ -932,6 +1050,30 @@ function buildSuggestions(facts, cleanup, scan, cfg) {
   }
 
   {
+    const actions = [];
+    const g = facts.git;
+    for (const m of g ? objs(g.invalid) : []) {
+      if (/worktree list/.test(str(m.reason))) continue;
+      actions.push(act('git.quarantine-marker', { path: m.path }, `隔离 ${m.path} 下无效的 .git 标记（原地改名，内容不变，可回滚）`, true,
+        '前置：执行前复核 Git 仍不认、上层目录没有 .git、没有进程占用'));
+    }
+    const u = facts.userPath;
+    if (u && (u.missing.length || u.dup.length)) {
+      actions.push(act('path.user-clean', {}, `清理用户级 PATH（${u.missing.length} 个失效、${u.dup.length} 个重复；先导出备份，可写回）`, true,
+        '由你决定：改注册表中的用户环境变量，必须单独确认'));
+    }
+    const parts = [];
+    if (actions.some(a => a.actionId === 'git.quarantine-marker')) parts.push(`${actions.filter(a => a.actionId === 'git.quarantine-marker').length} 处 Git 不认的 .git 标记可原地改名隔离`);
+    if (actions.some(a => a.actionId === 'path.user-clean')) parts.push('用户级 PATH 有失效或重复条目');
+    list.push({
+      id: 'repair', letter: 'B', title: '可回滚的修复', order: 3.6,
+      summary: parts.length ? `${parts.join('；')}。` : '本次没有发现需要修复的无效 .git 标记或用户级 PATH 条目。',
+      rationale: '隔离 .git 标记是同目录改名、内容不变，属于标准级自动修复；清理用户级 PATH 改的是注册表，先导出备份、可写回，但必须单独确认。',
+      recommended: false, risk: maxRisk(actions), actions,
+    });
+  }
+
+  {
     const npmItem = A.items.find(i => i.actionId === 'cache.npm-clean');
     const pipItem = A.items.find(i => i.actionId === 'cache.pip-purge');
     const noSpace = sp ? null : '缓存与空间区块本次未采集';
@@ -1157,7 +1299,7 @@ function buildKeep(facts, cfg) {
   }
   if (prot.data.length) keep.push({ title: '其他保护路径（模型、业务数据、WSL、规则源）', items: prot.data });
   if (prot.system.length) keep.push({ title: '系统与应用安装目录', items: prot.system });
-  if (g && g.invalid.length) keep.push({ title: '无效 .git 标记（不修复、不删除）', items: g.invalid.map(m => m.path) });
+  if (g && g.invalid.length) keep.push({ title: '无效 .git 标记（不删除；只允许原地改名隔离）', items: g.invalid.map(m => m.path) });
   return keep;
 }
 
@@ -1219,6 +1361,8 @@ function analyze(scan, config) {
     space: safe('空间', () => spaceFacts(S.space.data), null),
     proc: safe('进程', () => procFacts(S.processes.data, th), null),
     dev: safe('开发环境', () => devFacts(S.devenv.data), null),
+    userPath: safe('用户级 PATH', () => userPathFacts(S.agents.data), null),
+    health: safe('硬件健康', () => healthFacts(S.health.data, th), null),
   };
 
   const cleanup = safe('清理分级', () => buildCleanup(facts, cfg), null) || emptyCleanup();
@@ -1234,6 +1378,8 @@ function analyze(scan, config) {
   safe('空间发现', () => spaceFindings(facts.space, cleanup, add));
   safe('进程发现', () => procFindings(facts.proc, th, add));
   safe('工具发现', () => toolFindings(facts.entry, add));
+  safe('用户级 PATH 发现', () => userPathFindings(facts.userPath, add));
+  safe('硬件健康发现', () => healthFindings(facts.health, th, add));
   findings.sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
 
   const sug = safe('下一步建议', () => buildSuggestions(facts, cleanup, scan, cfg), null) || { list: [], ctx: { pressure: false } };
