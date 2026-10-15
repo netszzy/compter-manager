@@ -185,3 +185,15 @@ test('runFix：预演之后才出现的项目不执行（expect 过滤）；被�
   assert.ok(r.deferred.some(d => d.params.command === 'new' && /预演之后才出现/.test(d.why)));
   assert.equal(h.calls.plans.length, 1);
 });
+
+test('expectKey：导出类忽略随复扫变化的 scanId，其余动作参数逐字比对', async () => {
+  assert.equal(F.expectKey({ actionId: 'export.protect-list', params: { scanId: 'a' } }), F.expectKey({ actionId: 'export.protect-list', params: { scanId: 'b' } }));
+  assert.notEqual(F.expectKey({ actionId: 'build.quarantine', params: { path: 'E:\\a', scanId: 'a' } }), F.expectKey({ actionId: 'build.quarantine', params: { path: 'E:\\a', scanId: 'b' } }));
+  assert.notEqual(F.expectKey({ actionId: 'git.quarantine-marker', params: { path: 'E:\\a' } }), F.expectKey({ actionId: 'git.quarantine-marker', params: { path: 'E:\\b' } }));
+  const pre = fakeAnalysis([{ actionId: 'export.protect-list', params: { scanId: 'scan-new' }, label: '导出' }]);
+  const h = harness({ pre });
+  h.actions.createPlan = async () => ({ planId: 'p-x', confirmPhrase: null, blocked: false, summary: 's', targets: [{ path: 'R' }], prechecks: [] });
+  h.actions.executePlan = async () => ({ id: 'ffffff01', status: 'succeeded', summary: 'ok' });
+  const r = await run(h, 'safe', { confirmText: '执行安全修复', expect: [{ actionId: 'export.protect-list', params: { scanId: 'scan-old' } }] });
+  assert.deepEqual(r.items.map(x => x.status), ['succeeded'], '预演时的导出在执行时仍被认作同一项');
+});

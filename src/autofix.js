@@ -143,6 +143,16 @@ function regressions(before, after, sections, expect = {}) {
   return out;
 }
 
+/**
+ * 预演清单的比对键。导出类动作的参数带巡检 id，而执行时会重新复扫、id 必然不同；
+ * 导出只写 reports/，所以比对时忽略它的 scanId，其余动作参数逐字比对。
+ */
+function expectKey(x) {
+  const params = { ...((x && x.params) || {}) };
+  if (/^export\./.test(String(x && x.actionId))) delete params.scanId;
+  return `${x.actionId}:${U.stableStringify(params)}`;
+}
+
 async function catalogMap() {
   const C = require('./actions/catalog');
   return new Map(C.DEFS.map(d => [d.id, d]));
@@ -178,10 +188,9 @@ async function runFix(levelArg, o = {}) {
   const deferred = sel.deferred;
   let picks = sel.picks;
   if (!o.dryRun && Array.isArray(o.expect)) {
-    const keyOf = x => `${x.actionId}:${U.stableStringify(x.params || {})}`;
-    const ok = new Set(o.expect.map(keyOf));
-    for (const p of picks.filter(x => !ok.has(keyOf(x)))) deferred.push({ ...p, suggestionTitle: '预演后新出现', why: '预演之后才出现，没有给你看过计划，本次未执行', advice: '重新预演，确认后再执行' });
-    picks = picks.filter(x => ok.has(keyOf(x)));
+    const ok = new Set(o.expect.map(expectKey));
+    for (const p of picks.filter(x => !ok.has(expectKey(x)))) deferred.push({ ...p, suggestionTitle: '预演后新出现', why: '预演之后才出现，没有给你看过计划，本次未执行', advice: '重新预演，确认后再执行' });
+    picks = picks.filter(x => ok.has(expectKey(x)));
   }
   log(`复扫完成（巡检 ${before.id}）：自动修复 ${picks.length} 项，需你决定 ${deferred.length} 项。`);
 
@@ -329,4 +338,4 @@ function levels() {
   return LEVELS.map(id => ({ id, title: LEVEL_TITLE[id], summary: LEVEL_SUMMARY[id], confirmPhrase: CONFIRM[id] || null }));
 }
 
-module.exports = { LEVELS, LEVEL_TITLE, CONFIRM, MANUAL_KINDS, POLICY, levelOf, admits, select, regressions, policyTable, runFix, renderReport, levels, configLevel, normalizeLevel };
+module.exports = { expectKey, LEVELS, LEVEL_TITLE, CONFIRM, MANUAL_KINDS, POLICY, levelOf, admits, select, regressions, policyTable, runFix, renderReport, levels, configLevel, normalizeLevel };
