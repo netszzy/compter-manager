@@ -550,11 +550,14 @@ function userPathFindings(u, add) {
   });
 }
 
+const HDD_MODEL_RE = /^(WDC\s+)?WD\d{2,}[A-Z]|^ST\d{3,}(DM|DX|VN|NM|VX|LM)|^HGST\s|^HDS\d|^HUS\d|^TOSHIBA\s+(DT|MG|HDW|MD)|^HITACHI\s/i;
+
 function healthFacts(h, th) {
   if (!h) return null;
   const disks = objs(h.disks).map(d => {
     const r = d.reliability && typeof d.reliability === 'object' ? d.reliability : null;
-    const hdd = /hdd/i.test(str(d.mediaType));
+    // MediaType 报 Unspecified 的老 SATA 盘（本机 WD20EARX 就是）按常见机械盘型号前缀兜底判断；判断不了就不当机械盘
+    const hdd = /hdd/i.test(str(d.mediaType)) || (!d.mediaType && HDD_MODEL_RE.test(str(d.model)));
     const name = `${isNum(d.number) ? `${d.number} 号盘 ` : ''}${d.model || '未知型号'}${arr(d.letters).length ? `（${d.letters.join('/')}）` : ''}`;
     return {
       d, r, hdd, name,

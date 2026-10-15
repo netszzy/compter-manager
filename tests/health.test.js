@@ -99,6 +99,17 @@ test('分析：老机械盘通电时间高 → 中风险提示备份；有错误
   assert.deepEqual(old.paths, ['D:\\', 'K:\\']);
   assert.ok(!a.findings.some(f => f.id === 'disk-old-hdd-0'), 'SSD 不按机械盘通电时间提示');
 
+  // 真机上 WD20EARX 的 MediaType 报 Unspecified（采集层记 null）：按型号前缀仍判为机械盘；型号判断不了的不当机械盘
+  const m = sample();
+  const wd = m.sections.health.data.disks.find(d => d.number === 3);
+  wd.mediaType = null;
+  const ssd = m.sections.health.data.disks.find(d => d.number === 0);
+  ssd.mediaType = null;
+  ssd.reliability = { ...ssd.reliability, powerOnHours: 99999 };
+  const am = A.analyze(m, config);
+  assert.equal(am.findings.find(f => f.id === 'disk-old-hdd-3').severity, 'medium');
+  assert.ok(!am.findings.some(f => f.id === 'disk-old-hdd-0'), `${ssd.model} 不是机械盘型号`);
+
   const s = sample();
   const h = s.sections.health.data;
   h.events.errors = 5;
