@@ -11,6 +11,7 @@ const H = require('./_util');
 const Q = require('./quarantine');
 const R = require('./_render');
 const { walk } = require('./_measure');
+const guard = require('./guard');
 
 const MIN = 60 * 1000;
 const OK = { ok: true, reason: null };
@@ -1520,6 +1521,256 @@ function installDef({ id, toolId, name, wingetId, extraKeep }) {
 def(installDef({ id: 'tools.install-wiztree', toolId: 'wiztree', name: 'WizTree', wingetId: 'AntibodySoftware.WizTree', extraKeep: ['安装后先不启用任何清理动作'] }));
 def(installDef({ id: 'tools.install-procexp', toolId: 'procexp', name: 'Process Explorer', wingetId: 'Microsoft.Sysinternals.ProcessExplorer', extraKeep: ['先普通权限运行，不开启向第三方提交程序文件的功能'] }));
 
+// ---------- 2.0 修复类 ----------
+
+// Git 不认的 .git 标记：原地改名为 .git.cm-quarantine-<时间>，内容一字不动；专用闸门见 guard.assertInvalidGitMarker。
+const markerOf = (scan, dir) => H.arr(H.sec(scan, 'git') && H.sec(scan, 'git').invalidMarkers).find(m => m && m.path && H.samePath(m.path, dir)) || null;
+const WT_REASON = /worktree list/;
+
+def({
+  id: 'git.quarantine-marker', title: '隔离无效 .git 标记', suggestion: 'repair', tier: null, kind: 'quarantine', risk: 'medium',
+  guard: 'invalid-git-marker',
+  paramsSpec: { path: '最新巡检 git.invalidMarkers 中的目录（.git 所在目录）' },
+  normalize: p => ({ path: localPath(p && p.path, 'path') }),
+  instances: scan => H.arr(H.sec(scan, 'git') && H.sec(scan, 'git').invalidMarkers)
+    .filter(m => m && m.path && !WT_REASON.test(m.reason || '')).map(m => ({ path: m.path })),
+  confirm: () => '隔离无效 .git 标记',
+  available(scan, config, params) {
+    if (!scan) return NO_SCAN;
+    const m = markerOf(scan, params.path);
+    if (!m) return no('这个目录不在最新巡检的无效 .git 标记中');
+    if (WT_REASON.test(m.reason || '')) return no('这是主仓库 worktree list 登记的路径，不是孤立标记；请在主仓库里自行核对（git worktree prune 属于 Git 写操作，本工具不做）');
+    return OK;
+  },
+  async plan(env, params) {
+    const m = markerOf(env.scan, params.path);
+    const dir = m.path;
+    const marker = path.join(dir, '.git');
+    const st = await H.lstatSafe(marker);
+    const pre = [H.pc('标记存在且不是链接', !!st && !st.isSymbolicLink(), !st ? `${marker} 不存在（可能已处理）` : st.isSymbolicLink() ? '是 junction/symlink，拒绝' : `${st.isDirectory() ? '目录' : '文件'} ${marker}`)];
+    let res = null;
+    try { res = await env.git(dir, ['rev-parse', '--show-toplevel']); } catch (e) { res = { code: -1, stderr: e.message }; }
+    pre.push(H.pc('现场：Git 仍不能识别', !!res && res.code !== 0 && res.code !== -1, !res || res.code === -1 ? `无法运行 git：${(res && res.stderr) || '未知'}` : res.code === 0 ? `Git 已能识别为 ${String(res.stdout || '').trim()}，不需要隔离` : U.firstLine(res.stderr) || `退出码 ${res.code}`));
+    const up = await guard.ancestorWithGit(dir);
+    pre.push(H.pc('上层目录都没有 .git', !up, up ? `${up} 有 .git：改名会让 ${dir} 的文件出现在外层仓库里，拒绝` : '没有'));
+    let w = null;
+    if (st && st.isDirectory() && !st.isSymbolicLink()) {
+      w = await walk(marker, { budgetMs: 15000, sampleLimit: 200 });
+      pre.push(await lockCheck(env, w.samples, w.complete ? null : '标记目录未遍历完成，只检查了已遍历部分'));
+    } else if (st && st.isFile()) {
+      pre.push(await lockCheck(env, [marker], null));
+    }
+    pre.push(await processCheck(env, [dir], '该目录'));
+    let gOk = true, gDetail = '通过';
+    try { await env.guard.assertInvalidGitMarker(marker, {}); } catch (e) { gOk = false; gDetail = e.message; }
+    pre.push(H.pc('专用保护闸门（只放行这一个无效标记）', gOk, gDetail));
+    return body({
+      summary: `把 ${marker} 原地改名为 .git${Q.QUAR_TAG}-<时间戳>（内容不变、同卷瞬时、可回滚）`,
+      targets: [target('无效 .git 标记', marker, w ? w.allocatedBytes : (st ? st.size : null), m.reason)],
+      commands: [fsCmd(`重命名 "${marker}" → ".git${Q.QUAR_TAG}-<时间戳>"`)],
+      keep: [`${dir} 下除 .git 标记以外的所有文件不动`, '标记里的内容（可能是损坏仓库残留的历史）原样保留在改名后的位置'],
+      impact: [`之后 ${dir} 不再带 .git 标记，巡检不再把它列为 Git 不认的标记`, '若这是某个工具刻意留下的占位，它可能会重新创建；那时回滚会被拒绝（不会覆盖）', '同卷改名不释放空间'],
+      expectedGainBytes: 0,
+      backup: '原地改名隔离（同卷、瞬时、内容不变）',
+      rollback: `改回 ${marker}；若原位置已出现新的 .git 则拒绝回滚`,
+      prechecks: pre,
+      facts: { dir, measure: w ? { files: w.files, allocatedBytes: w.allocatedBytes, complete: w.complete } : null },
+    });
+  },
+  async execute(env, plan, io) {
+    const m = await Q.quarantineMarker(plan.targets[0].path, env.stamp(), plan.facts.measure, io.log);
+    return { ok: true, summary: `已隔离到 ${m.to}`, details: { moves: [m] }, undo: { moves: [m] } };
+  },
+  async verify(env, plan, result) {
+    const m = result.details.moves[0];
+    const gone = !(await H.lstatSafe(m.from));
+    const there = !!(await H.lstatSafe(m.to));
+    let res = null;
+    try { res = await env.git(plan.facts.dir, ['rev-parse', '--show-toplevel']); } catch { res = null; }
+    const top = res && res.code === 0 ? String(res.stdout || '').trim() : '';
+    const notRepo = !!res && (res.code !== 0 || !H.samePath(top.replace(/\//g, '\\'), plan.facts.dir));
+    return { ok: gone && there && notRepo, checks: [
+      { name: '原 .git 已空出', ok: gone, detail: gone ? m.from : `${m.from} 仍存在` },
+      { name: '隔离后的标记存在', ok: there, detail: m.to },
+      { name: '该目录没有变成仓库', ok: notRepo, detail: !res ? '无法运行 git 复核' : notRepo ? (top ? `解析到外层 ${top}` : '不是仓库') : `意外：Git 认为它是仓库 ${top}` },
+    ] };
+  },
+  async rollback(env, record, io) {
+    return Q.restoreMoves(record.undo && record.undo.moves, io.log);
+  },
+});
+
+// 用户级 PATH（HKCU\Environment\Path）里的失效与重复条目。只动用户级，先导出备份到 reports/，回滚写回原值。
+// 修改注册表永远不进自动批次（autofix 里登记为 manual）。
+const USER_PATH_READ = String.raw`
+$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $false)
+$raw = $null; $kind = $null
+if ($k) { $raw = $k.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); if ($null -ne $raw) { $kind = $k.GetValueKind('Path').ToString() } }
+[ordered]@{ raw = $raw; kind = $kind; machine = [Environment]::GetEnvironmentVariable('Path', 'Machine') } | ConvertTo-Json -Compress
+`;
+// 写入前在同一进程里再读一次，与计划时的原值不符就不写；写完广播 WM_SETTINGCHANGE 让新开的程序拿到新值。
+const USER_PATH_WRITE = String.raw`
+$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+$cur = $k.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+if ("$cur" -cne $env:CM_EXPECT) { [ordered]@{ ok = $false; reason = 'changed' } | ConvertTo-Json -Compress; return }
+$kind = [Microsoft.Win32.RegistryValueKind]$env:CM_KIND
+$k.SetValue('Path', $env:CM_VALUE, $kind)
+$k.Close()
+if (-not ('CmEnvBroadcast' -as [type])) {
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class CmEnvBroadcast {
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+}
+'@
+}
+$r = [UIntPtr]::Zero
+[void][CmEnvBroadcast]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$r)
+[ordered]@{ ok = $true } | ConvertTo-Json -Compress
+`;
+
+const pathKey = s => String(s || '').trim().replace(/[\\/]+$/, '').toLowerCase();
+function expandVars(s, envMap) {
+  return String(s).replace(/%([^%;]+)%/g, (all, name) => {
+    const k = Object.keys(envMap).find(x => x.toLowerCase() === name.toLowerCase());
+    return k != null && envMap[k] != null ? envMap[k] : all;
+  });
+}
+
+/**
+ * 纯函数：给出清理后的用户级 PATH。只删三类：空条目、与前面（用户级或系统级）重复的条目、目录确实不存在的条目。
+ * 含无法展开的变量、相对路径、盘符不存在（移动盘/未挂载）、无法确认是否存在的条目一律保留。
+ * @param {{raw:string, machine:string, envMap:object, probe:Map<string,'exists'|'missing'|'unknown'|'no-drive'>}} o
+ */
+function planUserPath({ raw, machine, envMap, probe }) {
+  const parts = String(raw || '').split(';');
+  const seen = new Set(String(machine || '').split(';').map(x => expandVars(x, envMap)).map(pathKey).filter(Boolean));
+  const machineKeys = new Set(seen);
+  const keep = [], removed = [], kept = [];
+  for (const [i, entry] of parts.entries()) {
+    const t = entry.trim();
+    if (!t) { if (i < parts.length - 1 || parts.length === 1) removed.push({ entry, reason: '空条目' }); continue; }
+    const ex = expandVars(t, envMap);
+    const key = pathKey(ex);
+    if (seen.has(key)) { removed.push({ entry: t, reason: machineKeys.has(key) ? '与系统级 PATH 重复（系统级排在前面，已生效）' : '与前面的用户级条目重复' }); continue; }
+    seen.add(key);
+    if (/%[^%]+%/.test(ex)) { keep.push(t); kept.push({ entry: t, reason: '含无法展开的变量，保留' }); continue; }
+    if (!/^[A-Za-z]:\\/.test(ex)) { keep.push(t); kept.push({ entry: t, reason: '不是本地盘符绝对路径，保留' }); continue; }
+    const st = probe.get(key) || 'unknown';
+    if (st === 'missing') { removed.push({ entry: t, reason: `目录不存在：${ex}` }); continue; }
+    keep.push(t);
+    if (st === 'no-drive') kept.push({ entry: t, reason: '盘符当前不存在（可能是移动盘或未挂载），保留' });
+    else if (st === 'unknown') kept.push({ entry: t, reason: '无法确认是否存在，保留' });
+  }
+  return { value: keep.join(';'), removed, kept };
+}
+
+async function probePaths(raw, envMap) {
+  const out = new Map();
+  for (const e of String(raw || '').split(';')) {
+    const ex = expandVars(e.trim(), envMap);
+    if (!/^[A-Za-z]:\\/.test(ex) || /%[^%]+%/.test(ex)) continue;
+    const key = pathKey(ex);
+    if (out.has(key)) continue;
+    if (!(await U.exists(`${ex.slice(0, 2)}\\`))) { out.set(key, 'no-drive'); continue; }
+    try { await fsp.stat(ex); out.set(key, 'exists'); } catch (err) { out.set(key, err && err.code === 'ENOENT' ? 'missing' : 'unknown'); }
+  }
+  return out;
+}
+
+async function readUserPath(env) {
+  const r = await env.pwshJson(USER_PATH_READ, { timeoutMs: 30000 });
+  if (!r.ok) return { ok: false, error: r.error };
+  const d = r.data || {};
+  return { ok: true, raw: d.raw == null ? null : String(d.raw), kind: d.kind || null, machine: String(d.machine || '') };
+}
+
+async function writeUserPath(env, expect, value, kind) {
+  const r = await env.pwshJson(USER_PATH_WRITE, { timeoutMs: 60000, env: { ...process.env, CM_EXPECT: expect, CM_VALUE: value, CM_KIND: kind } });
+  if (!r.ok) return { ok: false, reason: r.error };
+  return r.data && r.data.ok ? { ok: true } : { ok: false, reason: r.data && r.data.reason === 'changed' ? '写入前发现 PATH 已被其他程序修改，未写入' : '写入失败' };
+}
+
+def({
+  id: 'path.user-clean', title: '清理用户级 PATH 的失效与重复条目', suggestion: 'repair', tier: null, kind: 'env', risk: 'medium',
+  paramsSpec: {}, normalize: () => ({}),
+  instances: scan => (userPathIssues(scan).length ? [{}] : []),
+  confirm: () => '清理用户级 PATH',
+  available(scan) {
+    if (!scan) return NO_SCAN;
+    if (!H.sec(scan, 'agents')) return no('本次巡检没有 Agent 区块（PATH 来源）');
+    return userPathIssues(scan).length ? OK : no('巡检没有发现用户级 PATH 中的失效或重复条目');
+  },
+  async plan(env) {
+    const cur = await readUserPath(env);
+    const pre = [H.pc('读取 HKCU\\Environment\\Path', cur.ok && cur.raw != null, cur.ok ? (cur.raw == null ? '用户级 PATH 不存在' : `类型 ${cur.kind}，${cur.raw.split(';').filter(Boolean).length} 个条目`) : cur.error)];
+    let plan = { value: '', removed: [], kept: [] };
+    if (cur.ok && cur.raw != null) {
+      pre.push(H.pc('值类型是字符串（REG_SZ / REG_EXPAND_SZ）', ['String', 'ExpandString'].includes(cur.kind), cur.kind || '未知'));
+      plan = planUserPath({ raw: cur.raw, machine: cur.machine, envMap: process.env, probe: await probePaths(cur.raw, process.env) });
+      pre.push(H.pc('有可清理的条目', plan.removed.length > 0, plan.removed.length ? `${plan.removed.length} 个` : '现场没有（可能已处理）'));
+      pre.push(H.pc('清理后仍保留有效条目', plan.value.length > 0, plan.value ? `保留 ${plan.value.split(';').length} 个` : '清理后为空，拒绝'));
+    }
+    const rawHash = cur.ok && cur.raw != null ? U.hash(cur.raw).slice(0, 12) : 'none';
+    return body({
+      summary: `从用户级 PATH 删除 ${plan.removed.length} 个失效或重复条目（只动 HKCU，不动系统级；先导出备份）`,
+      targets: plan.removed.map(r => target(r.entry || '（空条目）', null, null, r.reason)),
+      commands: [
+        { display: `导出备份到 reports\\<时间>-user-path-backup.json`, file: 'node:fs', args: [] },
+        { display: `写入 HKCU\\Environment\\Path（${cur.kind || '?'}，原值指纹 ${rawHash}）并广播 WM_SETTINGCHANGE`, file: 'pwsh', args: [] },
+      ],
+      keep: ['系统级 PATH（HKLM）不动', ...plan.kept.map(k => `保留 ${k.entry}（${k.reason}）`)],
+      impact: ['新开的终端/程序才会看到新 PATH；已打开的窗口保留旧值', '只删除不存在的目录和重复项，命令解析结果不应改变'],
+      backup: '执行前把原值与类型导出到 reports/<时间>-user-path-backup.json',
+      rollback: '写回原值与原类型；若期间 PATH 又被其他程序改过则拒绝回滚（不覆盖）',
+      prechecks: pre,
+      facts: { raw: cur.ok ? cur.raw : null, kind: cur.ok ? cur.kind : null, value: plan.value, removed: plan.removed },
+    });
+  },
+  async execute(env, plan, io) {
+    const f = plan.facts;
+    // 同一秒内可能执行多次（例如回滚后重做），文件名带随机后缀；wx 保证绝不覆盖已有备份
+    const file = path.join(env.dirs.reports, `${env.stamp()}-${U.randomId(3)}-user-path-backup.json`);
+    await fsp.mkdir(env.dirs.reports, { recursive: true });
+    await fsp.writeFile(file, JSON.stringify({ key: 'HKCU\\Environment\\Path', kind: f.kind, value: f.raw, newValue: f.value, removed: f.removed, at: new Date(env.nowMs()).toISOString() }, null, 2), { encoding: 'utf8', flag: 'wx' });
+    io.log(`已导出备份：${file}`);
+    const w = await writeUserPath(env, f.raw, f.value, f.kind);
+    if (!w.ok) return { ok: false, summary: w.reason, details: { backup: file } };
+    io.log(`已写入用户级 PATH，删除 ${f.removed.length} 个条目`);
+    return { ok: true, summary: `已从用户级 PATH 删除 ${f.removed.length} 个条目，备份 ${file}`, details: { backup: file }, undo: { userPath: { kind: f.kind, value: f.raw, written: f.value, backup: file } } };
+  },
+  async verify(env, plan) {
+    const cur = await readUserPath(env);
+    const ok = cur.ok && cur.raw === plan.facts.value;
+    return { ok, checks: [{ name: '用户级 PATH 已是计划中的新值', ok, detail: cur.ok ? (ok ? '一致' : '与计划不一致') : cur.error }] };
+  },
+  async rollback(env, record, io) {
+    const u = record.undo && record.undo.userPath;
+    if (!u || typeof u.value !== 'string') return { ok: false, summary: '记录中没有原值' };
+    const w = await writeUserPath(env, u.written, u.value, u.kind);
+    if (!w.ok) return { ok: false, summary: w.reason === '写入前发现 PATH 已被其他程序修改，未写入' ? '执行后 PATH 又被改过，拒绝回滚（不覆盖）；原值见备份文件' : w.reason };
+    io.log('已写回原用户级 PATH');
+    return { ok: true, summary: '已恢复原用户级 PATH' };
+  },
+});
+
+/** 巡检里用户级 PATH 的失效（目录不存在）与重复条目，供 available/instances 与分析层共用。 */
+function userPathIssues(scan) {
+  const d = H.sec(scan, 'agents');
+  const dirs = H.arr(d && d.pathDirs);
+  const seen = new Set();
+  const out = [];
+  for (const p of dirs) {
+    const key = pathKey(p.dir);
+    if (!key) continue;
+    if (p.scope === 'user' && seen.has(key)) out.push({ dir: p.dir, reason: 'duplicate' });
+    else if (p.scope === 'user' && p.exists === false && /^[a-z]:\\/.test(key)) out.push({ dir: p.dir, reason: 'missing' });
+    seen.add(key);
+  }
+  return out;
+}
+
 const BY_ID = new Map(DEFS.map(d => [d.id, d]));
 const get = id => BY_ID.get(id) || null;
 
@@ -1532,4 +1783,4 @@ function checkAvailable(actionId, params, scan, config) {
   try { return d.available(scan, config, p); } catch (e) { return no(`可用性判断失败：${e.message}`); }
 }
 
-module.exports = { DEFS, get, checkAvailable, urlWhitelist, ACTION_IDS: DEFS.map(d => d.id), badParams, EXEC_ID_RE, SCAN_ID_RE };
+module.exports = { DEFS, get, checkAvailable, planUserPath, userPathIssues, expandVars, urlWhitelist, ACTION_IDS: DEFS.map(d => d.id), badParams, EXEC_ID_RE, SCAN_ID_RE };

@@ -173,12 +173,12 @@ async function wrapperFixture(dir) {
 
 // ---------- 目录与一致性 ----------
 
-test('listActions：23 个动作与分析层 id/风险一致，带可用性与实例', async () => {
+test('listActions：25 个动作（2.0 新增 git.quarantine-marker、path.user-clean）与分析层 id/风险一致，带可用性与实例', async () => {
   const dir = await caseDir('list');
   const fx = await wrapperFixture(dir);
   const out = await A.listActions(fx.scan, clone(BASE_CONFIG));
   assert.equal(out.scanId, fx.scan.id);
-  assert.equal(out.actions.length, 23);
+  assert.equal(out.actions.length, 25);
   const analysis = require('../src/analysis');
   for (const a of out.actions) {
     assert.equal(analysis.ACTION_RISK[a.id], a.risk, `风险不一致：${a.id}`);
@@ -192,6 +192,8 @@ test('listActions：23 个动作与分析层 id/风险一致，带可用性与�
   assert.equal(byId.get('build.quarantine').available.ok, false, '没有构建目录时不可用');
   assert.equal(byId.get('cache.npm-clean').requiresConfirm, true);
   assert.equal(byId.get('launch.orcaterm').requiresConfirm, false);
+  assert.equal(byId.get('git.quarantine-marker').requiresConfirm, true);
+  assert.equal(byId.get('path.user-clean').rollbackable, true);
 });
 
 // ---------- 生命周期闸门 ----------

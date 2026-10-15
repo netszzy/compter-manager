@@ -66,6 +66,22 @@ async function quarantineInPlace(dir, stamp, facts, log = () => {}) {
 }
 
 /**
+ * 原地改名隔离一个 .git 标记（目录或 gitfile 文件均可，拒绝重解析点）：<dir>\.git.cm-quarantine-<stamp>。
+ * @returns {Promise<{from,to,files,allocatedBytes,complete}>}
+ */
+async function quarantineMarker(marker, stamp, facts, log = () => {}) {
+  const from = path.resolve(marker);
+  if (path.basename(from).toLowerCase() !== '.git') throw new Error(`不是 .git 标记：${from}`);
+  const st = await lstatSafe(from);
+  if (!st) throw new Error(`标记不存在：${from}`);
+  if (st.isSymbolicLink()) throw new Error(`标记是 junction/symlink，拒绝隔离：${from}`);
+  const to = await freeName(`${from}${QUAR_TAG}-${stamp}`);
+  await renameNoReplace(from, to);
+  log(`已隔离：${from} → ${to}`);
+  return manifestOf(from, to, facts);
+}
+
+/**
  * 把多个目录移到同卷容器 <root>\.cm-quarantine\<stamp>\<原名>。中途失败时已移动的条目照样返回，便于回滚。
  * @returns {Promise<{ok:boolean, container:string, moves:object[], error:string|null}>}
  */
@@ -240,6 +256,6 @@ async function purge(paths, recorded, { budgetMs = 10 * 60 * 1000, log = () => {
 }
 
 module.exports = {
-  QUAR_TAG, WRAPPER_TAG, isQuarantinePath, quarantineInPlace, quarantineInto, restoreMoves,
+  QUAR_TAG, WRAPPER_TAG, isQuarantinePath, quarantineInPlace, quarantineMarker, quarantineInto, restoreMoves,
   containersOf, removeEmptyDir, disableFiles, restoreRenames, purge, listReparse, renameNoReplace,
 };

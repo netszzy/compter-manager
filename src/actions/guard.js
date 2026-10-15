@@ -119,7 +119,7 @@ function staticCheck(p, { config, scan }) {
     }
     for (const m of git.invalidMarkers || []) {
       if (m && m.path && (U.isInside(np, m.path) || U.isInside(m.path, np))) {
-        hit('git', `涉及 Git 不认的 .git 标记 ${m.path}（不修复、不清理）`);
+        hits.push({ kind: 'git', reason: `涉及 Git 不认的 .git 标记 ${m.path}（不修复、不清理）`, marker: m.path });
       }
     }
   }
@@ -177,6 +177,63 @@ async function assertMutable(target, opts = {}) {
     }
   }
   return { path: given, realPath: real || given };
+}
+
+// ---------- 无效 .git 标记的专用闸门 ----------
+
+/** 从 dir 的上一级起向上找 .git（文件或目录）。返回第一个命中的目录，没有返回 null。 */
+async function ancestorWithGit(dir) {
+  let cur = path.dirname(path.resolve(dir));
+  for (let i = 0; i < 64; i++) {
+    try { await fsp.lstat(path.join(cur, '.git')); return cur; } catch { /* 没有 */ }
+    const parent = path.dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+  return null;
+}
+
+/**
+ * 只供 git.quarantine-marker 使用：目标必须恰好是「巡检登记为 Git 不认」的 <目录>\.git。
+ * 通用闸门对 .git 一律拒绝，这里只放行这一个标记本身，其余规则（盘根、用户目录、系统、受保护、仓库）照常生效；
+ * 浅路径规则不适用（只改名标记，目录内容不动）；
+ * 另外要求：路径上没有 junction、上层目录都没有 .git（否则改名会把文件暴露给外层仓库）、现场 Git 仍不认。
+ * 回滚时（rollback=true）标记应当不存在，巡检登记不再要求（隔离后的巡检里它已消失）。
+ */
+async function assertInvalidGitMarker(target, opts = {}) {
+  const { config = null, scan = null, git = U.git, rollback = false } = opts;
+  if (typeof target !== 'string' || !/^[A-Za-z]:[\\/]/.test(target)) throw new GuardError(String(target), 'invalid', '只接受本地盘符绝对路径');
+  const given = path.resolve(target);
+  if (path.basename(given).toLowerCase() !== '.git') throw new GuardError(target, 'invalid', '只接受名为 .git 的标记');
+  const dir = path.dirname(given);
+  if (dir.split(/[\\/]+/).some(seg => seg.toLowerCase() === '.git')) throw new GuardError(target, 'git', '标记位于另一个 .git 目录内');
+  const real = await realOf(dir);
+  if (!real || U.norm(real) !== U.norm(dir)) throw new GuardError(target, 'link', `所在目录经过 junction/symlink（真实路径 ${real || '未知'}），拒绝`);
+  const bad = staticCheck(given, { config, scan }).find(h => {
+    // 浅路径规则防的是整目录搬动；这里只改名标记本身、目录内容不动，所以不按层级拦（盘根、用户目录、系统、受保护照常拦）
+    if (h.kind === 'shallow') return false;
+    if (h.kind !== 'git') return true;
+    if (h.marker && U.norm(h.marker) === U.norm(dir)) return false; // 就是这个标记本身
+    return !/^路径位于 \.git 目录内$/.test(h.reason); // 末段 .git 是目标本身；上层 .git 段已在上面拒绝
+  });
+  if (bad) throw new GuardError(target, bad.kind, bad.reason);
+  const up = await ancestorWithGit(dir);
+  if (up) throw new GuardError(target, 'git', `上层目录 ${up} 有 .git，改名会让这些文件出现在外层仓库里`);
+  let st = null;
+  try { st = await fsp.lstat(given); } catch { /* 不存在 */ }
+  if (rollback) {
+    if (st) throw new GuardError(target, 'git', '原位置已经出现新的 .git，拒绝覆盖');
+    return { path: given, realPath: given };
+  }
+  const listed = (repoList(scan) || { invalidMarkers: [] }).invalidMarkers || [];
+  if (!listed.some(m => m && m.path && U.norm(m.path) === U.norm(dir))) throw new GuardError(target, 'git', '最新巡检没有把它登记为 Git 不认的标记');
+  if (!st) throw new GuardError(target, 'invalid', '标记已不存在');
+  if (st.isSymbolicLink()) throw new GuardError(target, 'link', '标记本身是重解析点，拒绝');
+  let res = null;
+  try { res = await git(dir, ['rev-parse', '--show-toplevel']); } catch { /* git 不可用 */ }
+  if (!res) throw new GuardError(target, 'git', '无法用 Git 复核（git 不可用），拒绝');
+  if (res.code === 0) throw new GuardError(target, 'git', `现场 Git 已能识别（toplevel ${String(res.stdout || '').trim()}），不再是无效标记`);
+  return { path: given, realPath: given };
 }
 
 // ---------- Restart Manager：查文件占用 ----------
@@ -342,6 +399,6 @@ async function managerBusy(kind, opts = {}) {
 }
 
 module.exports = {
-  GuardError, assertMutable, staticCheck, realOf, depthOf,
+  GuardError, assertMutable, assertInvalidGitMarker, ancestorWithGit, staticCheck, realOf, depthOf,
   findLockers, pickLockSample, MAX_LOCK_FILES, processesUnder, managerBusy, BUSY_RULES,
 };

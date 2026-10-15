@@ -88,6 +88,7 @@ async function buildEnv(deps = {}) {
     pwshJson, git,
     guard: {
       assertMutable: g.assertMutable || ((p, o = {}) => guard.assertMutable(p, { config, scan, git, ...o })),
+      assertInvalidGitMarker: g.assertInvalidGitMarker || ((p, o = {}) => guard.assertInvalidGitMarker(p, { config, scan, git, ...o })),
       findLockers: g.findLockers || (files => guard.findLockers(files, { pwshJson })),
       processesUnder: g.processesUnder || (list => guard.processesUnder(list, { pwshJson })),
       managerBusy: g.managerBusy || (kind => guard.managerBusy(kind, { pwshJson })),
@@ -191,10 +192,15 @@ async function releaseLock(lock) {
 
 // ---------- 保护闸门 ----------
 
-async function guardTargets(env, def, targets) {
+async function guardTargets(env, def, targets, { rollback = false } = {}) {
   if (def.kind === 'launch') return;
   for (const t of targets || []) {
     if (!t || !t.path) continue;
+    // 无效 .git 标记有专用闸门：只放行巡检登记、现场仍无效、上层无 .git 的那一个标记
+    if (def.guard === 'invalid-git-marker') {
+      await env.guard.assertInvalidGitMarker(t.path, { rollback });
+      continue;
+    }
     if (def.kind === 'export') {
       if (!U.isInside(env.dirs.reports, t.path) || U.norm(t.path) === U.norm(env.dirs.reports)) {
         throw reject('GUARD_REJECTED', `导出只能写入 reports 目录，拒绝写 ${t.path}`);
@@ -453,7 +459,7 @@ async function rollback(execId, confirmText, io, deps = {}) {
     // 占锁后重读：等锁期间可能已被永久删除或回滚。
     const cur = await readRecord(env.dirs, execId);
     check(cur);
-    await guardTargets(env, def, cur.plan && cur.plan.targets);
+    await guardTargets(env, def, cur.plan && cur.plan.targets, { rollback: true });
     const t0 = env.nowMs();
     const lines = [];
     const log = line => {
