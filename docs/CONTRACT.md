@@ -52,7 +52,7 @@ Scan = {
   startedAt, finishedAt, durationMs,
   host: { computerName, user },
   options: { phases: string[] },
-  sections: { system, processes, devenv, agents, git, space },   // 各为 Section<...>
+  sections: { system, processes, devenv, agents, git, space, health },   // 各为 Section<...>；health 自 2.0 起
   analysis: Analysis
 }
 ```
@@ -209,6 +209,29 @@ Measure = {
 }
 ```
 
+### 2.7 health → HealthData（2.0 新增，只读）
+
+采集：`Get-PhysicalDisk`、`Get-Partition`（盘符映射）、逐盘 `Get-StorageReliabilityCounter`（多数机器需要管理员）、`Get-WinEvent` System 日志近 `events.days` 天 Level 1-3 且提供程序为 disk / Ntfs / Microsoft-Windows-Ntfs / stornvme / storahci、`nvidia-smi --query-gpu=...`（找不到就跳过）。
+非管理员读不到可靠性计数时如实写进 `limits` 并提示「用管理员身份运行一次 `node src/cli.js scan --phases health`」；计数字段全部为空的盘记 `reliability: null` + `reliabilityError`，绝不记成 0。
+
+```ts
+{
+  isAdmin: boolean,
+  disks: { number: number, model: string|null, mediaType: 'HDD'|'SSD'|'SCM'|'Unspecified'|string|null, busType: string|null,
+           sizeBytes: number|null, healthStatus: string|null, operationalStatus: string|null, letters: string[],   // 'E:'
+           reliability: { temperatureC, temperatureMaxC, powerOnHours, readErrorsTotal, readErrorsUncorrected,
+                          writeErrorsTotal, writeErrorsUncorrected, startStopCycles, loadUnloadCycles, wearPct } | null,  // 各字段 number|null
+           reliabilityError: string|null }[],
+  events: { days: number, providers: string[], errors: number, warnings: number,
+            groups: { provider: string, id: number, level: 'error'|'warning', count: number, last: string }[],
+            latest: { provider, id, level, time, message }[] } | null,     // 查询失败为 null（并记 error + limit）
+  gpus: { name, driver, temperatureC, utilizationPct, memoryUsedMiB, memoryTotalMiB, powerW, fanPct }[],   // 数字字段 number|null
+  gpuTool: string|null                   // nvidia-smi 路径；null 表示未找到
+}
+```
+
+阈值（`config.thresholds`）：`hddPowerOnWarnHours`（默认 20000）、`hddTempWarnC`（55）、`ssdTempWarnC`（70）、`gpuTempWarnC`（85）。
+
 ## 3. 分析层 `src/analysis.js`
 
 `analyze(scan, config) → Analysis`，纯函数、同步、不访问磁盘（便于测试）。必须容忍任一 Section 为 error/skipped/data=null。
@@ -220,7 +243,7 @@ Analysis = {
   counts: { findingsHigh, findingsMedium, dirtyRepos, brokenEntries, tierABytes, tierBBytes, tierALowerBound, tierBLowerBound },
   conclusions: string[],                // 「一、结论先看」的 3-6 条
   findings: { id: string, severity: 'high'|'medium'|'low'|'info',
-              category: 'data-risk'|'entry'|'space'|'process'|'tooling'|'environment'|'coverage',
+              category: 'data-risk'|'entry'|'space'|'process'|'tooling'|'environment'|'coverage'|'hardware',
               title: string, detail: string, paths: string[], section: string }[],
   cleanup: {
     tiers: { tier: 'A'|'B'|'C', title: string, items: { id, name, path, bytes: number|null, note: string,
@@ -235,7 +258,7 @@ Analysis = {
   coverage: string[]                    // 汇总所有 section.limits + 分析层补充
 }
 Suggestion = {
-  id: 'entry'|'entry-dup'|'protect'|'reuse'|'cache-a'|'cache-b'|'tools'|'pane'|string,   // entry-dup：卸载类重复安装动作单列、不推荐；按 order 排序
+  id: 'entry'|'entry-dup'|'repair'|'protect'|'reuse'|'cache-a'|'cache-b'|'tools'|'pane'|string,   // entry-dup：卸载类重复安装动作单列、不推荐；repair（2.0，order 3.6，不推荐）：git.quarantine-marker 与 path.user-clean，总是在列；按 order 排序
   letter: 'A'|'B'|'C'|'D'|null,         // 对应交接说明里的 A/B/C/D
   title: string, summary: string, rationale: string,
   recommended: boolean, order: number, risk: 'none'|'low'|'medium'|'high',
@@ -243,10 +266,13 @@ Suggestion = {
 }
 ```
 
+2.0 新增发现：`disk-unhealthy-<n>`（high：健康状态非 Healthy 或有不可纠正读写错误）、`disk-old-hdd-<n>`（medium：机械盘通电时间 ≥ 阈值，建议备份）、`disk-hot-<n>`（medium）、`disk-reliability-unknown`（info：读不到计数，提示管理员运行）、`disk-event-errors`（high）/ `disk-event-warnings`（low，仅在没有错误时出现）、`gpu-hot-<i>`（medium）、`user-path-stale`（low：用户级 PATH 有不存在或重复的条目）。
+
 ## 4. 报告 `src/report.js`
 
 - `renderMarkdown(scan, config?) → string`（config 省略时读工具配置）：中文报告，结构对齐人工巡检报告：一、结论先看；二、系统、磁盘与运行环境；三、Agent 安装与实际入口；四、进程、父子关系与启动项；五、项目、Git 与 Worktree；六、缓存、日志及可释放空间；七、图形化管理方案；八、风险排序、清理等级与回滚；九、证据与未验证范围。
 - `renderHandoff(scan) → string`：可直接复制到另一个 Agent 聊天的交接说明（授权边界 / 本机基线 / 必须保留 / 空间候选 / 下一步）。
+- 2.0：第二节末尾增加「### 4. 硬件健康」（磁盘表、近 7 天磁盘类事件、GPU），读不到的值写「读不到」；九节结构不变。
 - 纯函数，容忍缺失 Section（写「本次未采集」）。
 
 ## 5. 动作层 `src/actions/`
@@ -256,8 +282,9 @@ Suggestion = {
 ```ts
 ActionDef = {
   id: string, title: string, suggestion: string, tier: 'A'|'B'|'C'|null,
-  kind: 'launch'|'export'|'quarantine'|'restore'|'cleanup'|'install'|'uninstall'|'purge',
+  kind: 'launch'|'export'|'quarantine'|'restore'|'cleanup'|'install'|'uninstall'|'purge'|'env',   // env（2.0）：改用户级环境变量
   risk: 'none'|'low'|'medium'|'high',
+  guard?: 'invalid-git-marker',          // 2.0：用专用闸门 assertInvalidGitMarker 代替 assertMutable（执行与回滚都用）
   available(scan, config, params) → { ok: boolean, reason: string|null },
   plan(env, params) → Promise<PlanBody>,          // 只读：重新做前置检查
   execute(env, plan, io) → Promise<{ ok: boolean, summary: string, details?: object, undo?: object }>,
@@ -291,10 +318,16 @@ Plan = PlanBody & { planId, actionId, params, createdAt, expiresAt, fingerprint,
 
 `guard`（`src/actions/guard.js`）：
 - `assertMutable(path, {allowKinds})`：拒绝盘符根、用户目录根、`config.protectedPaths`（`protectedPathExceptions` 内除外）、任何含 `.git` 的目录或 Git 工作树根、最新巡检里有改动的仓库路径本身、路径深度 < 3；解析真实路径后再判断。
+- `assertInvalidGitMarker(<dir>\\.git, {config, scan, git, rollback})`（2.0，只供 `git.quarantine-marker`）：只接受名为 `.git`、且被最新巡检登记在 `git.invalidMarkers`、现场 `git rev-parse --show-toplevel` 仍失败的那一个标记；拒绝路径上有 junction、上层目录有 `.git`（改名会暴露给外层仓库）、位于另一个 `.git` 内；盘根/用户目录/系统/受保护规则照常生效，浅路径规则不适用（只改名标记，不搬目录）。git 不可用即拒绝。回滚时只要求原位置没有新的 `.git`。
 - `findLockers(paths)`：Restart Manager（`RmGetList`，经 PowerShell Add-Type）查占用进程；`processesUnder(dir)`：可执行路径在目录下的进程。
 - `managerBusy(name)`：npm/pip/uv/pnpm/winget 是否正在运行（内存里匹配命令行，不落盘）。
 
 隔离约定：文件 → 原地改名 `<name>.disabled-by-compter-manager`（与本机已有 `.disabled-by-codex` 约定一致）；目录 → 原地改名 `<dir>.cm-quarantine-<stamp>`（同卷瞬时、可回滚、**不释放空间**）。永久删除只能经单独的 `purge` 动作，并需要更强确认短语。
+无效 .git 标记（2.0）→ 原地改名 `<dir>\.git.cm-quarantine-<stamp>`（文件或目录都可，拒绝链接）。
+
+2.0 新增动作：
+- `git.quarantine-marker`（quarantine / medium，参数 `{ path: <标记所在目录> }`，确认短语「隔离无效 .git 标记」）：主仓库 `worktree list` 登记的路径不给动作。核验：原 `.git` 已空出、隔离后存在、目录没有变成仓库。回滚改回原名，原位置已有新 `.git` 则拒绝。
+- `path.user-clean`（env / medium，无参数，确认短语「清理用户级 PATH」）：只读写 `HKCU\Environment\Path`（`DoNotExpandEnvironmentNames` 读取原值，保留原类型 REG_SZ/REG_EXPAND_SZ）。只删空条目、与系统级或前面条目重复的条目、确实不存在的目录；含无法展开变量、相对路径、盘符不存在、无法确认的条目一律保留。执行前先写 `reports/<stamp>-user-path-backup.json`（`wx`），写入前在同一 pwsh 进程里复读，与计划时原值不符就不写；写后广播 `WM_SETTINGCHANGE`。回滚写回原值，若执行后 PATH 又被改过则拒绝（不覆盖）。系统级 PATH 永远不动。
 
 ## 6. 优化预案 `src/playbook.js`
 
@@ -303,8 +336,25 @@ Plan = PlanBody & { planId, actionId, params, createdAt, expiresAt, fingerprint,
 - `runPlaybook(id, { dryRun, confirmText, io, onEvent, signal, deps })`：复扫 `preScan` → `select` → 逐个 `createPlan` →（dryRun 到此返回）→ 校验预案确认短语 → 逐个 `executePlan`（用各计划自己的确认短语；指纹、闸门、互斥照常）→ 复扫 `postScan` → 对比发现（`resolved` / `appeared`（`expected` 标出隔离带来的停用提示）/ `remaining`）→ 写 `reports/<stamp>-optimize-<id>.md` 与同名 `.json`。
 - 中/高风险、install/uninstall/cleanup/purge 类动作永远不进预案。
 
+## 6.1 自动修复 `src/autofix.js`（2.0）
+
+- 级别 `LEVELS = off | safe | standard | aggressive`；默认取 `config.autoFix.level`（缺省 `safe`）。确认短语：`执行安全修复` / `执行标准修复` / `执行激进修复`；off 只能预演。
+- `POLICY[actionId] = { level: 'safe'|'standard'|'manual', why, rollback, rescan: SectionId[] }`。`levelOf(def)` 的**代码硬规则优先于登记表**：`kind ∈ install/uninstall/cleanup/purge/env/registry/service`、`risk = high`、未登记、非 quarantine/export、没有 `rollback` 的隔离 → 一律 `manual`（只能逐项确认，永远不进自动批次）。
+- `admits(level, lv, recommended)`：级别 ≤ 本次级别；safe 级还要求所在建议被推荐（aggressive 除外）。
+- `select(level, analysis, defs) → { picks, deferred }`：纯函数，launch 与试点清单忽略；`deferred` 带 `why` 与 `advice`。
+- `regressions(before, after, sections, expect)`：复扫区块里新出现、级别升高或新增对象的非 info 发现；本动作改名后的路径与 `entry-disabled-<命令>` 视为预期。
+- `runFix(level, { dryRun, confirmText, expect, io, onEvent, signal, scanner, actions, deps, reportsDir, config })`：校验短语 → 复扫 devenv/agents/git → `select` →（`expect` 过滤：预演后才出现的不执行）→ 逐个 `createPlan` →（dryRun 返回）→ 逐个 `executePlan`（各计划自己的短语；指纹、闸门、互斥照常）→ 动作自身核验失败，或按 `rescan` 复扫失败/出现回归 → 自动 `rollback`（`回滚 <id前6位>`）并记 `healed.reason`（自愈）；自动回滚失败 → `heal-failed` 并停止本批其余动作（`aborted`）。`config.autoFix.rescanAfterEach = false` 时只看动作自身核验。
+- 结果 `{ kind:'fix', level, dryRun, confirmPhrase, beforeScanId, afterScanId, aborted, items[{actionId, params, label, risk, kind, level, levelWhy, rollbackHow, planId, blocked, targets, failedChecks, status, execId, verify, resultSummary, rescan{scanId, ok, regressions}, healed{reason, rolledBack, summary}}], deferred, reportPath }`；`status ∈ planned/succeeded/failed/verify-failed/healed/heal-failed/skipped-blocked/skipped-error/skipped-aborted/rejected`。非预演写 `reports/<stamp>-fix-<level>.md` 与同名 `.json`。
+- CLI：`node src/cli.js fix --level safe|standard [--dry-run] [--confirm 短语 --expect JSON] [--policy]`；有 failed/heal-failed/aborted 时退出码 4。
+
+## 6.2 历史趋势 `src/history.js`（2.0）
+
+- 文件 `runs/history.jsonl`：每次完整或局部巡检写完 scan.json 后追加一行，不参与 `runs/<id>` 的 20 次轮换；损坏行读取时跳过。
+- 行格式 `{ id, at, phases, findings{high,medium,low}, dirtyRepos, brokenEntries, tierABytes, tierBBytes, volumes[{letter, freeBytes, sizeBytes}], health{maxHddPowerOnHours, unhealthyDisks, diskEventErrors, diskEventWarnings, maxGpuTempC} }`（缺失为 null）。
+- `metricsOf(scan)`、`append(scan, file?)`、`read({limit, file})`、`compare(a, b)`、`previousOf(list, id)`、`seedIfMissing(scanner, file?)`（文件不存在时用现有巡检补齐）、`renderTrend(list)`。CLI `node src/cli.js trend [--limit N]`。
+
 ## 7. 服务与界面
 
 - `src/server.js`：仅监听 `127.0.0.1`；启动时生成随机 token 注入 `index.html` 的 `<meta name="cm-token">`；所有 `/api/*` 需请求头 `X-CM-Token`；校验 `Host` 为 `127.0.0.1:<port>`/`localhost:<port>`；POST 若带 `Origin` 必须同源；静态文件防目录穿越。
-- API 见 `src/server.js` 顶部注释。
+- API 见 `src/server.js` 顶部注释。2.0 新增：`GET /api/fix`（级别、默认级别、分级表）、`POST /api/fix/run`（`{level, dryRun, confirmText, expect}`；执行必须带与级别一致的短语和预演清单，否则 400）、`GET /api/history?limit=N`。
 - 界面：`web/index.html` + `web/app.js` + `web/styles.css`，原生 JS，无框架、无 CDN。

@@ -23,6 +23,44 @@
 
 预案是幂等的：已处理过的项目不会再出现，重复运行只会多导出一份保留清单。
 
+### 2.0 起：一键修复（分级自动修复 + 自愈）
+
+`playbook safe` 仍可用；2.0 起推荐用分级的「一键修复」，它在预案基础上加了**级别**与**每项执行后的复扫自愈**。
+
+| 入口 | 预演（只读） | 执行 |
+|---|---|---|
+| 窗口 | 「下一步建议」页「一键修复」→ 选级别点「预演」 | 预演抽屉里核对条目、级别、回滚方式，逐字输入该级别的确认短语 |
+| 命令行 | `node src/cli.js fix --level safe\|standard --dry-run` | `node src/cli.js fix --level <级别> --confirm <短语> --expect '<预演清单 JSON>'`（预演输出的 `next` 字段就是这条命令） |
+| 分级表 | `node src/cli.js fix --policy` | |
+| Claude Code | 工作流 `pc-optimize`，`{ "dryRun": true }`；标准级需显式 `{ "level": "standard" }` | |
+
+级别（`config/audit.config.json` 的 `autoFix.level`，默认 `safe`；`off` 只能预演）：
+
+| 级别 | 确认短语 | 自动执行的范围 |
+|---|---|---|
+| 关闭 off | （只能预演） | 无 |
+| 安全 safe | `执行安全修复` | 推荐建议里的 safe 级动作 |
+| 标准 standard | `执行标准修复` | safe 级 + 完全可回滚的中风险隔离（不要求推荐） |
+| 激进 aggressive | `执行激进修复` | 同 standard，safe 级也不要求推荐；**仍然不含任何 manual 动作** |
+
+动作 → 级别 → 回滚（代码硬规则：install/uninstall/cleanup/purge/env/注册表/服务类、高风险、没有回滚的动作一律「逐项确认」，改配置也提不上来）：
+
+| 动作 | 级别 | 复扫核验 | 回滚 |
+|---|---|---|---|
+| `export.protect-list` / `export.report` | 安全 | 无（只写 reports/） | 无需回滚 |
+| `entry.quarantine-wrapper` | 安全 | agents | 改回原名；原名被占用则拒绝 |
+| `entry.quarantine-shadowed` | 安全 | agents | 改回原名；原名被占用则拒绝 |
+| `build.quarantine` | 标准 | git | 目录改回原名 |
+| `codex.quarantine-old` | 标准 | agents | 目录改回原名 |
+| `git.quarantine-marker` | 标准 | git | `.git.cm-quarantine-*` 改回 `.git`；原位置有新 `.git` 则拒绝 |
+| `entry.reinstall`、`entry.remove-duplicate` | 逐项确认 | | 卸载/重装靠重新下载 |
+| `cache.*` | 逐项确认 | | 缓存可重新下载，不能逐字节恢复 |
+| `quarantine.purge` | 逐项确认 | | 不可回滚 |
+| `path.user-clean` | 逐项确认 | | 写回备份的原值；期间被改过则拒绝 |
+| `tools.install-*` | 逐项确认 | | 卸载 |
+
+每一项执行后：动作自身核验失败，或复扫该动作的区块失败/出现新的发现（新出现、级别升高、新增对象；本动作改名产生的路径和「已停用包装器」提示除外）→ **自动回滚这一项**并记原因（自愈），继续下一项；自动回滚本身失败 → 停止本批其余动作。修复报告写在 `reports/<时间>-fix-<级别>.md`（含已执行、自愈原因、需要你决定的项目和单独执行命令、回滚命令）。
+
 ## 二、发现 → 处理方式对照表
 
 | 巡检发现 | 动作 | 风险 | 预案自动做？ | 默认建议 |
@@ -33,6 +71,9 @@
 | 同版本并存的兜底入口（如 dsh 的 npm 版） | 不处理；登记在 `config.entryPolicy.keepShadowed` | — | 否 | 刻意保留，见 MACHINE.md |
 | 失效入口已隔离、命令现已缺失 | `entry.reinstall`（npm install -g） | 中 | 否 | 需要这个 CLI 再恢复安装 |
 | 非首选的重复安装包（npm prefix / pnpm 全局） | `entry.remove-duplicate`（npm uninstall -g --prefix / pnpm remove -g） | 中 | 否 | 暂缓；入口已唯一时保留旧包也不影响使用 |
+| Git 不认的 `.git` 标记（`E:\codex`、`E:\zcode`、`E:\gmcli` 一类孤立 gitdir 文件） | `git.quarantine-marker`：只把 `.git` 改名为 `.git.cm-quarantine-<时间>`，目录内容不动；上层有 `.git`、经过 junction、现场 Git 已能识别、是主仓库 worktree list 登记的路径都拒绝 | 中 | 标准级 | 确认这些目录不是你在用的仓库后隔离 |
+| 失效包装器（目标已不存在） | 先 `entry.quarantine-wrapper`，再按需 `entry.reinstall`（修复报告给出单独执行的 plan 命令） | 低 / 中 | 隔离是；重装否 | 需要这个 CLI 再重装 |
+| 用户级 PATH 有不存在或重复的目录 | `path.user-clean`：只改 HKCU，先导出备份到 reports/，含变量/移动盘/无法确认的条目保留 | 中 | 否（改注册表） | 不影响命令解析时可以不处理 |
 | `code` 等命令指向其他 IDE | 无自动动作（需改系统 PATH，要管理员） | — | 否 | 你决定 `code` 应该指向谁 |
 | 有改动的仓库 / 附加 Worktree | `export.protect-list` | 无 | 是 | 只保护、不清理 |
 | A 级缓存（npm `_cacache`、pip） | `cache.npm-clean`、`cache.pip-purge` | 中 | 否 | 缓存所在盘有空间压力时才清理 |
@@ -41,7 +82,7 @@
 | 诊断工具缺失（WizTree） | `tools.install-wiztree` | 中 | 否 | 需要可视化盘点时再装 |
 | Pane 未安装 | `pane.trial-checklist` | 无 | 否 | 只在无敏感数据的测试仓库试点 |
 
-改动这张表 = 改 `src/playbook.js` 的 `risks/kinds` 与 `src/analysis.js` 的建议推荐逻辑，并同步本文件。
+改动这张表 = 改 `src/playbook.js` 的 `risks/kinds`、`src/autofix.js` 的 `POLICY` 与 `src/analysis.js` 的建议推荐逻辑，并同步本文件。
 
 ## 三、为什么这样划线
 
