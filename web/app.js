@@ -34,6 +34,7 @@
     home: 0xE80F, bulb: 0xE82F, drive: 0xEDA2, code: 0xE943, cmd: 0xE756, diag: 0xE9D9, folder: 0xE8B7,
     pie: 0xEB05, history: 0xE81C, doc: 0xE8A5, refresh: 0xE72C, ok: 0xE73E, fail: 0xE711, warn: 0xE7BA,
     info: 0xE946, shield: 0xEA18, copy: 0xE8C8, open: 0xE8A7, down: 0xE70D, right: 0xE76C, lock: 0xE72E,
+    heart: 0xE95E, repair: 0xE90F,
   };
 
   // ---------- 格式化 ----------
@@ -114,7 +115,7 @@
 
   const S = {
     state: null, scan: null, latestId: null, viewingId: null,
-    actions: [], actionMap: new Map(), history: [], playbooks: [],
+    actions: [], actionMap: new Map(), history: [], playbooks: [], fix: null, trend: [],
     route: 'overview', phases: null, tracked: null,
     ui: { gitFilter: 'all', gitQuery: '', reportTab: 'report', reportText: {}, expanded: new Set(), sort: {} },
   };
@@ -128,6 +129,7 @@
     { id: 'processes', title: '进程与启动项', icon: I.diag, section: 'processes' },
     { id: 'git', title: '项目与 Git', icon: I.folder, section: 'git' },
     { id: 'space', title: '缓存与空间', icon: I.pie, section: 'space' },
+    { id: 'health', title: '硬件健康', icon: I.heart, section: 'health' },
     { id: 'history', title: '执行记录', icon: I.history },
     { id: 'report', title: '报告与交接', icon: I.doc },
   ];
@@ -525,6 +527,13 @@
     }
   }
 
+  async function refreshFix() {
+    try { S.fix = await api('/api/fix'); } catch { S.fix = null; }
+  }
+  async function refreshTrend() {
+    try { S.trend = normalizeList(await api('/api/history?limit=60'), 'history'); } catch { S.trend = []; }
+  }
+
   async function refreshPlaybooks() {
     try { S.playbooks = normalizeList(await api('/api/playbooks'), 'playbooks'); } catch { S.playbooks = []; }
   }
@@ -631,6 +640,7 @@
         S.viewingId = S.latestId;
         await loadScan(S.latestId);
         await refreshActions();
+        await refreshTrend();
         render();
       },
     });
@@ -990,6 +1000,206 @@
       })));
   }
 
+  // ---------- 2.0：与上次相比 ----------
+
+  const TREND_ROWS = [
+    ['findings.high', '高风险发现', 'count', true], ['findings.medium', '中风险发现', 'count', true],
+    ['dirtyRepos', '有改动的仓库', 'count', true], ['brokenEntries', '失效或重复入口', 'count', true],
+    ['tierABytes', 'A 级清理候选', 'bytes', false], ['health.diskEventErrors', '近 7 天磁盘类错误', 'count', true],
+    ['health.unhealthyDisks', '健康异常的物理盘', 'count', true], ['health.maxDiskTempC', '最高盘温 °C', 'count', true],
+  ];
+  const pickPath = (o, k) => k.split('.').reduce((v, x) => (v == null ? null : v[x]), o);
+
+  function trendPanel() {
+    const list = S.trend || [];
+    if (!S.scan || !list.length) return null;
+    const cur = list.find(e => e.id === S.scan.id);
+    if (!cur) return null;
+    const older = list.filter(e => String(e.id) < String(cur.id));
+    const prev = older[older.length - 1];
+    if (!prev) return h('div', { class: 'section' }, sectionHead('与上次相比'), h('p', { class: 'muted small' }, '这是第一条历史记录，下次巡检后会显示变化。'));
+    const rows = [];
+    for (const [k, label, unit, upIsBad] of TREND_ROWS) {
+      const b = pickPath(prev, k), v = pickPath(cur, k);
+      if (typeof b !== 'number' || typeof v !== 'number' || b === v) continue;
+      rows.push({ label, before: unit === 'bytes' ? fmtBytes(b) : fmtNum(b), after: unit === 'bytes' ? fmtBytes(v) : fmtNum(v), worse: upIsBad ? v > b : null, delta: v - b, unit });
+    }
+    const pv = new Map((prev.volumes || []).map(x => [x.letter, x.freeBytes]));
+    for (const vol of cur.volumes || []) {
+      const b = pv.get(vol.letter);
+      if (typeof b !== 'number' || typeof vol.freeBytes !== 'number' || Math.abs(vol.freeBytes - b) < GiB) continue;
+      rows.push({ label: `${vol.letter} 可用空间`, before: fmtBytes(b), after: fmtBytes(vol.freeBytes), worse: vol.freeBytes < b, delta: vol.freeBytes - b, unit: 'bytes' });
+    }
+    const body = rows.length ? table([
+      { key: 'label', label: '指标' },
+      { key: 'before', label: `上次（${prev.id}）`, num: true },
+      { key: 'after', label: '本次', num: true },
+      { key: 'delta', label: '变化', num: true, render: r => chip(`${r.delta > 0 ? '+' : '-'}${r.unit === 'bytes' ? fmtBytes(Math.abs(r.delta)) : fmtNum(Math.abs(r.delta))}`, r.worse == null ? 'outline' : r.worse ? 'medium' : 'ok') },
+    ], rows) : h('p', { class: 'muted small' }, `与上次（${prev.id}）相比，关键指标没有变化。`);
+    return h('div', { class: 'section' }, sectionHead('与上次相比', '来自 runs/history.jsonl；命令行 node src/cli.js trend'), body);
+  }
+
+  // ---------- 2.0：一键修复 ----------
+
+  const LEVEL_CHIP = { safe: 'ok', standard: 'medium', aggressive: 'high', manual: 'outline' };
+  const FIX_STATUS = { ...PB_STATUS, healed: '已自愈回滚', 'heal-failed': '自动回滚失败', 'skipped-aborted': '未执行（本批已停止）' };
+  const fixChip = st => chip(FIX_STATUS[st] || st, st === 'succeeded' ? 'ok' : /failed|rejected/.test(st) ? 'high' : /healed|skipped/.test(st) ? 'medium' : 'outline');
+
+  function fixItemsTable(items) {
+    return table([
+      { key: 'label', label: '修复项', render: x => h('div', null, h('strong', null, x.label || x.actionId), h('div', { class: 'mono muted' }, x.actionId)) },
+      { key: 'level', label: '级别 / 风险', render: x => h('div', null, chip((S.fix && (S.fix.levels.find(l => l.id === x.level) || {}).title) || x.level, LEVEL_CHIP[x.level]), ' ', chip(RISK_LABEL[x.risk] || x.risk, x.risk === 'medium' ? 'medium' : 'low'), h('div', { class: 'small sub' }, x.levelWhy || '')) },
+      { key: 'targets', label: '对象', render: x => h('div', null, (x.targets || []).map(t => h('div', { class: 'path' }, t))) },
+      { key: 'rollbackHow', label: '回滚方式', render: x => h('span', { class: 'small' }, x.rollbackHow || '') },
+      { key: 'status', label: '状态', render: x => h('div', null, fixChip(x.status),
+        (x.failedChecks || []).length ? h('div', { class: 'small sub' }, x.failedChecks.join('；')) : null,
+        x.resultSummary ? h('div', { class: 'small sub' }, x.resultSummary) : null,
+        x.rescan ? h('div', { class: 'small sub' }, x.rescan.ok ? `复扫核验通过（${x.rescan.scanId}）` : `复扫：${(x.rescan.regressions || []).map(r => r.title).join('、') || '未完成'}`) : null,
+        x.healed ? h('div', { class: 'small sub' }, `自愈：${x.healed.reason} → ${x.healed.rolledBack ? '已回滚' : x.healed.summary || '未回滚'}`) : null) },
+      { key: 'execId', label: '执行 ID', render: x => x.execId ? h('span', { class: 'mono' }, x.execId) : '' },
+    ], items || [], { empty: '这个级别现场没有可自动修复的项目' });
+  }
+
+  function runFixJob(payload, area, onFinish) {
+    const log = h('pre', { class: 'log' });
+    const status = h('div', { class: 'toolbar' }, statusChip('running'), h('span', { class: 'muted small' }, payload.dryRun ? '正在只读复扫并生成计划' : '正在逐项执行、复扫核验，请勿关闭窗口'));
+    area.textContent = '';
+    area.append(status, log);
+    drawerBusy = true;
+    api('/api/fix/run', { method: 'POST', body: payload }).then(res => {
+      trackJob(res.jobId, {
+        silent: true,
+        onUpdate: (job, fresh) => { for (const l of fresh) log.append(`${l.text}\n`); log.scrollTop = log.scrollHeight; },
+        onDone: async job => {
+          drawerBusy = false;
+          status.textContent = '';
+          status.append(statusChip(job.status), h('span', { class: 'small' }, job.error || ''));
+          await onFinish(job.result, job);
+        },
+      });
+    }).catch(e => {
+      drawerBusy = false;
+      status.textContent = '';
+      status.append(statusChip('failed'), h('span', { class: 'small' }, e.message));
+    });
+  }
+
+  function showFix(level) {
+    if (drawerBusy) return toast('有动作正在执行，结束后再操作。', 'error');
+    const lv = (S.fix.levels || []).find(l => l.id === level);
+    const body = h('div');
+    body.append(h('p', null, lv.summary));
+    body.append(callout('', '预演只读：复扫开发环境、Agent 入口与 Git，按现场为每个修复项生成计划，不改动任何东西。执行时每一项仍会重新核对现场指纹、过保护闸门、取互斥锁；执行后立即复扫核验，核验失败或出现意外新发现就自动回滚这一项。卸载、安装、清理缓存、永久删除、改注册表/PATH 在任何级别都不会自动执行。', I.shield));
+    const area = h('div');
+    body.append(area);
+    openDrawer(`一键修复：${lv.title}级`, body);
+    runFixJob({ level, dryRun: true }, area, async res => {
+      if (!res) return;
+      const runnable = (res.items || []).filter(x => !x.blocked && !x.error);
+      area.append(h('h4', null, `将自动修复（${runnable.length} 项，基于巡检 ${res.beforeScanId}）`), fixItemsTable(res.items));
+      area.append(h('h4', null, `需要你逐项决定（${(res.deferred || []).length} 项，不会自动执行）`), deferredTable(res.deferred));
+      await refreshState();
+      S.viewingId = S.latestId;
+      await loadScan(S.latestId);
+      await refreshTrend();
+      if (!runnable.length || !lv.confirmPhrase) { area.append(callout('good', '这个级别现场没有需要自动修复的项目。', I.ok)); return; }
+      const input = h('input', { class: 'input', id: 'fixConfirm', autocomplete: 'off', spellcheck: 'false' });
+      const run = h('button', { class: 'btn primary', disabled: true }, '执行修复');
+      input.addEventListener('input', () => { run.disabled = input.value !== lv.confirmPhrase; });
+      input.addEventListener('keydown', e => { if (e.key === 'Enter' && !run.disabled) run.click(); });
+      const result = h('div');
+      run.addEventListener('click', () => {
+        run.disabled = true;
+        input.disabled = true;
+        const expect = runnable.map(x => ({ actionId: x.actionId, params: x.params }));
+        runFixJob({ level, dryRun: false, confirmText: input.value, expect }, result, async out => {
+          if (out) {
+            result.append(h('h4', null, '修复结果'), fixItemsTable(out.items));
+            if (out.aborted) result.append(callout('danger', out.aborted, I.fail));
+            const healed = (out.items || []).filter(x => x.status === 'healed');
+            if (healed.length) result.append(callout('warn', `已自愈回滚 ${healed.length} 项：${healed.map(x => `${x.label || x.actionId}（${x.healed.reason}）`).join('；')}`, I.warn));
+            if (out.reportPath) result.append(h('p', { class: 'small sub' }, '修复报告：', h('span', { class: 'path' }, out.reportPath)));
+          }
+          await refreshState();
+          S.viewingId = S.latestId;
+          await loadScan(S.latestId);
+          await refreshActions();
+          await refreshHistory();
+          await refreshTrend();
+          render();
+        });
+      });
+      area.append(h('div', { class: 'confirm-box' },
+        h('label', { class: 'field-label', for: 'fixConfirm' }, '确认后一次执行上面的修复项（每项执行后自动复扫核验，失败自动回滚）'),
+        h('div', { class: 'small sub' }, '请逐字输入：', h('span', { class: 'phrase' }, lv.confirmPhrase)),
+        h('div', { class: 'field' }, input),
+        h('div', { class: 'drawer-foot' }, run)), result);
+      input.focus();
+    });
+  }
+
+  function fixPanel() {
+    if (!S.fix || !(S.fix.levels || []).length) return null;
+    const rows = S.fix.levels.filter(l => l.id !== 'off').map(l => {
+      const btn = h('button', { class: `btn ${l.id === S.fix.defaultLevel ? 'primary' : ''} small`, disabled: !isLatest() }, icon(I.repair), '预演');
+      btn.addEventListener('click', () => showFix(l.id));
+      return h('div', { class: 'action-row' },
+        h('div', null, h('div', { class: 'action-label' }, `${l.title}级`, l.id === S.fix.defaultLevel ? chip('默认', 'outline') : null), h('div', { class: 'action-meta' }, l.summary)), btn);
+    });
+    const policy = h('details', null, h('summary', { class: 'small muted' }, '分级表：每个动作属于哪个级别、为什么、怎么回滚'),
+      table([
+        { key: 'title', label: '动作', render: r => h('div', null, r.title, h('div', { class: 'mono muted' }, r.actionId)) },
+        { key: 'level', label: '级别', render: r => chip(r.levelTitle, LEVEL_CHIP[r.level]) },
+        { key: 'why', label: '理由', render: r => h('span', { class: 'small' }, r.why) },
+        { key: 'rollback', label: '回滚方式', render: r => h('span', { class: 'small' }, r.rollback) },
+      ], S.fix.policy || []));
+    return h('div', { class: 'section' }, sectionHead('一键修复', `默认级别：${(S.fix.levels.find(l => l.id === S.fix.defaultLevel) || {}).title || S.fix.defaultLevel}（config.autoFix.level）`),
+      h('div', { class: 'panel' }, rows), policy);
+  }
+
+  // ---------- 视图：硬件健康 ----------
+
+  function viewHealth() {
+    const root = h('div', null, sectionMeta('health'));
+    const d = dat('health');
+    if (!d) return root;
+    if (d.isAdmin === false) root.append(callout('warn', '当前不是管理员：温度、通电时间与读写错误计数可能读不到。需要时用管理员 PowerShell 7 在本目录运行一次 node src/cli.js scan --phases health（仍然只读）。', I.warn));
+    const a = analysis();
+    const fs = ((a && a.findings) || []).filter(f => f.section === 'health' && f.severity !== 'info');
+    for (const f of fs) root.append(callout(f.severity === 'high' ? 'danger' : 'warn', `${f.title}。${f.detail}`, f.severity === 'high' ? I.fail : I.warn));
+    const rel = r => r.reliability || {};
+    const n = v => (v == null ? '—' : fmtNum(v));
+    root.append(h('div', { class: 'section' }, sectionHead('物理盘', `${(d.disks || []).length} 块`), table([
+      { key: 'number', label: '#', num: true },
+      { key: 'model', label: '型号', render: r => h('div', null, r.model, h('div', { class: 'small sub' }, [r.busType, r.mediaType].filter(Boolean).join(' '))) },
+      { key: 'letters', label: '盘符', render: r => (r.letters || []).join(' ') },
+      { key: 'healthStatus', label: '健康', render: r => chip(r.healthStatus || '未知', /^healthy$/i.test(r.healthStatus || '') ? 'ok' : 'high') },
+      { key: 'temp', label: '温度 °C', num: true, render: r => r.reliability ? n(rel(r).temperatureC) : h('span', { class: 'muted' }, '读不到'), sort: r => rel(r).temperatureC },
+      { key: 'poh', label: '通电小时', num: true, render: r => r.reliability ? n(rel(r).powerOnHours) : h('span', { class: 'muted' }, '读不到'), sort: r => rel(r).powerOnHours },
+      { key: 'rerr', label: '读错误（不可纠正）', num: true, render: r => r.reliability ? `${n(rel(r).readErrorsTotal)}（${n(rel(r).readErrorsUncorrected)}）` : '' },
+      { key: 'werr', label: '写错误（不可纠正）', num: true, render: r => r.reliability ? `${n(rel(r).writeErrorsTotal)}（${n(rel(r).writeErrorsUncorrected)}）` : '' },
+      { key: 'cycles', label: '启停 / 磁头停靠', num: true, render: r => r.reliability ? `${n(rel(r).startStopCycles)} / ${n(rel(r).loadUnloadCycles)}` : '' },
+      { key: 'err', label: '说明', render: r => r.reliabilityError ? h('span', { class: 'small sub' }, r.reliabilityError) : '' },
+    ], d.disks || [], { id: 'health-disks' })));
+    const ev = d.events;
+    root.append(h('div', { class: 'section' }, sectionHead('System 日志（磁盘与文件系统）', ev ? `近 ${ev.days} 天：错误 ${ev.errors}，警告 ${ev.warnings}` : '未能读取'),
+      ev ? table([
+        { key: 'provider', label: '来源' }, { key: 'id', label: '事件 ID', num: true },
+        { key: 'level', label: '级别', render: g => chip(g.level, g.level === 'warning' ? 'medium' : 'high') },
+        { key: 'count', label: '次数', num: true }, { key: 'last', label: '最近一次', render: g => fmtTime(g.last) },
+      ], ev.groups || [], { empty: '近 7 天没有相关错误或警告' }) : empty('System 日志本次未能读取'),
+      ev && (ev.latest || []).length ? h('details', null, h('summary', { class: 'small muted' }, `最近 ${ev.latest.length} 条`),
+        h('ul', { class: 'small' }, ev.latest.map(e => h('li', null, `${fmtTime(e.time)} ${e.provider} ${e.id}（${e.level}）：${e.message}`)))) : null));
+    root.append(h('div', { class: 'section' }, sectionHead('GPU', d.gpuTool ? 'nvidia-smi' : '未找到 nvidia-smi，已跳过'),
+      (d.gpus || []).length ? table([
+        { key: 'name', label: '型号' }, { key: 'driver', label: '驱动' },
+        { key: 'temperatureC', label: '温度 °C', num: true }, { key: 'utilizationPct', label: '使用率 %', num: true },
+        { key: 'mem', label: '显存', num: true, render: g => `${fmtNum(g.memoryUsedMiB)} / ${fmtNum(g.memoryTotalMiB)} MiB` },
+        { key: 'powerW', label: '功耗 W', num: true, render: g => fmtNum(g.powerW, 1) }, { key: 'fanPct', label: '风扇 %', num: true },
+      ], d.gpus) : empty(d.gpuTool ? 'nvidia-smi 没有返回数据' : '没有 NVIDIA GPU 工具')));
+    return root;
+  }
+
   // ---------- 视图：总览 ----------
 
   function viewOverview() {
@@ -1022,6 +1232,7 @@
     if (sys && sys.memory) kpi('可用内存', fmtBytes(sys.memory.freeBytes), `共 ${fmtBytes(sys.memory.totalBytes)}，单次快照`);
     kpi('高 / 中风险发现', `${fmtNum(counts.findingsHigh ?? 0)} / ${fmtNum(counts.findingsMedium ?? 0)}`, '详见下方列表');
     root.append(kpis);
+    root.append(trendPanel());
 
     if (a && (a.conclusions || []).length) {
       root.append(h('div', { class: 'section' }, sectionHead('结论先看'),
@@ -1063,6 +1274,7 @@
     const root = h('div');
     root.append(callout('', '每个动作都先生成计划：只读重查现场，列出确切对象、命令、保留项和回滚方式。需要确认的动作必须逐字输入确认短语；执行前服务端会再核对一次现场。', I.shield));
     if (!a) { root.append(empty('没有可用的分析结果，请先完成一次巡检。')); return root; }
+    root.append(fixPanel());
     root.append(playbookPanel());
     const list = (a.suggestions || []).slice().sort((x, y) => (x.order ?? 99) - (y.order ?? 99));
     for (const s of list) {
@@ -1534,7 +1746,7 @@
 
   const VIEWS = {
     overview: viewOverview, next: viewNext, system: viewSystem, devenv: viewDevenv, agents: viewAgents,
-    processes: viewProcesses, git: viewGit, space: viewSpace, history: viewHistory, report: viewReport,
+    processes: viewProcesses, git: viewGit, space: viewSpace, health: viewHealth, history: viewHistory, report: viewReport,
   };
 
   function render() {
@@ -1572,6 +1784,8 @@
       await refreshActions();
       await refreshHistory();
       await refreshPlaybooks();
+      await refreshFix();
+      await refreshTrend();
     } catch (e) {
       toast(`无法连接本地服务：${e.message}`, 'error');
     }

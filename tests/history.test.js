@@ -1,0 +1,81 @@
+'use strict';
+// 历史趋势（2.0）：指标提取、只追加、损坏行跳过、对比与补齐。全部写在 .tmp 下的临时文件。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const U = require('../src/util');
+const A = require('../src/analysis');
+const H = require('../src/history');
+
+const config = U.loadConfig();
+const DIR = path.join(U.DIRS.tmp, 'test-history', `run-${process.pid}-${U.randomId(3)}`);
+test.after(() => fs.rmSync(DIR, { recursive: true, force: true }));
+const analyzed = (id, mut) => {
+  const s = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'scan.sample.json'), 'utf8'));
+  s.id = id;
+  if (mut) mut(s);
+  s.analysis = A.analyze(s, config);
+  return s;
+};
+
+test('metricsOf：关键指标来自分析结果与 system/health 数据', () => {
+  const m = H.metricsOf(analyzed('20261015-100000'));
+  assert.equal(m.id, '20261015-100000');
+  assert.equal(m.findings.high, 2);
+  assert.equal(m.findings.medium, 4);
+  assert.equal(m.dirtyRepos, 44);
+  assert.equal(m.brokenEntries, 1);
+  assert.equal(m.volumes.length, 8);
+  assert.equal(m.health.maxHddPowerOnHours, 37338);
+  assert.equal(m.health.diskEventErrors, 0);
+  assert.equal(m.health.diskEventWarnings, 3);
+  assert.equal(m.health.maxGpuTempC, 46);
+  assert.equal(m.health.unhealthyDisks, 0);
+});
+
+test('append/read：只追加一行；损坏行跳过；limit 取最近 N 条；文件不在 runs/<id> 里，不受轮换影响', async () => {
+  const file = path.join(DIR, 'a', 'history.jsonl');
+  await H.append(analyzed('20261015-100000'), file);
+  fs.appendFileSync(file, '{broken json\n');
+  await H.append(analyzed('20261015-110000', s => { s.sections.git.data.summary.dirty = 40; }), file);
+  await H.append(analyzed('20261015-120000'), file);
+  const all = await H.read({ file });
+  assert.deepEqual(all.map(e => e.id), ['20261015-100000', '20261015-110000', '20261015-120000']);
+  assert.deepEqual((await H.read({ file, limit: 2 })).map(e => e.id), ['20261015-110000', '20261015-120000']);
+  assert.equal(fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).length, 4, '原有行（含损坏行）保持不动');
+  assert.equal(path.basename(H.FILE()), 'history.jsonl');
+  assert.ok(!/^\d{8}-\d{6}$/.test(path.basename(path.dirname(H.FILE()))) && path.dirname(H.FILE()) === U.DIRS.runs);
+});
+
+test('compare / previousOf / renderTrend：与上次相比的变化', () => {
+  const a = H.metricsOf(analyzed('20261015-100000'));
+  const b = H.metricsOf(analyzed('20261015-110000', s => {
+    s.sections.git.data.summary.dirty = 40;
+    s.sections.system.data.volumes[0].freeBytes -= 5 * 2 ** 30;
+    s.sections.health.data.events.warnings = 7;
+  }));
+  const d = H.compare(a, b);
+  const dirty = d.find(x => x.key === 'dirtyRepos');
+  assert.deepEqual([dirty.before, dirty.after, dirty.delta], [44, 40, -4]);
+  assert.equal(d.find(x => x.key === 'health.diskEventWarnings').delta, 4);
+  const vol = d.find(x => x.key === `volume.${b.volumes[0].letter}`);
+  assert.equal(vol.delta, -5 * 2 ** 30);
+  assert.equal(H.previousOf([a, b], b.id).id, a.id);
+  assert.equal(H.previousOf([a, b], a.id), null);
+  const text = H.renderTrend([a, b]);
+  assert.match(text, /与上次（20261015-100000）相比/);
+  assert.match(text, /有改动的仓库：44 → 40（-4）/);
+  assert.match(text, /近 7 天磁盘类警告：3 → 7（\+4）/);
+  assert.match(H.renderTrend([]), /还没有历史记录/);
+  assert.match(H.renderTrend([a]), /暂无对比/);
+});
+
+test('seedIfMissing：history.jsonl 不存在时用现有巡检补齐；已存在时不动', async () => {
+  const file = path.join(DIR, 'b', 'history.jsonl');
+  const scans = [analyzed('20261015-090000'), analyzed('20261015-080000')];
+  const scanner = { listRuns: async () => scans.map(s => ({ id: s.id })), loadScan: async id => scans.find(s => s.id === id) };
+  assert.equal(await H.seedIfMissing(scanner, file), 2);
+  assert.deepEqual((await H.read({ file })).map(e => e.id), ['20261015-080000', '20261015-090000'], '按时间正序');
+  assert.equal(await H.seedIfMissing(scanner, file), 0);
+});

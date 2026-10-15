@@ -14,6 +14,10 @@ process.env.UV_THREADPOOL_SIZE = process.env.UV_THREADPOOL_SIZE || '16';
 //   node src/cli.js rollback <执行ID> --confirm "回滚 <ID前6位>"
 //   node src/cli.js playbook [safe] [--dry-run] [--confirm 执行安全优化] [--expect '[{"actionId":...,"params":{...}}]']
 //                                                   优化预案：复扫 → 低风险可回滚动作 → 复扫核验 → 优化记录；--expect 限定只执行预演展示过的动作
+//   node src/cli.js fix [--level safe|standard|aggressive] [--dry-run] [--confirm 执行标准修复] [--expect JSON]
+//                                                   自动修复（2.0）：按级别一次确认，逐个执行后复扫核验，失败或意外新发现自动回滚，写修复报告
+//   node src/cli.js fix --policy                    打印自动修复分级表（动作 → 级别 → 回滚方式）
+//   node src/cli.js trend [--limit N]               历史趋势（runs/history.jsonl）与上次相比的变化
 
 const path = require('path');
 const U = require('./util');
@@ -43,6 +47,35 @@ function planView(p) {
 async function main() {
   const [cmd, arg] = process.argv.slice(2);
   const pi = process.argv.indexOf('--phases');
+  if (cmd === 'trend') {
+    const H = require('./history');
+    const seeded = await H.seedIfMissing(scanner);
+    if (seeded) process.stderr.write(`  首次运行：已用现有 ${seeded} 次巡检补齐 runs/history.jsonl\n`);
+    const n = Number(opt('--limit')) || 10;
+    out(H.renderTrend(await H.read(), { limit: n }));
+    return;
+  }
+  if (cmd === 'fix') {
+    const F = require('./autofix');
+    if (has('--policy')) {
+      const C = require('./actions/catalog');
+      for (const r of F.policyTable(C.DEFS)) out(`${r.levelTitle.padEnd(4, '　')}  ${r.actionId}  [${r.risk}/${r.kind}]  回滚：${r.rollback}  理由：${r.why}`);
+      return;
+    }
+    const level = opt('--level') || F.configLevel(U.loadConfig());
+    const expect = opt('--expect') ? JSON.parse(opt('--expect')) : undefined;
+    const res = await F.runFix(level, { dryRun: has('--dry-run'), confirmText: opt('--confirm') || '', expect, io,
+      onEvent: ev => { if (ev.type === 'phase') process.stderr.write(`  [复扫] ${ev.title}\n`); } });
+    out({
+      level: res.level, dryRun: res.dryRun, confirmPhrase: res.confirmPhrase, beforeScanId: res.beforeScanId, afterScanId: res.afterScanId, aborted: res.aborted,
+      items: res.items.map(x => ({ actionId: x.actionId, params: x.params, level: x.level, risk: x.risk, rollback: x.rollbackHow, status: x.status, blocked: x.blocked,
+        failedChecks: x.failedChecks, execId: x.execId, result: x.resultSummary, rescan: x.rescan, healed: x.healed, targets: x.targets })),
+      deferred: res.deferred.map(d => `[${F.LEVEL_TITLE[d.level] || d.level}] ${d.label || d.actionId}：${d.why}`),
+      reportPath: res.reportPath,
+      next: res.dryRun && res.level !== 'off' ? `确认后执行：node src/cli.js fix --level ${res.level} --confirm ${res.confirmPhrase} --expect '${JSON.stringify(res.items.filter(x => !x.blocked && !x.error).map(x => ({ actionId: x.actionId, params: x.params })))}'` : undefined,
+    });
+    process.exit(res.items.some(x => ['failed', 'verify-failed', 'rejected', 'heal-failed'].includes(x.status)) || res.aborted ? 4 : 0);
+  }
   if (['actions', 'plan', 'do', 'history', 'rollback', 'playbook'].includes(cmd)) {
     const actions = require('./actions');
     if (cmd === 'actions') {
@@ -125,7 +158,7 @@ async function main() {
     process.stdout.write(JSON.stringify({ id: scan.id, headline: a.headline, counts: a.counts, conclusions: a.conclusions, findings: a.findings, suggestions: a.suggestions, coverage: a.coverage }, null, 2) + '\n');
     return;
   }
-  process.stderr.write('用法：node src/cli.js scan [--phases a,b] | list | report [id] | handoff [id] | summary [id] | actions | plan <动作> | do <动作> --confirm <短语> | history | rollback <执行ID> --confirm <短语> | playbook [safe] [--dry-run|--confirm 执行安全优化]\n');
+  process.stderr.write('用法：node src/cli.js scan [--phases a,b] | list | report [id] | handoff [id] | summary [id] | actions | plan <动作> | do <动作> --confirm <短语> | history | rollback <执行ID> --confirm <短语> | playbook [safe] [--dry-run|--confirm 执行安全优化] | fix [--level safe|standard|aggressive] [--dry-run|--confirm <短语>] [--policy] | trend [--limit N]\n');
   process.exit(2);
 }
 

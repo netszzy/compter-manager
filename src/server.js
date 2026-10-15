@@ -23,6 +23,9 @@ process.env.UV_THREADPOOL_SIZE = process.env.UV_THREADPOOL_SIZE || '16';
  *   POST /api/heartbeat
  *   GET  /api/playbooks                     -> 优化预案列表
  *   POST /api/playbooks/:id/run {dryRun, confirmText} -> { jobId }（预演只复扫和生成计划；执行需预案确认短语）
+ *   GET  /api/fix                           -> 自动修复级别、默认级别与分级表（2.0）
+ *   POST /api/fix/run {level, dryRun, confirmText, expect} -> { jobId }（执行需该级别的确认短语；只做预演展示过的动作）
+ *   GET  /api/history?limit=N               -> 历史趋势指标（runs/history.jsonl）
  */
 
 const http = require('http');
@@ -320,6 +323,39 @@ async function handleApi(req, res, url) {
     }).then(out => finishJob(job, out.items.some(x => ['failed', 'verify-failed', 'rejected'].includes(x.status)) ? 'failed' : 'succeeded', out))
       .catch(e => finishJob(job, 'failed', null, e));
     return ok(res, { jobId: job.id });
+  }
+
+  if (req.method === 'GET' && p === '/api/fix') {
+    const F = require('./autofix');
+    return ok(res, { defaultLevel: F.configLevel(U.loadConfig()), levels: F.levels(), policy: F.policyTable(require('./actions/catalog').DEFS) });
+  }
+  if (req.method === 'POST' && p === '/api/fix/run') {
+    const F = require('./autofix');
+    const body = await readBody(req);
+    const level = String(body.level || '');
+    if (!F.LEVELS.includes(level)) return fail(res, 400, '没有这个修复级别');
+    const dryRun = body.dryRun !== false;
+    if (!dryRun && level === 'off') return fail(res, 400, '自动修复级别为 off，只能预演');
+    if (!dryRun && String(body.confirmText || '') !== F.CONFIRM[level]) return fail(res, 400, `确认短语不符，应为「${F.CONFIRM[level]}」`);
+    // 执行必须带预演清单：只做你看过计划的动作
+    if (!dryRun && !Array.isArray(body.expect)) return fail(res, 400, '执行必须附带预演清单');
+    const conflict = busyConflict(true);
+    if (conflict) return fail(res, 409, conflict);
+    const job = createJob('fix', `${dryRun ? '预演' : '执行'}${F.LEVEL_TITLE[level]}级自动修复`);
+    job.phaseTotal = 0;
+    const io = { log: line => pushLine(job, line) };
+    F.runFix(level, {
+      dryRun, confirmText: String(body.confirmText || ''), io, signal: job.controller.signal,
+      expect: Array.isArray(body.expect) ? body.expect.filter(x => x && typeof x.actionId === 'string').map(x => ({ actionId: x.actionId, params: x.params && typeof x.params === 'object' ? x.params : {} })) : undefined,
+      onEvent: ev => { if (ev.type === 'phase') { job.phaseTitle = `复扫：${ev.title}`; pushLine(job, `复扫 ${ev.title}`); } },
+    }).then(out => finishJob(job, out.aborted || out.items.some(x => ['failed', 'verify-failed', 'rejected', 'heal-failed'].includes(x.status)) ? 'failed' : 'succeeded', out))
+      .catch(e => finishJob(job, 'failed', null, e));
+    return ok(res, { jobId: job.id });
+  }
+  if (req.method === 'GET' && p === '/api/history') {
+    const H = require('./history');
+    const limit = Math.min(Math.max(Number(url.searchParams.get('limit') || 30) || 30, 1), 500);
+    return ok(res, await H.read({ limit }));
   }
 
   if (req.method === 'POST' && p === '/api/heartbeat') {

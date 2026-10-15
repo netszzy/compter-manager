@@ -88,3 +88,25 @@ test('优化预案：列表可读；执行必须带预案确认短语', async ()
   const missing = await request({ method: 'POST', urlPath: '/api/playbooks/nope/run', headers: { 'x-cm-token': token, 'content-type': 'application/json' }, body: '{}' });
   assert.strictEqual(missing.status, 404);
 });
+
+test('一键修复（2.0）：级别与分级表可读；执行必须带该级别的确认短语与预演清单；历史可读', async () => {
+  const noToken = await request({ urlPath: '/api/fix' });
+  assert.strictEqual(noToken.status, 401);
+  const r = await request({ urlPath: '/api/fix', headers: { 'x-cm-token': token } });
+  assert.strictEqual(r.status, 200);
+  const fix = JSON.parse(r.text);
+  assert.deepStrictEqual(fix.levels.map(l => l.id), ['off', 'safe', 'standard', 'aggressive']);
+  assert.strictEqual(fix.levels.find(l => l.id === 'standard').confirmPhrase, '执行标准修复');
+  assert.ok(fix.policy.every(p => p.level && p.why && p.rollback));
+  for (const id of ['entry.reinstall', 'entry.remove-duplicate', 'cache.npm-clean', 'quarantine.purge', 'path.user-clean', 'tools.install-wiztree']) {
+    assert.strictEqual(fix.policy.find(p => p.actionId === id).level, 'manual', id);
+  }
+  const post = body => request({ method: 'POST', urlPath: '/api/fix/run', headers: { 'x-cm-token': token, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  assert.strictEqual((await post({ level: 'standard', dryRun: false, confirmText: '执行安全修复', expect: [] })).status, 400, '短语必须与级别一致');
+  assert.strictEqual((await post({ level: 'standard', dryRun: false, confirmText: '执行标准修复' })).status, 400, '必须附带预演清单');
+  assert.strictEqual((await post({ level: 'off', dryRun: false, confirmText: '' , expect: [] })).status, 400, 'off 只能预演');
+  assert.strictEqual((await post({ level: 'nope', dryRun: true })).status, 400);
+  const hist = await request({ urlPath: '/api/history?limit=3', headers: { 'x-cm-token': token } });
+  assert.strictEqual(hist.status, 200);
+  assert.ok(Array.isArray(JSON.parse(hist.text)));
+});

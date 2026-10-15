@@ -20,7 +20,16 @@
     "tempOldDays": 30,
     "processGroupWarnMiB": 3072,
     "planTtlSeconds": 900,
-    "entryScanMaxAgeHours": 6
+    "entryScanMaxAgeHours": 6,
+    "hddPowerOnWarnHours": 20000,
+    "hddTempWarnC": 55,
+    "ssdTempWarnC": 70,
+    "gpuTempWarnC": 85
+  },
+  "autoFix": {
+    "level": "safe",
+    "levels": "off | safe | standard | aggressive；卸载、安装、缓存清理、永久删除、改注册表/PATH/服务在任何级别都不进自动批次",
+    "rescanAfterEach": true
   },
   "cliAgents": [
     {

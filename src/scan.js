@@ -13,6 +13,7 @@ const PHASES = [
   { id: 'agents', title: 'Agent 安装与入口', module: './collectors/agents' },
   { id: 'git', title: '项目、Git 与 Worktree', module: './collectors/git' },
   { id: 'space', title: '缓存与空间', module: './collectors/space' },
+  { id: 'health', title: '硬件健康', module: './collectors/health' },
 ];
 
 async function listRuns() {
@@ -127,6 +128,8 @@ async function runScan({ phases, onEvent = () => {}, signal } = {}) {
   } catch (e) {
     onEvent({ type: 'log', phase: 'report', message: `报告生成失败：${e.message}` });
   }
+  // 历史趋势：只追加一行关键指标到 runs/history.jsonl，不受轮换影响；写失败不影响巡检结果
+  try { await require('./history').append(scan); } catch (e) { onEvent({ type: 'log', phase: 'history', message: `历史指标写入失败：${e.message}` }); }
   await pruneRuns((config.app && config.app.keepRuns) || 20);
   onEvent({ type: 'done', scanId: scan.id });
   return scan;
