@@ -243,6 +243,7 @@ test('processes.buildStartup + findProtectedHits：服务过滤、截断与勿�
   };
   const { startup, unknownServicePaths } = processes.buildStartup(raw, env);
   assert.equal(startup.startupFolder[0].target, 'C:\\Windows\\System32\\wscript.exe "E:\\dash\\run.vbs"');
+  assert.equal(startup.startupFolder[0].enabled, null, '未采集 StartupApproved 时不把启动项说成启用');
   assert.equal(startup.startupFolder[1].target, null);
   assert.equal(startup.scheduledTasks[0].actions.length, 160);
   assert.equal(startup.scheduledTasks[0].state, 'Disabled');
@@ -261,14 +262,60 @@ test('processes.buildStartup + findProtectedHits：服务过滤、截断与勿�
   assert.ok(!keys.includes('runKey:GameViewer'), '未配置的规则不命中');
 });
 
+test('processes.startupEnabledFromByte + buildStartup：02/06 启用，01/03/07 禁用，无记录默认启用', () => {
+  assert.equal(processes.startupEnabledFromByte(0x02), true);
+  assert.equal(processes.startupEnabledFromByte(0x06), true);
+  assert.equal(processes.startupEnabledFromByte(0x01), false);
+  assert.equal(processes.startupEnabledFromByte(0x03), false);
+  assert.equal(processes.startupEnabledFromByte(0x07), false);
+  assert.equal(processes.startupEnabledFromByte(0x05), null);
+  assert.equal(processes.startupEnabledFromByte(null), null);
+  const { startup } = processes.buildStartup({
+    startupFolder: [
+      { scope: 'user', name: 'Ollama.lnk', target: 'C:\\Ollama\\Ollama.exe' },
+      { scope: 'user', name: 'AIUsageDashboardDesktop.lnk', target: 'C:\\dash\\run.vbs' },
+      { scope: 'common', name: 'AdsPower.lnk', target: 'C:\\Ads\\AdsPower.exe' },
+    ],
+    runKeys: [
+      { hive: 'HKCU', name: 'GameViewer', command: 'C:\\gv.exe' },
+      { hive: 'HKCU', name: 'OneDrive', command: 'C:\\od.exe' },
+      { hive: 'HKLM', name: 'SecurityHealth', command: 'C:\\sh.exe' },
+      { hive: 'HKLM32', name: 'OldTool', command: 'C:\\old.exe' },
+    ],
+    startupApproved: [
+      { hive: 'HKCU', kind: 'StartupFolder', name: 'ollama.lnk', b0: 3 },
+      { hive: 'HKCU', kind: 'Run', name: 'OneDrive', b0: 1 },
+      { hive: 'HKCU', kind: 'Run', name: 'GameViewer', b0: 2 },
+      { hive: 'HKLM', kind: 'Run', name: 'SecurityHealth', b0: 6 },
+      { hive: 'HKLM32', kind: 'Run32', name: 'OldTool', b0: 5 },
+    ],
+    startupApprovedDenied: ['HKLM:StartupFolder'],
+    tasks: [], services: [],
+  });
+  assert.equal(startup.startupFolder[0].enabled, false);
+  assert.equal(startup.startupFolder[1].enabled, true, '没有记录视为启用');
+  assert.equal(startup.startupFolder[2].enabled, null, '该键读不到则未知');
+  assert.deepEqual(startup.runKeys.map(r => r.enabled), [true, false, true, null]);
+  const single = processes.buildStartup({
+    startupFolder: [],
+    runKeys: [{ hive: 'HKCU', name: 'Only', command: 'C:\\only.exe' }],
+    startupApproved: { hive: 'HKCU', kind: 'Run', name: 'Only', b0: 3 },
+    tasks: [], services: [],
+  });
+  assert.equal(single.startup.runKeys[0].enabled, false, '单条记录被收成对象时仍然算已采集');
+});
+
 test('processes.run：打桩 runner，两次 pwsh 均只读且结果正确组装', async t => {
   const startupRaw = {
-    steps: ['identity', 'startupFolder', 'runKeys', 'scheduledTasks', 'services'].map(n => step(n)),
+    steps: ['identity', 'startupFolder', 'runKeys', 'startupApproved', 'scheduledTasks', 'services'].map(n => step(n)),
     isAdmin: false,
-    startupFolder: [], runKeys: [], tasks: [{ path: '\\', name: 'CodexLogGuard', state: 'Disabled', actions: 'x' }],
+    startupFolder: [{ scope: 'user', name: 'Keep.lnk', target: 'C:\\keep.exe' }],
+    runKeys: [{ hive: 'HKCU', name: 'GameViewer', command: 'C:\\gv.exe' }],
+    startupApproved: [{ hive: 'HKCU', kind: 'Run', name: 'GameViewer', b0: 2 }],
+    startupApprovedDenied: [],
+    tasks: [{ path: '\\', name: 'CodexLogGuard', state: 'Disabled', actions: 'x' }],
     services: [],
   };
-  startupRaw.steps[3] = step('scheduledTasks', true);
   const scripts = [];
   const orig = U.pwshJson;
   U.pwshJson = async s => {
@@ -285,7 +332,10 @@ test('processes.run：打桩 runner，两次 pwsh 均只读且结果正确组装
   assert.equal(data.logicalProcessors, 16);
   assert.deepEqual(data.excludedPids, [process.pid, process.pid + 1], '本 node 进程与本次 pwsh 都排除，即使快照里不在');
   assert.deepEqual(data.startup.scheduledTasks.map(x => x.name), ['CodexLogGuard']);
+  assert.equal(data.startup.runKeys[0].enabled, true);
+  assert.equal(data.startup.startupFolder[0].enabled, true, '没有 StartupApproved 记录时视为启用');
   assert.ok(ctx.limits.some(l => l.includes('非管理员')));
+  assert.ok(!ctx.limits.some(l => l.includes('未区分')), '读到 StartupApproved 后不再声称未区分');
   assert.ok(!('procs' in data) && !('coverage' in data), '内部字段不外泄');
   assert.deepEqual(Object.keys(data).sort(), ['cpuWindowSec', 'excludedPids', 'groups', 'logicalProcessors', 'protectedHits', 'sampledAt', 'startup', 'top', 'totals']);
 });

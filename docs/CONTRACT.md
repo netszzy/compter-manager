@@ -87,9 +87,10 @@ Scan = {
   top: { pid, ppid, name, exePath: string|null, workingSetBytes, privateBytes, cpuPct, group: string|null }[], // 按 private 前 25
   totals: { processCount: number, nodeCount: number, pythonCount: number },
   startup: {
-    startupFolder: { scope: 'user'|'common', name: string, target: string|null }[],
-    runKeys: { hive: 'HKCU'|'HKLM'|'HKLM32', name: string, command: string }[],
-    scheduledTasks: { path: string, name: string, state: string, actions: string }[],   // 非 \Microsoft\ 任务
+    startupFolder: { scope: 'user'|'common', name: string, target: string|null,
+                     enabled: boolean|null }[],   // StartupApproved：true 启用，false 任务管理器已禁用，null 读不到或首字节未知；无记录且键可读为 true。旧巡检可能没有该字段
+    runKeys: { hive: 'HKCU'|'HKLM'|'HKLM32', name: string, command: string, enabled: boolean|null }[],
+    scheduledTasks: { path: string, name: string, state: string, actions: string }[],   // 非 \Microsoft\ 任务。state 为 Windows 枚举名 Disabled/Ready/Running/Queued；界面与报告再译成中文，未知值原样保留
     services: { name, displayName, status, startType }[]   // PathName 不在 %SystemRoot% 下，且运行中或自动启动（Defender 等不在系统目录的微软服务也会出现）
   },
   protectedHits: { kind: 'startup'|'runKey'|'task'|'service'|'process', name: string, reason: string }[]  // 命中 config.protectedNames
@@ -266,7 +267,7 @@ Suggestion = {
 }
 ```
 
-2.0 新增发现：`disk-unhealthy-<n>`（high：健康状态非 Healthy 或有不可纠正读写错误）、`disk-old-hdd-<n>`（medium：机械盘通电时间 ≥ 阈值，建议备份）、`disk-hot-<n>`（medium）、`disk-reliability-unknown`（info：读不到计数，提示管理员运行）、`disk-event-errors`（high）/ `disk-event-warnings`（low，仅在没有错误时出现）、`gpu-hot-<i>`（medium）、`user-path-stale`（low：用户级 PATH 有不存在或重复的条目）。
+2.0 新增发现：`disk-unhealthy-<n>`（high：健康状态非 Healthy 或有不可纠正读写错误）、`disk-old-hdd-<n>`（medium：机械盘通电时间 ≥ 阈值，建议备份）、`disk-hot-<n>`（medium）、`disk-reliability-unknown`（info：读不到计数。这些盘的健康状态都是 Healthy 时，标题写明 Healthy，不把计数缺失说成健康未知；非管理员提示用管理员再跑一次 health）、`disk-event-errors`（high）/ `disk-event-warnings`（low，仅在没有错误时出现）、`gpu-hot-<i>`（medium）、`user-path-stale`（low：用户级 PATH 的失效与重复条目，文案点名；盘符根不算失效）、`user-path-drive-root`（info：用户级 PATH 含盘符根，清理动作不会删除仍然存在的目录）。
 
 ## 4. 报告 `src/report.js`
 

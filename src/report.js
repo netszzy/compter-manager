@@ -5,7 +5,7 @@
 const U = require('./util');
 const AN = require('./analysis');
 
-const { fmtNum, fmtInt, fmtGiB, fmtMiB, measureState, sectionInfo, MANAGER_LABEL, BUILD_KIND_LABEL } = AN;
+const { fmtNum, fmtInt, fmtGiB, fmtMiB, measureState, sectionInfo, taskStateLabel, MANAGER_LABEL, BUILD_KIND_LABEL } = AN;
 
 const CHAPTERS = [
   '一、结论先看',
@@ -472,10 +472,25 @@ function chProcesses(scan, a) {
 
   out.push('### 2. 启动项和服务', '');
   const st = p.startup || {};
+  const taskMgr = item => {
+    if (!item || !Object.prototype.hasOwnProperty.call(item, 'enabled')) return '';
+    if (item.enabled === true) return '，任务管理器中启用';
+    if (item.enabled === false) return '，任务管理器中已禁用';
+    return '，任务管理器启用状态未知';
+  };
   const lines = [];
-  for (const s of objs(st.startupFolder)) lines.push(`- 启动文件夹（${s.scope === 'common' ? '所有用户' : '当前用户'}）：\`${s.name}\``);
-  for (const r of objs(st.runKeys)) lines.push(`- Run 键（${r.hive}）：\`${r.name}\``);
-  for (const k of objs(st.scheduledTasks)) lines.push(`- 计划任务 \`${k.name}\`：${k.state || '状态未知'}`);
+  for (const s of objs(st.startupFolder)) lines.push(`- 启动文件夹（${s.scope === 'common' ? '所有用户' : '当前用户'}）：\`${s.name}\`${taskMgr(s)}`);
+  for (const r of objs(st.runKeys)) lines.push(`- Run 键（${r.hive}）：\`${r.name}\`${taskMgr(r)}`);
+  const tasks = objs(st.scheduledTasks);
+  const disabledN = tasks.filter(t => t.state === 'Disabled').length;
+  const activeN = tasks.filter(t => t.state === 'Ready' || t.state === 'Running' || t.state === 'Queued').length;
+  const otherN = tasks.length - disabledN - activeN;
+  if (tasks.length) {
+    lines.push(`非 Microsoft 计划任务 ${fmtInt(tasks.length)} 个：未禁用 ${fmtInt(activeN)} 个，已禁用 ${fmtInt(disabledN)} 个${otherN ? `，另有 ${fmtInt(otherN)} 个状态未识别` : ''}。已禁用的到点不会运行，不是删除许可。`, '');
+  }
+  const taskRank = s => ({ Running: 0, Queued: 1, Ready: 2, Disabled: 3 }[s] ?? 4);
+  const orderedTasks = tasks.map((t, i) => ({ t, i })).sort((a, b) => taskRank(a.t.state) - taskRank(b.t.state) || a.i - b.i);
+  for (const { t: k } of orderedTasks) lines.push(`- 计划任务 \`${k.name}\`：${taskStateLabel(k.state)}`);
   for (const s of objs(st.services)) lines.push(`- 服务 \`${s.name}\`${s.displayName && s.displayName !== s.name ? `（${s.displayName}）` : ''}：${s.status || '未知'}，${s.startType || '启动类型未知'}`);
   out.push(...(lines.length ? lines : ['（无非 Microsoft 启动项、计划任务或服务）']), '');
   const hits = objs(p.protectedHits);
@@ -514,13 +529,24 @@ function chGit(scan, a) {
   out.push(`本轮从 ${roots.length} 个项目根目录出发进行有界目录发现（访问 ${fmtInt(disc.dirsVisited)} 个目录${disc.truncated ? '，达到遍历上限' : ''}${disc.denied ? `，${fmtInt(disc.denied)} 个拒绝访问` : ''}），再用 Git 实际查询确认：`, '');
   out.push(`- **${fmtInt(total)} 个独立工作副本**`);
   out.push(`- **${fmtInt(dirty)} 个有改动或未跟踪条目**`);
+  const listedDirty = repos.filter(r => r.dirty);
+  const shape = AN.classifyDirty(listedDirty);
+  const hiddenDirty = Math.max(0, dirty - listedDirty.length);
+  const bits = [];
+  if (shape.tracked.length) bits.push(`${fmtInt(shape.tracked.length)} 个有已跟踪改动`);
+  if (shape.untrackedOnly.length) bits.push(`${fmtInt(shape.untrackedOnly.length)} 个只有未跟踪条目`);
+  if (shape.unknown.length) bits.push(`${fmtInt(shape.unknown.length)} 个改动类型未知`);
+  if (bits.length || hiddenDirty) {
+    out.push(`- 明细中 ${bits.join('，') || '没有逐条列出的改动类型'}${hiddenDirty ? `；另有 ${fmtInt(hiddenDirty)} 个只在汇总里，类型未知` : ''}`);
+  }
+  if (shape.untrackedOnly.length) out.push('- 只有未跟踪条目的副本同样默认保护，不能据此清理');
   out.push(`- **${fmtInt(n(sum.clean, total - dirty))} 个干净**`);
   const conflicts = n(sum.conflicts, 0);
   out.push(conflicts > 0 ? `- **${fmtInt(conflicts)} 个存在未合并冲突**` : '- 未发现 Git 报告的未合并冲突条目');
   out.push('', '「未跟踪条目」采用 Git normal 模式，目录可能计为一个条目，**不是逐文件总数**。', '');
 
   const dirtyMain = repos.filter(r => r.dirty && !r.isLinkedWorktree)
-    .sort((x, y) => ((y.trackedChanges || 0) + (y.untrackedEntries || 0)) - ((x.trackedChanges || 0) + (x.untrackedEntries || 0)));
+    .sort((x, y) => ((y.trackedChanges || 0) - (x.trackedChanges || 0)) || ((y.untrackedEntries || 0) - (x.untrackedEntries || 0)));
   if (dirtyMain.length) {
     out.push('重点例子：', '');
     out.push(...table(['工作副本', '已跟踪改动', '未跟踪条目', '分支'], dirtyMain.slice(0, 12).map(r => [

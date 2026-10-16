@@ -118,18 +118,40 @@ function diskFacts(sys, th) {
   return { vols, low: vols.filter(v => v.low), groups, disks: objs(sys.physicalDisks) };
 }
 
+/** 已列出的 dirty 仓库按改动类型分开。trackedChanges 不是数字时记为未知，不当成 0。 */
+function classifyDirty(repos) {
+  const tracked = [];
+  const untrackedOnly = [];
+  const unknown = [];
+  for (const r of objs(repos)) {
+    if (!r.dirty) continue;
+    if (isNum(r.trackedChanges) && r.trackedChanges > 0) tracked.push(r);
+    else if (isNum(r.trackedChanges) && r.trackedChanges === 0 && isNum(r.untrackedEntries) && r.untrackedEntries > 0) untrackedOnly.push(r);
+    else unknown.push(r);
+  }
+  return { tracked, untrackedOnly, unknown };
+}
+
+function byTrackedDesc(a, b) {
+  return ((b.trackedChanges || 0) - (a.trackedChanges || 0)) || ((b.untrackedEntries || 0) - (a.untrackedEntries || 0));
+}
+
 function gitFacts(git) {
   if (!git) return null;
   const repos = objs(git.repos);
   const sum = git.summary && typeof git.summary === 'object' ? git.summary : {};
   const n = (v, fb) => (isNum(v) ? v : fb);
   const dirtyRepos = repos.filter(r => r.dirty);
+  const dirtyShape = classifyDirty(dirtyRepos);
   const linked = repos.filter(r => r.isLinkedWorktree);
   const linkedDirty = linked.filter(r => r.dirty);
   const conflictRepos = repos.filter(r => isNum(r.conflicts) && r.conflicts > 0);
   const wtEntries = repos.flatMap(r => objs(r.worktrees));
   return {
     repos, dirtyRepos, linked, linkedDirty, conflictRepos, wtEntries,
+    trackedDirty: dirtyShape.tracked,
+    untrackedOnly: dirtyShape.untrackedOnly,
+    unknownDirty: dirtyShape.unknown,
     total: n(sum.total, repos.length),
     dirty: n(sum.dirty, dirtyRepos.length),
     clean: n(sum.clean, repos.length - dirtyRepos.length),
@@ -233,13 +255,39 @@ function spaceFacts(space) {
   };
 }
 
+// Get-ScheduledTask 的 State 枚举名。界面与报告译成中文；未知值原样保留，不猜测。
+const TASK_STATE_LABEL = { Disabled: '已禁用', Ready: '就绪', Running: '运行中', Queued: '排队' };
+function taskStateLabel(state) {
+  if (state == null || state === '') return '状态未知';
+  return TASK_STATE_LABEL[state] || `状态 ${state}`;
+}
+
 function procFacts(proc, th) {
   if (!proc) return null;
   const groups = objs(proc.groups);
+  const st = proc.startup && typeof proc.startup === 'object' ? proc.startup : {};
+  const startupDisabled = [];
+  for (const s of objs(st.startupFolder)) if (s.enabled === false && s.name) startupDisabled.push(String(s.name));
+  for (const r of objs(st.runKeys)) if (r.enabled === false && r.name) startupDisabled.push(r.hive ? `${r.hive} ${r.name}` : String(r.name));
+  const hits = objs(proc.protectedHits);
+  const protectedTasks = new Set(hits.filter(h => h.kind === 'task' && h.name).map(h => String(h.name).toLowerCase()));
+  const tasksDisabled = [];
+  const seenTask = new Set();
+  for (const t of objs(st.scheduledTasks)) {
+    if (t.state !== 'Disabled' || !t.name) continue;
+    const name = String(t.name);
+    const key = name.toLowerCase();
+    if (seenTask.has(key)) continue;
+    seenTask.add(key);
+    tasksDisabled.push(name);
+  }
   return {
     groups,
     large: groups.filter(g => isNum(g.privateBytes) && g.privateBytes > th.processGroupWarnMiB * U.MiB),
-    hits: objs(proc.protectedHits),
+    hits,
+    startupDisabled: uniq(startupDisabled),
+    tasksDisabled,
+    tasksDisabledProtected: tasksDisabled.filter(n => protectedTasks.has(n.toLowerCase())),
   };
 }
 
@@ -471,17 +519,35 @@ function diskFindings(d, th, add) {
 }
 
 const changeText = r => `已跟踪 ${fmtInt(r.trackedChanges)}，未跟踪 ${fmtInt(r.untrackedEntries)}`;
+const dirtyKindLabel = r => {
+  if (isNum(r.trackedChanges) && r.trackedChanges > 0) return '有已跟踪改动';
+  if (isNum(r.trackedChanges) && r.trackedChanges === 0 && isNum(r.untrackedEntries) && r.untrackedEntries > 0) return '仅未跟踪';
+  return '改动类型未知';
+};
+
+function dirtySplitText(g) {
+  const hidden = Math.max(0, g.dirty - g.dirtyRepos.length);
+  const parts = [];
+  if (g.trackedDirty.length) parts.push(`${fmtInt(g.trackedDirty.length)} 个有已跟踪改动`);
+  if (g.untrackedOnly.length) parts.push(`${fmtInt(g.untrackedOnly.length)} 个只有未跟踪条目`);
+  if (g.unknownDirty.length) parts.push(`${fmtInt(g.unknownDirty.length)} 个改动类型未知`);
+  let text = parts.length ? `明细里 ${parts.join('，')}。` : '';
+  if (hidden) text += `另有 ${fmtInt(hidden)} 个只在汇总里，类型未知。`;
+  if (g.untrackedOnly.length) text += '只有未跟踪条目的副本同样默认保护，不能据此清理。';
+  return text;
+}
 
 function gitFindings(g, add) {
   if (!g) return;
   if (g.dirty > 0) {
     const examples = g.dirtyRepos.filter(r => !r.isLinkedWorktree)
-      .sort((a, b) => ((b.trackedChanges || 0) + (b.untrackedEntries || 0)) - ((a.trackedChanges || 0) + (a.untrackedEntries || 0)))
+      .slice().sort(byTrackedDesc)
       .slice(0, 6).map(r => `${r.path}（${changeText(r)}）`);
+    const split = dirtySplitText(g);
     add({
       id: 'dirty-repos', severity: 'high', category: 'data-risk', section: 'git',
       title: `${fmtInt(g.dirty)} 个工作副本有未提交修改或未跟踪条目（共 ${fmtInt(g.total)} 个）`,
-      detail: `默认保护，不得删除、重置或清理。${examples.length ? `重点例子：${examples.join('；')}。` : ''}「未跟踪条目」采用 Git normal 模式，目录可能计为一个条目，不是逐文件总数。`,
+      detail: `默认保护，不得删除、重置或清理。${split ? `${split}` : ''}${examples.length ? `重点例子：${examples.join('；')}。` : ''}「未跟踪条目」采用 Git normal 模式，目录可能计为一个条目，不是逐文件总数。`,
       paths: g.dirtyRepos.map(r => r.path),
     });
   }
@@ -525,29 +591,48 @@ function gitFindings(g, add) {
 
 // ---------- 2.0：用户级 PATH 与硬件健康 ----------
 
-/** 用户级 PATH 里目录不存在或与前面（系统级/用户级）重复的条目。 */
+function pathKey(dir) {
+  return str(dir).trim().replace(/[\\/]+$/, '').toLowerCase();
+}
+const isDriveRoot = dir => /^[a-z]:$/i.test(pathKey(dir));
+
+/** 用户级 PATH：不存在的目录、与前面重复的条目、盘符根（H:\ 这类）。盘符根不是失效目录。 */
 function userPathFacts(agents) {
   if (!agents) return null;
   const seen = new Set();
-  const missing = [], dup = [];
+  const missing = [], dup = [], driveRoots = [];
   for (const p of objs(agents.pathDirs)) {
-    const key = str(p.dir).trim().replace(/[\\/]+$/, '').toLowerCase();
+    const key = pathKey(p.dir);
     if (!key) continue;
+    if (p.scope === 'user' && isDriveRoot(p.dir)) driveRoots.push(p.dir);
     if (p.scope === 'user' && seen.has(key)) dup.push(p.dir);
     else if (p.scope === 'user' && p.exists === false && /^[a-z]:\\/.test(key)) missing.push(p.dir);
     seen.add(key);
   }
-  return { missing, dup };
+  return { missing, dup, driveRoots };
 }
 
 function userPathFindings(u, add) {
-  if (!u || (!u.missing.length && !u.dup.length)) return;
-  add({
-    id: 'user-path-stale', severity: 'low', category: 'entry', section: 'agents',
-    title: `用户级 PATH 有 ${u.missing.length} 个失效、${u.dup.length} 个重复条目`,
-    detail: '失效条目会拖慢命令查找、重复条目让入口判断更难读。可用「清理用户级 PATH」动作处理：只动 HKCU，先导出备份，可写回原值；属于改注册表，必须单独确认，不进自动修复批次。',
-    paths: [...u.missing, ...u.dup],
-  });
+  if (!u) return;
+  if (u.missing.length || u.dup.length) {
+    const bits = [];
+    if (u.missing.length) bits.push(`失效：${u.missing.join('、')}`);
+    if (u.dup.length) bits.push(`重复：${u.dup.join('、')}`);
+    add({
+      id: 'user-path-stale', severity: 'low', category: 'entry', section: 'agents',
+      title: `用户级 PATH 有 ${u.missing.length} 个失效、${u.dup.length} 个重复条目`,
+      detail: `${bits.join('。')}。失效条目会拖慢命令查找，重复条目让入口判断更难读。可用「清理用户级 PATH」处理：只动 HKCU，先导出备份，可写回原值；仍然存在的目录和盘符根不会删。属于改注册表，必须单独确认，不进自动修复批次。`,
+      paths: [...u.missing, ...u.dup],
+    });
+  }
+  if (u.driveRoots.length) {
+    add({
+      id: 'user-path-drive-root', severity: 'info', category: 'entry', section: 'agents',
+      title: `用户级 PATH 含 ${fmtInt(u.driveRoots.length)} 个盘符根`,
+      detail: `${u.driveRoots.join('、')}。解析命令时会搜索该盘根目录下的程序，可能挡住后面的同名命令。这不是失效目录，「清理用户级 PATH」不会删除仍然存在的目录；要拿掉需单独决定。`,
+      paths: u.driveRoots.slice(),
+    });
+  }
 }
 
 const HDD_MODEL_RE = /^(WDC\s+)?WD\d{2,}[A-Z]|^ST\d{3,}(DM|DX|VN|NM|VX|LM)|^HGST\s|^HDS\d|^HUS\d|^TOSHIBA\s+(DT|MG|HDW|MD)|^HITACHI\s/i;
@@ -601,13 +686,21 @@ function healthFindings(hf, th, add) {
   }
   const noRel = hf.disks.filter(x => !x.r);
   if (noRel.length) {
+    const withStatus = noRel.filter(x => str(x.d.healthStatus));
+    const healthyN = withStatus.filter(x => /^healthy$/i.test(str(x.d.healthStatus))).length;
+    const allHealthy = withStatus.length === noRel.length && healthyN === noRel.length;
+    const title = allHealthy
+      ? `${fmtInt(noRel.length)} 块盘健康状态为 Healthy，但读不到温度、通电时间与读写错误计数`
+      : `${fmtInt(noRel.length)} 块盘读不到温度、通电时间与读写错误计数`;
+    let detail = hf.isAdmin === false
+      ? '健康状态来自 Get-PhysicalDisk，不需要管理员。温度、通电时间与读写错误计数需要管理员。请用管理员身份打开 PowerShell 7，在本目录运行一次 node src/cli.js scan --phases health（仍然只读）。'
+      : `读不到计数的盘：${noRel.map(x => x.name).join('、')}。控制器或驱动不提供这些计数时，可用厂商工具或 CrystalDiskInfo 只读查看 SMART。`;
+    if (!allHealthy && withStatus.length) {
+      detail = `已读到的健康状态：${withStatus.map(x => `${x.name} ${x.d.healthStatus}`).join('、')}。` + detail;
+    }
     add({
       id: 'disk-reliability-unknown', severity: 'info', category: 'hardware', section: 'health',
-      title: `${noRel.length} 块盘读不到温度、通电时间与读写错误计数`,
-      detail: hf.isAdmin === false
-        ? '当前不是管理员。请用管理员身份打开 PowerShell 7，在本目录运行一次 node src/cli.js scan --phases health（仍然只读）。'
-        : `读不到的盘：${noRel.map(x => x.name).join('、')}。控制器或驱动不提供这些计数时，可用厂商工具或 CrystalDiskInfo 只读查看 SMART。`,
-      paths: [],
+      title, detail, paths: [],
     });
   }
   const ev = hf.events;
@@ -852,6 +945,23 @@ function procFindings(p, th, add) {
       title: `${g.name} 私有提交内存约 ${fmtMiB(g.privateBytes)}（${fmtInt(g.processCount)} 个进程）`,
       detail: `超过提示阈值 ${fmtInt(th.processGroupWarnMiB)} MiB。进程数不是会话数，工作集可能包含共享页；没有证据支持一键结束所有 node.exe/python.exe，优先在应用内正常结束任务。`,
       paths: arr(g.exeSamples).slice(0, 3),
+    });
+  }
+  if (p.tasksDisabled.length) {
+    let detail = `${p.tasksDisabled.join('、')}。到点不会运行。这不是删除许可，本工具也不改计划任务。`;
+    if (p.tasksDisabledProtected.length) detail += `其中 ${p.tasksDisabledProtected.join('、')} 属于勿动清单，即使已禁用也不要删除。`;
+    add({
+      id: 'tasks-disabled', severity: 'info', category: 'process', section: 'processes',
+      title: `${fmtInt(p.tasksDisabled.length)} 个计划任务已禁用`,
+      detail, paths: [],
+    });
+  }
+  if (p.startupDisabled.length) {
+    add({
+      id: 'startup-disabled', severity: 'info', category: 'process', section: 'processes',
+      title: `${fmtInt(p.startupDisabled.length)} 个启动项已在任务管理器中禁用`,
+      detail: `${p.startupDisabled.join('、')}。登记还在，登录时不会启动。这不是删除许可，本工具也不改这些注册表值。`,
+      paths: [],
     });
   }
   if (p.hits.length) {
@@ -1281,8 +1391,8 @@ function buildKeep(facts, cfg) {
   const prot = classifyProtected(cfg);
   if (g) {
     const items = [
-      ...g.linkedDirty.map(r => `${r.path}（附加 Worktree，${changeText(r)}）`),
-      ...g.dirtyRepos.filter(r => !r.isLinkedWorktree).map(r => `${r.path}（${changeText(r)}）`),
+      ...g.linkedDirty.slice().sort(byTrackedDesc).map(r => `${r.path}（附加 Worktree，${dirtyKindLabel(r)}，${changeText(r)}）`),
+      ...g.dirtyRepos.filter(r => !r.isLinkedWorktree).slice().sort(byTrackedDesc).map(r => `${r.path}（${dirtyKindLabel(r)}，${changeText(r)}）`),
     ];
     if (g.dirty > g.dirtyRepos.length) items.push(`另有 ${fmtInt(g.dirty - g.dirtyRepos.length)} 个有改动的工作副本未在明细中列出，以 Git 统计为准`);
     if (items.length) keep.push({ title: '有改动的仓库与 Worktree', items });
@@ -1419,7 +1529,7 @@ function analyze(scan, config) {
 }
 
 module.exports = {
-  analyze, measureState, preferredInstall, sectionInfo,
+  analyze, classifyDirty, taskStateLabel, measureState, preferredInstall, sectionInfo,
   fmtNum, fmtInt, fmtGiB, fmtMiB,
   SECTION_IDS, SECTION_TITLES, ACTION_RISK, MANAGER_LABEL, BUILD_KIND_LABEL,
 };

@@ -288,6 +288,36 @@
     return box;
   }
 
+  // 各阶段页顶部：和总览同一套发现。高、中风险展开说明；只有低风险和提示时默认展开标题。
+  function sectionBrief(sectionId) {
+    const a = analysis();
+    if (!a) return null;
+    const findings = (a.findings || []).filter(f => f.section === sectionId)
+      .slice().sort((x, y) => (SEV_ORDER[x.severity] ?? 9) - (SEV_ORDER[y.severity] ?? 9));
+    const row = (f, withDetail) => h('li', null,
+      sevChip(f.severity),
+      h('div', null,
+        h('div', { class: 'finding-title' }, f.title),
+        withDetail && f.detail ? h('div', { class: 'finding-detail' }, f.detail) : null));
+    if (!findings.length) return h('p', { class: 'muted small' }, '本节没有单独的发现。');
+    const urgent = findings.filter(f => f.severity === 'high' || f.severity === 'medium');
+    const rest = findings.filter(f => !urgent.includes(f));
+    const box = h('div', { class: 'section' });
+    if (urgent.length) {
+      const list = h('ul', { class: 'findings' });
+      for (const f of urgent) list.append(row(f, true));
+      box.append(list);
+    }
+    if (rest.length) {
+      const list = h('ul', { class: 'findings' });
+      for (const f of rest) list.append(row(f, false));
+      const attrs = { class: 'fold' };
+      if (!urgent.length) attrs.open = true;
+      box.append(h('details', attrs, h('summary', null, urgent.length ? `其余 ${rest.length} 条` : `本节 ${rest.length} 条`), list));
+    }
+    return box;
+  }
+
   // ---------- Markdown（仅本工具自己生成的报告） ----------
 
   function inlineMd(text) {
@@ -1163,17 +1193,21 @@
     const root = h('div', null, sectionMeta('health'));
     const d = dat('health');
     if (!d) return root;
-    if (d.isAdmin === false) root.append(callout('warn', '当前不是管理员：温度、通电时间与读写错误计数可能读不到。需要时用管理员 PowerShell 7 在本目录运行一次 node src/cli.js scan --phases health（仍然只读）。', I.warn));
-    const a = analysis();
-    const fs = ((a && a.findings) || []).filter(f => f.section === 'health' && f.severity !== 'info');
-    for (const f of fs) root.append(callout(f.severity === 'high' ? 'danger' : 'warn', `${f.title}。${f.detail}`, f.severity === 'high' ? I.fail : I.warn));
+    const brief = sectionBrief('health');
+    if (brief) root.append(brief);
     const rel = r => r.reliability || {};
     const n = v => (v == null ? '—' : fmtNum(v));
     root.append(h('div', { class: 'section' }, sectionHead('物理盘', `${(d.disks || []).length} 块`), table([
       { key: 'number', label: '#', num: true },
       { key: 'model', label: '型号', render: r => h('div', null, r.model, h('div', { class: 'small sub' }, [r.busType, r.mediaType].filter(Boolean).join(' '))) },
       { key: 'letters', label: '盘符', render: r => (r.letters || []).join(' ') },
-      { key: 'healthStatus', label: '健康', render: r => chip(r.healthStatus || '未知', /^healthy$/i.test(r.healthStatus || '') ? 'ok' : 'high') },
+      { key: 'healthStatus', label: '健康', render: r => {
+        const s = r.healthStatus == null ? '' : String(r.healthStatus).trim();
+        if (!s) return chip('未知', 'outline');
+        if (/^healthy$/i.test(s)) return chip(s, 'ok');
+        if (/^warning$/i.test(s)) return chip(s, 'medium');
+        return chip(s, 'high');
+      } },
       { key: 'temp', label: '温度 °C', num: true, render: r => r.reliability ? n(rel(r).temperatureC) : h('span', { class: 'muted' }, '读不到'), sort: r => rel(r).temperatureC },
       { key: 'poh', label: '通电小时', num: true, render: r => r.reliability ? n(rel(r).powerOnHours) : h('span', { class: 'muted' }, '读不到'), sort: r => rel(r).powerOnHours },
       { key: 'rerr', label: '读错误（不可纠正）', num: true, render: r => r.reliability ? `${n(rel(r).readErrorsTotal)}（${n(rel(r).readErrorsUncorrected)}）` : '' },
@@ -1230,33 +1264,58 @@
     kpi('A 级清理候选', totalText(counts.tierABytes, counts.tierALowerBound), '需确认，不等于已可回收');
     if (tight) kpi('最紧张的卷', `${tight.letter} ${fmtBytes(tight.freeBytes)}`, `可用 ${fmtPct(tight.freePct)}`);
     if (sys && sys.memory) kpi('可用内存', fmtBytes(sys.memory.freeBytes), `共 ${fmtBytes(sys.memory.totalBytes)}，单次快照`);
-    kpi('高 / 中风险发现', `${fmtNum(counts.findingsHigh ?? 0)} / ${fmtNum(counts.findingsMedium ?? 0)}`, '详见下方列表');
     root.append(kpis);
     root.append(trendPanel());
 
-    if (a && (a.conclusions || []).length) {
-      root.append(h('div', { class: 'section' }, sectionHead('结论先看'),
-        h('ol', { class: 'conclusions' }, a.conclusions.map(c => h('li', null, inlineMd(c))))));
-    }
-
-    const findings = ((a && a.findings) || []).slice().sort((x, y) => (SEV_ORDER[x.severity] ?? 9) - (SEV_ORDER[y.severity] ?? 9));
-    const listEl = h('ul', { class: 'findings' });
-    for (const f of findings) {
+    const briefText = s => {
+      const t = String(s || '').replace(/\s+/g, ' ').trim();
+      if (t.length <= 140) return t;
+      const i = t.indexOf('。');
+      return i > 20 && i < 160 ? t.slice(0, i + 1) : `${t.slice(0, 140)}…`;
+    };
+    const findingRow = (f, withDetail) => {
       const route = ROUTES.find(r => r.section === f.section);
-      listEl.append(h('li', null,
+      return h('li', null,
         sevChip(f.severity),
         h('div', null,
           h('div', { class: 'finding-title' }, f.title),
-          f.detail ? h('div', { class: 'finding-detail' }, f.detail) : null,
-          (f.paths || []).length ? h('div', { class: 'finding-paths' }, f.paths.slice(0, 6).map(p => h('div', { class: 'path' }, p)),
-            f.paths.length > 6 ? h('div', { class: 'muted small' }, `另有 ${f.paths.length - 6} 个`) : null) : null),
-        route ? h('a', { class: 'small', href: `#/${route.id}` }, `查看${route.title}`) : h('span')));
+          withDetail && f.detail ? h('div', { class: 'finding-detail' }, f.detail) : null),
+        route ? h('a', { class: 'small', href: `#/${route.id}` }, route.title) : h('span'));
+    };
+    if (a) {
+      const rec = (a.suggestions || []).filter(s => s.recommended);
+      const doList = h('ul', { class: 'brief' });
+      for (const s of rec) {
+        doList.append(h('li', null,
+          h('a', { href: '#/next' }, s.title),
+          h('span', { class: 'sub' }, briefText(s.summary))));
+      }
+      root.append(h('div', { class: 'section' }, sectionHead('先做', rec.length ? h('a', { class: 'small', href: '#/next' }, '去处理') : null),
+        rec.length ? doList : empty('这次没有建议先做的动作。')));
+
+      const findings = (a.findings || []).slice().sort((x, y) => (SEV_ORDER[x.severity] ?? 9) - (SEV_ORDER[y.severity] ?? 9));
+      const urgent = findings.filter(f => f.severity === 'high' || f.severity === 'medium');
+      const rest = findings.filter(f => f.severity !== 'high' && f.severity !== 'medium');
+      const urgentList = h('ul', { class: 'findings' });
+      for (const f of urgent) urgentList.append(findingRow(f, true));
+      root.append(h('div', { class: 'section' }, sectionHead('先看', urgent.length ? `${urgent.length} 条高、中风险` : '没有高、中风险'),
+        urgent.length ? urgentList : empty('没有需要马上处理的高、中风险发现。明细在各阶段页和报告里。')));
+      if (rest.length) {
+        const low = rest.filter(f => f.severity === 'low').length;
+        const info = rest.length - low;
+        const restList = h('ul', { class: 'findings' });
+        for (const f of rest) restList.append(findingRow(f, false));
+        root.append(h('details', { class: 'fold' },
+          h('summary', null, `其余 ${rest.length} 条（低 ${low}、提示 ${info}）`),
+          restList));
+      }
     }
-    root.append(h('div', { class: 'section' }, sectionHead('发现', `${findings.length} 条，按风险排序`),
-      findings.length ? listEl : empty('没有发现')));
 
     const phaseRows = ((S.state && S.state.phases) || []).map(p => ({ ...p, s: sec(p.id) }));
-    root.append(h('div', { class: 'section' }, sectionHead('各阶段状态'), table([
+    const reusedN = phaseRows.filter(r => r.s && r.s.reusedFrom).length;
+    root.append(h('details', { class: 'fold' },
+      h('summary', null, reusedN ? `采集状态（${reusedN} 个阶段沿用上次）` : '采集状态'),
+      table([
       { key: 'title', label: '阶段', render: r => h('a', { href: `#/${(ROUTES.find(x => x.section === r.id) || {}).id || 'overview'}` }, r.title) },
       { key: 'status', label: '状态', render: r => r.s ? statusChip(r.s.status) : chip('无数据') },
       { key: 'dur', label: '耗时', num: true, render: r => r.s ? fmtDur(r.s.durationMs) : '' },
@@ -1276,8 +1335,7 @@
     if (!a) { root.append(empty('没有可用的分析结果，请先完成一次巡检。')); return root; }
     root.append(fixPanel());
     root.append(playbookPanel());
-    const list = (a.suggestions || []).slice().sort((x, y) => (x.order ?? 99) - (y.order ?? 99));
-    for (const s of list) {
+    const suggestionBox = s => {
       const box = h('div', { class: `suggestion ${s.recommended ? 'recommended' : ''}` });
       box.append(h('div', { class: 'suggestion-head' },
         h('span', { class: 'letter', 'aria-hidden': 'true' }, s.letter || String(s.order ?? '')),
@@ -1306,10 +1364,20 @@
       }
       if (!(s.actions || []).length) acts.append(h('div', { class: 'action-row' }, h('span', { class: 'muted small' }, '没有可执行的动作'), h('span')));
       box.append(acts);
-      root.append(box);
+      return box;
+    };
+    const list = (a.suggestions || []).slice().sort((x, y) => (x.order ?? 99) - (y.order ?? 99));
+    const now = list.filter(s => s.recommended);
+    const later = list.filter(s => !s.recommended);
+    for (const s of now) root.append(suggestionBox(s));
+    if (later.length) {
+      const fold = h('details', { class: 'fold' }, h('summary', null, `暂缓 ${later.length} 项`));
+      for (const s of later) fold.append(suggestionBox(s));
+      root.append(fold);
     }
     if (a.keep && a.keep.length) {
-      root.append(h('div', { class: 'section' }, sectionHead('默认不动（C 级与勿动清单）'),
+      const n = a.keep.reduce((s, k) => s + (k.items || []).length, 0);
+      root.append(h('details', { class: 'fold' }, h('summary', null, `默认不动（${n} 条）`),
         h('div', { class: 'panel panel-pad' }, a.keep.map(k => h('div', null, h('strong', null, k.title),
           h('ul', { class: 'small sub' }, (k.items || []).map(i => h('li', null, i))))))));
     }
@@ -1322,6 +1390,8 @@
     const root = h('div', null, sectionMeta('system'));
     const d = dat('system');
     if (!d) return root;
+    const brief = sectionBrief('system');
+    if (brief) root.append(brief);
     const os = d.os || {}, cpu = d.cpu || {}, mem = d.memory || {};
     root.append(h('div', { class: 'section' }, sectionHead('系统与硬件'), h('div', { class: 'panel panel-pad' }, kv([
       ['Windows', `${os.caption || ''} ${os.displayVersion || ''}`.trim()],
@@ -1365,6 +1435,8 @@
     const root = h('div', null, sectionMeta('devenv'));
     const d = dat('devenv');
     if (!d) return root;
+    const brief = sectionBrief('devenv');
+    if (brief) root.append(brief);
     root.append(h('div', { class: 'section' }, sectionHead('工具'), table([
       { key: 'name', label: '工具' },
       { key: 'found', label: '状态', render: r => r.found ? chip('已找到', 'ok') : chip('未发现', 'outline') },
@@ -1411,6 +1483,8 @@
     const root = h('div', null, sectionMeta('agents'));
     const d = dat('agents');
     if (!d) return root;
+    const brief = sectionBrief('agents');
+    if (brief) root.append(brief);
     root.append(h('div', { class: 'section' }, sectionHead('命令行 Agent', '点击行展开全部入口'), table([
       { key: 'name', label: 'Agent', render: r => h('div', null, h('strong', null, r.name), h('div', { class: 'mono muted' }, r.command)) },
       { key: 'status', label: '状态', render: r => statusChip(r.status) },
@@ -1468,9 +1542,20 @@
       } },
     ], d.managementTools || [])));
     if ((d.pathDirs || []).length) {
+      const seenPath = new Set();
+      const dupIdx = new Set();
+      for (const p of d.pathDirs) {
+        const key = String(p.dir || '').trim().replace(/[\\/]+$/, '').toLowerCase();
+        if (!key) continue;
+        if (p.scope === 'user' && seenPath.has(key)) dupIdx.add(p.index);
+        seenPath.add(key);
+      }
+      const driveRoot = dir => /^[a-z]:\\?$/i.test(String(dir || '').trim());
       root.append(h('details', { class: 'section' }, h('summary', { class: 'small muted' }, `PATH 目录顺序（${d.pathDirs.length} 条，以注册表为准）`), table([
         { key: 'index', label: '#', num: true }, { key: 'scope', label: '范围' },
-        { key: 'dir', label: '目录', render: r => pathText(r.dir) },
+        { key: 'dir', label: '目录', render: r => h('span', null, pathText(r.dir), ' ',
+          dupIdx.has(r.index) ? chip('重复', 'low') : null,
+          r.scope === 'user' && driveRoot(r.dir) ? chip('盘符根', 'outline') : null) },
         { key: 'exists', label: '存在', render: r => r.exists ? '' : chip('不存在', 'low') },
       ], d.pathDirs)));
     }
@@ -1483,6 +1568,8 @@
     const root = h('div', null, sectionMeta('processes'));
     const d = dat('processes');
     if (!d) return root;
+    const brief = sectionBrief('processes');
+    if (brief) root.append(brief);
     root.append(callout('', '这些是进程数，不是独立会话数；工作集含共享页，不能简单相加；短窗口 CPU 不能证明长期无卡顿。没有证据支持「一键结束所有 node/python」。'));
     root.append(h('div', { class: 'section' }, sectionHead('应用组', `采样 ${fmtTime(d.sampledAt)}，CPU 窗口 ${d.cpuWindowSec ?? '?'} 秒`), table([
       { key: 'name', label: '应用组' },
@@ -1502,17 +1589,36 @@
     const st = d.startup || {};
     const protectedSet = new Set((d.protectedHits || []).map(x => `${x.kind}:${x.name}`.toLowerCase()));
     const prot = (kind, name) => protectedSet.has(`${kind}:${name}`.toLowerCase()) ? chip('勿动', 'accent') : null;
-    root.append(h('div', { class: 'section' }, sectionHead('启动文件夹'), table([
+    const taskMgr = r => {
+      if (!Object.prototype.hasOwnProperty.call(r, 'enabled')) return h('span', { class: 'muted' }, '未采集');
+      if (r.enabled === true) return chip('启用', 'ok');
+      if (r.enabled === false) return chip('已禁用', 'low');
+      return chip('未知', 'outline');
+    };
+    const startupAside = '按任务管理器 StartupApproved；无记录视为启用';
+    root.append(h('div', { class: 'section' }, sectionHead('启动文件夹', startupAside), table([
       { key: 'scope', label: '范围' }, { key: 'name', label: '名称', render: r => h('span', null, r.name, ' ', prot('startup', r.name)) },
+      { key: 'enabled', label: '任务管理器', render: taskMgr },
       { key: 'target', label: '目标', render: r => pathText(r.target) },
     ], st.startupFolder || [])));
-    root.append(h('div', { class: 'section' }, sectionHead('注册表 Run'), table([
+    root.append(h('div', { class: 'section' }, sectionHead('注册表 Run', startupAside), table([
       { key: 'hive', label: '位置' }, { key: 'name', label: '名称', render: r => h('span', null, r.name, ' ', prot('runKey', r.name)) },
+      { key: 'enabled', label: '任务管理器', render: taskMgr },
       { key: 'command', label: '命令', render: r => h('span', { class: 'path' }, r.command) },
     ], st.runKeys || [])));
-    root.append(h('div', { class: 'section' }, sectionHead('计划任务（非 Microsoft）'), table([
+    // 状态文案与 analysis.taskStateLabel 一致：Disabled/Ready/Running/Queued。
+    const taskStateCell = state => {
+      if (state === 'Disabled') return chip('已禁用', 'low');
+      if (state === 'Ready') return chip('就绪', 'ok');
+      if (state === 'Running') return chip('运行中', 'accent');
+      if (state === 'Queued') return chip('排队', 'outline');
+      return h('span', { class: 'muted' }, state ? `状态 ${state}` : '状态未知');
+    };
+    if (!S.ui.sort.tasks) S.ui.sort.tasks = { key: 'state', dir: 1 };
+    root.append(h('div', { class: 'section' }, sectionHead('计划任务（非 Microsoft）', '已禁用的到点不会运行，不是删除许可'), table([
       { key: 'name', label: '任务', render: r => h('span', null, r.name, ' ', prot('task', r.name)) },
-      { key: 'path', label: '路径' }, { key: 'state', label: '状态' },
+      { key: 'path', label: '路径' },
+      { key: 'state', label: '状态', render: r => taskStateCell(r.state), sort: r => ({ Running: 0, Queued: 1, Ready: 2, Disabled: 3 }[r.state] ?? 9) },
       { key: 'actions', label: '动作', render: r => h('span', { class: 'path' }, r.actions) },
     ], st.scheduledTasks || [], { id: 'tasks' })));
     root.append(h('div', { class: 'section' }, sectionHead('服务（非系统目录）'), table([
@@ -1533,11 +1639,19 @@
     const root = h('div', null, sectionMeta('git'));
     const d = dat('git');
     if (!d) return root;
+    const brief = sectionBrief('git');
+    if (brief) root.append(brief);
     const s = d.summary || {};
     const kpis = h('div', { class: 'kpis' });
     const kpi = (label, value, sub, alert) => kpis.append(h('div', { class: `kpi ${alert ? 'alert' : ''}` }, h('div', { class: 'kpi-label' }, label), h('div', { class: 'kpi-value' }, value), sub ? h('div', { class: 'kpi-sub' }, sub) : null));
     kpi('独立工作副本', fmtNum(s.total), '按真实顶层路径去重');
-    kpi('有改动或未跟踪', fmtNum(s.dirty), `干净 ${fmtNum(s.clean)}`, s.dirty > 0);
+    const listedDirty = (d.repos || []).filter(r => r.dirty);
+    const trackedN = listedDirty.filter(r => typeof r.trackedChanges === 'number' && r.trackedChanges > 0).length;
+    const onlyN = listedDirty.filter(r => r.trackedChanges === 0 && typeof r.untrackedEntries === 'number' && r.untrackedEntries > 0).length;
+    const hiddenDirty = Math.max(0, (s.dirty || 0) - listedDirty.length);
+    kpi('有改动或未跟踪', fmtNum(s.dirty), hiddenDirty
+      ? `明细 ${trackedN} 个有已跟踪改动，${onlyN} 个仅未跟踪`
+      : `已跟踪改动 ${trackedN}，仅未跟踪 ${onlyN}`, s.dirty > 0);
     kpi('附加 Worktree', fmtNum(s.linkedWorktrees), `其中有改动 ${fmtNum(s.linkedDirty)}`, s.linkedDirty > 0);
     kpi('未合并冲突', fmtNum(s.conflicts), null, s.conflicts > 0);
     kpi('领先本地缓存上游', fmtNum(s.aheadOfUpstream), '未 fetch，不代表远端现状');
@@ -1545,7 +1659,7 @@
     root.append(callout('', '「未跟踪条目」按 Git normal 模式计数，一个目录可能只算一条，不是逐文件总数。detached HEAD 本身不表示孤立或可删除。'));
 
     const seg = h('div', { class: 'segmented', role: 'group', 'aria-label': '筛选' });
-    for (const [id, label] of [['all', '全部'], ['dirty', '有改动'], ['linked', '附加 Worktree'], ['clean', '干净']]) {
+    for (const [id, label] of [['all', '全部'], ['dirty', '有改动'], ['tracked', '已跟踪'], ['untracked', '仅未跟踪'], ['linked', '附加 Worktree'], ['clean', '干净']]) {
       const b = h('button', { 'aria-pressed': S.ui.gitFilter === id ? 'true' : 'false' }, label);
       b.addEventListener('click', () => { S.ui.gitFilter = id; render(); });
       seg.append(b);
@@ -1557,12 +1671,17 @@
     const q = S.ui.gitQuery.trim().toLowerCase();
     const repos = (d.repos || []).filter(r => {
       if (S.ui.gitFilter === 'dirty' && !r.dirty) return false;
+      if (S.ui.gitFilter === 'tracked' && !(r.dirty && typeof r.trackedChanges === 'number' && r.trackedChanges > 0)) return false;
+      if (S.ui.gitFilter === 'untracked' && !(r.dirty && r.trackedChanges === 0 && typeof r.untrackedEntries === 'number' && r.untrackedEntries > 0)) return false;
       if (S.ui.gitFilter === 'linked' && !r.isLinkedWorktree) return false;
       if (S.ui.gitFilter === 'clean' && r.dirty) return false;
       return !q || String(r.path).toLowerCase().includes(q);
     });
+    if (!S.ui.sort.repos) S.ui.sort.repos = { key: 'trackedChanges', dir: -1 };
     root.append(h('div', { class: 'section' }, sectionHead('仓库', `显示 ${repos.length} 个`), table([
       { key: 'path', label: '工作副本', render: r => h('div', null, pathText(r.path), h('div', { class: 'chips' },
+        r.dirty && typeof r.trackedChanges === 'number' && r.trackedChanges > 0 ? chip('已跟踪改动', 'medium') : null,
+        r.dirty && r.trackedChanges === 0 && typeof r.untrackedEntries === 'number' && r.untrackedEntries > 0 ? chip('仅未跟踪', 'outline') : null,
         r.isLinkedWorktree ? chip('附加 Worktree', 'accent') : null, r.detached ? chip('detached', 'outline') : null,
         r.stashCount ? chip(`stash ${r.stashCount}`, 'outline') : null, r.indexUnchanged === false ? chip('索引有变化', 'medium') : null)) },
       { key: 'branch', label: '分支', render: r => r.branch || (r.head ? h('span', { class: 'mono' }, r.head) : '') },
@@ -1572,6 +1691,7 @@
       { key: 'ahead', label: '领先/落后', num: true, sort: r => r.ahead, render: r => r.upstream ? `${r.ahead ?? '?'} / ${r.behind ?? '?'}` : h('span', { class: 'muted' }, '无上游') },
       { key: 'allocatedBytes', label: '实际占用', num: true, render: r => r.allocatedBytes == null ? '' : fmtBytes(r.allocatedBytes) },
     ], repos, {
+      // 默认把已跟踪改动多的排在前面；用户点过列标题之后沿用该选择。
       id: 'repos', rowKey: r => r.path,
       expand: r => h('div', null,
         kv([['gitDir', r.gitDir], ['commonDir', r.commonDir], ['主 Worktree', r.mainWorktree || (r.isLinkedWorktree ? '未知' : '本身')], ['上游', r.upstream || '无']]),
@@ -1596,6 +1716,8 @@
     const root = h('div', null, sectionMeta('space'));
     const d = dat('space');
     const a = analysis();
+    const brief = sectionBrief('space');
+    if (brief) root.append(brief);
     root.append(callout('', '口径：Windows 实际分配空间，按卷与文件标识去重，不跟随 junction/符号链接。「占用多少」与「安全可删多少」分开报告；标「下界」的表示扫描未完成。'));
     if (a && a.cleanup) {
       const tiers = a.cleanup.tiers || [];

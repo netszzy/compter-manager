@@ -125,7 +125,32 @@ test('分析：老机械盘通电时间高 → 中风险提示备份；有错误
   assert.equal(b.findings.find(f => f.id === 'disk-unhealthy-1').severity, 'high');
   assert.ok(!b.findings.some(f => f.id === 'disk-event-warnings'), '有错误时不再单列警告');
   assert.match(b.findings.find(f => f.id === 'disk-reliability-unknown').detail, /管理员.*scan --phases health/);
+  assert.match(b.findings.find(f => f.id === 'disk-reliability-unknown').detail, /不需要管理员/);
   assert.ok(b.counts.findingsHigh >= a.counts.findingsHigh + 3);
+});
+
+test('读不到可靠性计数时，Healthy 不写成健康未知；没有健康状态时标题不提 Healthy', () => {
+  const s = sample();
+  s.sections.health.data.isAdmin = false;
+  for (const d of s.sections.health.data.disks) {
+    d.reliability = null;
+    d.healthStatus = 'Healthy';
+  }
+  const f = A.analyze(s, config).findings.find(x => x.id === 'disk-reliability-unknown');
+  assert.match(f.title, /健康状态为 Healthy/);
+  assert.match(f.detail, /不需要管理员/);
+  assert.match(f.detail, /scan --phases health/);
+
+  const t = sample();
+  t.sections.health.data.isAdmin = false;
+  for (const d of t.sections.health.data.disks) {
+    d.reliability = null;
+    d.healthStatus = null;
+  }
+  const g = A.analyze(t, config).findings.find(x => x.id === 'disk-reliability-unknown');
+  assert.doesNotMatch(g.title, /Healthy/);
+  assert.match(g.title, /读不到温度/);
+  assert.match(g.detail, /不需要管理员/);
 });
 
 test('报告：第二节末尾有硬件健康小节，读不到的盘写「读不到」，不改变九节结构', () => {

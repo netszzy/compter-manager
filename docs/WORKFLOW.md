@@ -25,19 +25,19 @@
 | 阶段 | 采集器 | 内容 | 关键口径 |
 |---|---|---|---|
 | 1 系统与磁盘 | `system` | Windows 版本/Build、CPU、内存、卷、物理盘映射 | 同一物理盘的多个分区互相复制不算备份 |
-| 2 进程与启动项 | `processes` | 按程序路径+父子链归组的进程资源、启动文件夹、Run、非 Microsoft 计划任务、服务 | 进程数不等于会话数；工作集含共享页；命令行不落盘 |
+| 2 进程与启动项 | `processes` | 按程序路径+父子链归组的进程资源、启动文件夹、Run、非 Microsoft 计划任务、服务 | 进程数不等于会话数；工作集含共享页；命令行不落盘；启动文件夹与 Run 按 StartupApproved 区分已禁用项（无记录视为启用）；计划任务 Disabled 译成已禁用，到点不会运行，不是删除许可 |
 | 3 开发环境 | `devenv` | Git/Node/Python/npm/pnpm/uv/Corepack/winget/Scoop/Choco/WSL/Docker | 不启动 WSL 发行版；「未发现 Windows 侧 Docker」不等于整机没有 |
 | 4 Agent 入口 | `agents` | 每个 CLI 的全部 PATH 命中、包装器目标、版本、各份安装；桌面应用；管理工具 | PATH 以注册表为准；版本优先实际 `--version`，失败退包元数据 |
 | 5 项目与 Git | `git` | 有界发现仓库，status/worktree list，冲突、领先落后、stash | `--no-optional-locks`，关闭 fsmonitor/untrackedCache/自动维护；不 fetch；核对索引前后不变 |
 | 6 缓存与空间 | `space` | 缓存目标、构建目录、旧 Codex 版本、会话目录体积 | 实际分配口径、`dev:ino` 去重、外部硬链接单列、不跟随 junction、超时如实标下界 |
-| 7 硬件健康（2.0） | `health` | 物理盘健康与可靠性计数（通电时间、温度、读写错误）、近 7 天 System 日志磁盘类错误/警告（disk、Ntfs、stornvme、storahci）、NVIDIA GPU（`nvidia-smi`） | 可靠性计数多数需要管理员：非管理员如实写进覆盖限制，建议用管理员跑一次 `node src/cli.js scan --phases health`；读不到记「读不到」不记 0；没有 nvidia-smi 只跳过 GPU |
+| 7 硬件健康（2.0） | `health` | 物理盘健康与可靠性计数（通电时间、温度、读写错误）、近 7 天 System 日志磁盘类错误/警告（disk、Ntfs、stornvme、storahci）、NVIDIA GPU（`nvidia-smi`） | 健康状态来自 Get-PhysicalDisk，不需要管理员；可靠性计数多数需要管理员。非管理员如实写进覆盖限制，建议用管理员跑一次 `node src/cli.js scan --phases health`。读不到计数不等于健康未知，没有健康状态时显示「未知」而不当成不健康；读不到记「读不到」不记 0；没有 nvidia-smi 只跳过 GPU |
 
 运行方式：窗口右上角「重新巡检」（可只选部分阶段，其余沿用上次结果），或 `node src/cli.js scan`。
 产物：`runs/<id>/scan.json`、`report.md`、`handoff.md`（保留最近 20 次）；每次巡检另向 `runs/history.jsonl` 追加一行关键指标（不参与轮换），`node src/cli.js trend` 查看趋势，总览页显示与上次相比的变化。
 
 ## 第二段：分析分级（`src/analysis.js`）
 
-- **发现**按 高/中/低/提示 排序：数据风险（有改动的仓库与附加 Worktree、冲突）> 入口问题（失效包装器、多份安装、`code` 指向其他 IDE）> 空间 > 工具与覆盖限制。
+- **发现**按 高/中/低/提示 排序：数据风险（有改动的仓库与附加 Worktree、冲突）> 入口问题（失效包装器、多份安装、`code` 指向其他 IDE）> 空间 > 工具与覆盖限制。有改动的仓库在明细里再分成「有已跟踪改动」和「只有未跟踪条目」；后者同样默认保护，不能据此清理。
 - **清理分级**：
   - A 级（可先申请批准）：npm 内容缓存 `_cacache`、pip 缓存。
   - B 级（项目级确认）：构建目录、旧 Codex 独立版、uv/pnpm 未引用缓存。

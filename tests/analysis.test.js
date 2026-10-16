@@ -39,7 +39,7 @@ test('主路径：关键发现、级别与稳定 id', () => {
     'invalid-git-markers': 'low', 'code-command-mismatch': 'low', 'cache-tier-a': 'low', 'build-dirs': 'low', 'codex-old-versions': 'low',
     'shared-disk-E:-F:': 'info', 'shared-disk-D:-K:': 'info', 'entry-disabled-qwen': 'info', 'codex-backend-differs': 'info',
     'windows-temp-unknown': 'info', 'scan-incomplete-pnpm-store-e': 'info', 'scan-incomplete-user-temp': 'info',
-    'protected-items': 'info', 'procexp-installed': 'info', 'wiztree-missing': 'info', 'pane-missing': 'info',
+    'protected-items': 'info', 'startup-disabled': 'info', 'tasks-disabled': 'info', 'procexp-installed': 'info', 'wiztree-missing': 'info', 'pane-missing': 'info',
     // 2.0 硬件健康：两块老机械盘通电时间高（E:/F: 24301h、D:/K: 37338h），G: 盘读不到可靠性计数，disk 153 警告
     'disk-old-hdd-2': 'medium', 'disk-old-hdd-3': 'medium', 'disk-reliability-unknown': 'info', 'disk-event-warnings': 'low',
   };
@@ -55,6 +55,8 @@ test('主路径：关键发现、级别与稳定 id', () => {
   const idx = a.findings.map(f => order.indexOf(f.severity));
   assert.deepEqual(idx, [...idx].sort((x, y) => x - y));
   assert.match(byId(a, 'dirty-repos').title, /44 个.*共 74 个/);
+  assert.match(byId(a, 'dirty-repos').detail, /明细里 10 个有已跟踪改动/);
+  assert.match(byId(a, 'dirty-repos').detail, /另有 34 个只在汇总里，类型未知/);
   const wt = byId(a, 'linked-worktrees-dirty');
   assert.equal(wt.paths.length, 4);
   assert.ok(wt.paths.includes('E:\\codex\\vpn-wt-mode-heal'));
@@ -64,11 +66,80 @@ test('主路径：关键发现、级别与稳定 id', () => {
   assert.match(byId(a, 'cache-tier-a').detail, /不等于已可回收空间/);
   assert.match(byId(a, 'codex-backend-differs').detail, /重复垃圾/);
   assert.equal(byId(a, 'windows-temp-unknown').category, 'coverage');
+  assert.match(byId(a, 'startup-disabled').detail, /Clash Verge\.lnk/);
+  assert.match(byId(a, 'startup-disabled').detail, /不是删除许可/);
+  assert.match(byId(a, 'tasks-disabled').title, /2 个计划任务已禁用/);
+  assert.match(byId(a, 'tasks-disabled').detail, /ClaudeQuotaWidget、CodexLogGuard/);
+  assert.match(byId(a, 'tasks-disabled').detail, /不是删除许可/);
+  assert.doesNotMatch(byId(a, 'tasks-disabled').detail, /勿动清单/);
   assert.deepEqual(a.counts, {
     findingsHigh: 2, findingsMedium: 4, dirtyRepos: 44, brokenEntries: 1,
     tierABytes: a.cleanup.tiers[0].totalBytes, tierBBytes: a.cleanup.tiers[1].totalBytes,
     tierALowerBound: false, tierBLowerBound: false,
   });
+});
+
+test('用户级 PATH：点名失效与重复；盘符根单独提示且不进清理动作', () => {
+  const s = sample();
+  s.sections.agents.data.pathDirs = [
+    { index: 0, dir: 'C:\\Windows\\System32', scope: 'machine', exists: true },
+    { index: 1, dir: 'C:\\Users\\x\\gone', scope: 'user', exists: false },
+    { index: 2, dir: 'C:\\Users\\x\\.kimi-code\\bin', scope: 'user', exists: true },
+    { index: 3, dir: 'C:\\Users\\x\\.kimi-code\\bin\\', scope: 'user', exists: true },
+    { index: 4, dir: 'H:\\', scope: 'user', exists: true },
+  ];
+  const a = A.analyze(s, config);
+  const stale = byId(a, 'user-path-stale');
+  assert.match(stale.title, /1 个失效、1 个重复/);
+  assert.match(stale.detail, /失效：C:\\Users\\x\\gone/);
+  assert.match(stale.detail, /重复：C:\\Users\\x\\.kimi-code\\bin\\/);
+  assert.match(stale.detail, /盘符根不会删/);
+  assert.deepEqual(stale.paths, ['C:\\Users\\x\\gone', 'C:\\Users\\x\\.kimi-code\\bin\\']);
+  const root = byId(a, 'user-path-drive-root');
+  assert.equal(root.severity, 'info');
+  assert.match(root.detail, /H:\\/);
+  assert.match(root.detail, /不会删除仍然存在的目录/);
+  assert.ok(acts(a, 'repair').some(x => x[0] === 'path.user-clean'));
+
+  const only = sample();
+  only.sections.agents.data.pathDirs = [
+    { index: 0, dir: 'C:\\Windows', scope: 'machine', exists: true },
+    { index: 1, dir: 'H:\\', scope: 'user', exists: true },
+  ];
+  const b = A.analyze(only, config);
+  assert.ok(byId(b, 'user-path-drive-root'));
+  assert.ok(!byId(b, 'user-path-stale'));
+  assert.ok(!acts(b, 'repair').some(x => x[0] === 'path.user-clean'));
+});
+
+test('已禁用的计划任务：勿动清单上的即使已禁用也不要删除', () => {
+  const s = sample();
+  const task = s.sections.processes.data.startup.scheduledTasks.find(t => t.name === 'tyj-daily-update');
+  task.state = 'Disabled';
+  const detail = A.analyze(s, config).findings.find(f => f.id === 'tasks-disabled').detail;
+  assert.match(detail, /tyj-daily-update/);
+  assert.match(detail, /属于勿动清单，即使已禁用也不要删除/);
+  assert.equal(A.taskStateLabel('Ready'), '就绪');
+  assert.equal(A.taskStateLabel('Disabled'), '已禁用');
+  assert.equal(A.taskStateLabel('Mystery'), '状态 Mystery');
+  assert.equal(A.taskStateLabel(''), '状态未知');
+});
+
+test('有改动的仓库：已跟踪改动与仅未跟踪分开，仅未跟踪同样保护', () => {
+  const s = sample();
+  const repos = s.sections.git.data.repos;
+  const main = repos.find(r => r.dirty && !r.isLinkedWorktree);
+  main.trackedChanges = 0;
+  main.untrackedEntries = 4;
+  s.sections.git.data.summary.dirty = repos.filter(r => r.dirty).length;
+  const a = A.analyze(s, config);
+  const f = byId(a, 'dirty-repos');
+  assert.match(f.detail, /只有未跟踪条目/);
+  assert.match(f.detail, /同样默认保护，不能据此清理/);
+  assert.equal(A.classifyDirty(repos).untrackedOnly.length, 1);
+  const keep = a.keep.find(k => k.title === '有改动的仓库与 Worktree');
+  assert.ok(keep.items.some(x => x.includes(main.path) && x.includes('仅未跟踪')));
+  assert.ok(keep.items.some(x => x.includes('有已跟踪改动')));
 });
 
 test('清理分级：A 约 43.11 GiB，B 约 20.02 GiB，uv/pnpm/Temp/运行时不相加', () => {

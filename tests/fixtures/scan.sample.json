@@ -363,24 +363,28 @@
             {
               "scope": "user",
               "name": "AIUsageDashboardDesktop.lnk",
-              "target": null
+              "target": null,
+              "enabled": true
             },
             {
               "scope": "user",
               "name": "Clash Verge.lnk",
-              "target": "C:\\Program Files\\Clash Verge\\clash-verge.exe"
+              "target": "C:\\Program Files\\Clash Verge\\clash-verge.exe",
+              "enabled": false
             }
           ],
           "runKeys": [
             {
               "hive": "HKCU",
               "name": "GameViewer",
-              "command": "\"C:\\Program Files (x86)\\GameViewer\\GameViewer.exe\" --autostart"
+              "command": "\"C:\\Program Files (x86)\\GameViewer\\GameViewer.exe\" --autostart",
+              "enabled": true
             },
             {
               "hive": "HKLM",
               "name": "RayLink",
-              "command": "\"C:\\Program Files\\RayLink\\RayLink.exe\" -autorun"
+              "command": "\"C:\\Program Files\\RayLink\\RayLink.exe\" -autorun",
+              "enabled": true
             }
           ],
           "scheduledTasks": [

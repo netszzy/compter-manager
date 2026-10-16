@@ -91,6 +91,34 @@ Step 'runKeys' 'Get-Item HKCU/HKLM/HKLM WOW6432Node ...\CurrentVersion\Run' {
   }
   $out.runKeys = $list
 }
+Step 'startupApproved' 'Registry.OpenSubKey StartupApproved Run/Run32/StartupFolder（只读首字节）' {
+  $list = [System.Collections.Generic.List[object]]::new()
+  $denied = [System.Collections.Generic.List[string]]::new()
+  $specs = @(
+    @('HKCU', 'Run', [Microsoft.Win32.Registry]::CurrentUser, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'),
+    @('HKCU', 'StartupFolder', [Microsoft.Win32.Registry]::CurrentUser, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder'),
+    @('HKLM', 'Run', [Microsoft.Win32.Registry]::LocalMachine, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'),
+    @('HKLM', 'StartupFolder', [Microsoft.Win32.Registry]::LocalMachine, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder'),
+    @('HKLM32', 'Run32', [Microsoft.Win32.Registry]::LocalMachine, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32')
+  )
+  foreach ($s in $specs) {
+    $key = $null
+    try { $key = $s[2].OpenSubKey($s[3], $false) }
+    catch { $denied.Add("$($s[0]):$($s[1])"); continue }
+    if ($null -eq $key) { continue }
+    try {
+      foreach ($n in @($key.GetValueNames())) {
+        if (-not $n) { continue }
+        $v = $key.GetValue($n)
+        $b0 = $null
+        if ($v -is [byte[]] -and $v.Length -ge 1) { $b0 = [int]$v[0] }
+        $list.Add([ordered]@{ hive = $s[0]; kind = $s[1]; name = $n; b0 = $b0 })
+      }
+    } finally { $key.Close() }
+  }
+  $out.startupApproved = $list
+  $out.startupApprovedDenied = $denied
+}
 Step 'scheduledTasks' 'Get-ScheduledTask（排除 \Microsoft\ 路径）' {
   $out.tasks = @(Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' } | ForEach-Object {
     $acts = [System.Collections.Generic.List[string]]::new()
@@ -113,9 +141,44 @@ const STARTUP_LIMITS = {
   identity: '未能确认是否管理员会话',
   startupFolder: '启动文件夹读取失败：启动快捷方式未知',
   runKeys: 'Run 注册表键读取失败：Run 启动项未知',
+  startupApproved: '启动文件夹与 Run 键按登记列出，未区分任务管理器中已禁用的启动项（StartupApproved）',
   scheduledTasks: 'Get-ScheduledTask 失败：计划任务未知',
   services: 'Win32_Service 查询失败：服务清单未知',
 };
+
+// StartupApproved 的 REG_BINARY 首字节。02/06 为任务管理器启用，01/03/07 为禁用
+// （03/07 是 02/06 被关掉后的值，01 在本机同样带禁用时间）。其余首字节不猜测。
+function startupEnabledFromByte(b) {
+  if (b == null || b === '') return null;
+  const n = Number(b);
+  if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+  if (n === 0x02 || n === 0x06) return true;
+  if (n === 0x01 || n === 0x03 || n === 0x07) return false;
+  return null;
+}
+
+function approvedIndex(raw) {
+  // ConvertTo-Json 可能把只有一条的列表收成对象；空数组仍表示「读过，只是没有记录」。
+  const value = raw && raw.startupApproved;
+  const collected = Array.isArray(value) || (!!value && typeof value === 'object');
+  const map = new Map();
+  for (const e of H.arr(raw && raw.startupApproved)) {
+    const name = String(e && e.name || '');
+    if (!name) continue;
+    map.set(`${e.hive}|${e.kind}|${name.toLowerCase()}`, e.b0);
+  }
+  const denied = new Set(H.arr(raw && raw.startupApprovedDenied).map(s => String(s)));
+  return { collected, map, denied };
+}
+
+/** 没有记录且该键可读：Windows 默认启用。键读不到、未采集或首字节未知：null。 */
+function lookupEnabled(idx, hive, kind, name) {
+  if (!idx.collected) return null;
+  if (idx.denied.has(`${hive}:${kind}`)) return null;
+  const key = `${hive}|${kind}|${String(name).toLowerCase()}`;
+  if (!idx.map.has(key)) return true;
+  return startupEnabledFromByte(idx.map.get(key));
+}
 
 // ---------- 纯函数 ----------
 
@@ -296,13 +359,26 @@ function isUnderWindowsDir(pathName, env = process.env) {
 }
 
 function buildStartup(raw, env = process.env) {
+  const idx = approvedIndex(raw);
   const startupFolder = H.arr(raw.startupFolder).map(f => {
     let target = H.nonEmpty(f.target);
     const args = H.nonEmpty(f.arguments);
     if (target && args) target = `${target} ${args}`;
-    return { scope: f.scope === 'common' ? 'common' : 'user', name: String(f.name || ''), target: target ? H.truncate(H.redactSecrets(target), 300) : null };
+    const scope = f.scope === 'common' ? 'common' : 'user';
+    const name = String(f.name || '');
+    return {
+      scope, name, target: target ? H.truncate(H.redactSecrets(target), 300) : null,
+      enabled: lookupEnabled(idx, scope === 'common' ? 'HKLM' : 'HKCU', 'StartupFolder', name),
+    };
   });
-  const runKeys = H.arr(raw.runKeys).map(r => ({ hive: r.hive, name: String(r.name || ''), command: H.truncate(H.redactSecrets(r.command || ''), 300) }));
+  const runKeys = H.arr(raw.runKeys).map(r => {
+    const hive = r.hive;
+    const name = String(r.name || '');
+    return {
+      hive, name, command: H.truncate(H.redactSecrets(r.command || ''), 300),
+      enabled: lookupEnabled(idx, hive, hive === 'HKLM32' ? 'Run32' : 'Run', name),
+    };
+  });
   const scheduledTasks = H.arr(raw.tasks).map(t => ({
     path: String(t.path || ''),
     name: String(t.name || ''),
@@ -387,7 +463,7 @@ async function run(ctx) {
   ctx.progress(60, '读取启动文件夹、Run 键、计划任务与服务');
   const sr = await U.pwshJson(PS_STARTUP, { timeoutMs: 90000, signal: ctx.signal });
   ctx.addEvidence('启动项/计划任务/服务查询（单次 pwsh）', sr.res, {
-    command: 'pwsh -NoProfile: GetFolderPath Startup/CommonStartup + CreateShortcut; Get-Item ...\\CurrentVersion\\Run; Get-ScheduledTask; Get-CimInstance Win32_Service',
+    command: 'pwsh -NoProfile: GetFolderPath Startup/CommonStartup + CreateShortcut; Get-Item ...\\CurrentVersion\\Run; Registry.OpenSubKey StartupApproved（只读首字节）; Get-ScheduledTask; Get-CimInstance Win32_Service',
     note: sr.ok ? null : sr.error,
   });
   let rawServices = [];
@@ -406,7 +482,16 @@ async function run(ctx) {
     rawServices = H.arr(sr.data.services);
     if (b.unknownServicePaths) ctx.addLimit(`${b.unknownServicePaths} 个服务读不到程序路径（权限），未纳入非 Windows 服务清单`);
     if (sr.data.isAdmin === false) ctx.addLimit('非管理员会话：计划任务只列出当前用户有权读取的部分');
-    ctx.addLimit('启动文件夹与 Run 键按登记列出，未区分任务管理器中已禁用的启动项（StartupApproved）');
+    const approvedStep = H.stepMap(sr.data).get('startupApproved');
+    if (!approvedStep) ctx.addLimit(STARTUP_LIMITS.startupApproved);
+    else if (approvedStep.ok === true) {
+      const denied = H.arr(sr.data.startupApprovedDenied);
+      if (denied.length) ctx.addLimit(`部分 StartupApproved 键读不到（${denied.join('、')}），这些范围的启动项启用状态未知`);
+      const unknown = [...data.startup.startupFolder, ...data.startup.runKeys].filter(x => x.enabled == null).length;
+      if (!denied.length && unknown) {
+        ctx.addLimit(`${unknown} 个启动项的 StartupApproved 首字节不在已知集合（02/06 为启用，01/03/07 为禁用），启用状态记为未知`);
+      }
+    }
   } else {
     ctx.addError('startup', sr.error);
     ctx.addLimit('启动项、计划任务与服务查询失败：本部分未知，不代表没有启动项');
@@ -419,6 +504,6 @@ async function run(ctx) {
 
 module.exports = {
   id: 'processes', run,
-  analyzeProcesses, buildStartup, findProtectedHits, serviceImagePath, isUnderWindowsDir,
+  analyzeProcesses, buildStartup, findProtectedHits, serviceImagePath, isUnderWindowsDir, startupEnabledFromByte,
   PS_PROCESSES, PS_STARTUP, CPU_WINDOW_SEC,
 };

@@ -39,7 +39,7 @@ test('关键数字（GiB/MiB 两位小数、千分位）与路径都出现在报
   const md = R.renderMarkdown(sample(), config);
   for (const s of ['43.11 GiB', '20.02 GiB', '63.13 GiB', '17.52 GiB', '2.51 GiB', '22.66 MiB', '16.91 GiB', '26.20 GiB',
     '1,351.45', '1,443.07', '258.68', '26300.9711', '2,415.70', '至少 9.62 GiB', '至少 8.74 GiB',
-    '74 个独立工作副本', '44 个有改动或未跟踪条目', '0.162.0-alpha.17.2']) {
+    '74 个独立工作副本', '44 个有改动或未跟踪条目', '明细中 10 个有已跟踪改动', '另有 34 个只在汇总里', '0.162.0-alpha.17.2']) {
     assert.ok(md.includes(s), `缺少 ${s}`);
   }
   for (const p of ['E:\\codex\\vpn-wt-mode-heal', 'C:\\Users\\netsz\\.codex\\worktrees\\vpn-review-hardening\\vpn', 'E:\\知识库',
@@ -50,6 +50,12 @@ test('关键数字（GiB/MiB 两位小数、千分位）与路径都出现在报
   assert.match(chapter(md, 1), /\*\*E: 与 F: 是同一块 WD 4TB HDD 的 2 个分区。\*\*/);
   assert.match(chapter(md, 1), /D\/K 同理/);
   assert.match(chapter(md, 5), /Windows Temp \| `C:\\Windows\\Temp` \| 未知/);
+  assert.match(chapter(md, 3), /Clash Verge\.lnk`，任务管理器中已禁用/);
+  assert.match(chapter(md, 3), /GameViewer`，任务管理器中启用/);
+  assert.match(chapter(md, 3), /非 Microsoft 计划任务 4 个：未禁用 2 个，已禁用 2 个/);
+  assert.match(chapter(md, 3), /计划任务 `ClaudeQuotaWidget`：已禁用/);
+  assert.match(chapter(md, 3), /计划任务 `tyj-daily-update`：就绪/);
+  assert.doesNotMatch(chapter(md, 3), /计划任务 `ClaudeQuotaWidget`：Disabled/);
   // 结论首句加粗后要留空格，标准 Markdown 才能闭合
   for (const line of chapter(md, 0).split('\n').filter(l => /^\d\. /.test(l))) assert.match(line, /^\d\. \*\*[^*]+\*\*( |$)/, line);
 });
