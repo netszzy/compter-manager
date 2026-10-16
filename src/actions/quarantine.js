@@ -65,6 +65,28 @@ async function quarantineInPlace(dir, stamp, facts, log = () => {}) {
   return manifestOf(path.resolve(dir), to, facts);
 }
 
+/** 构建目录的隔离容器根：同卷盘符根下的 .cm-quarantine（不在任何仓库工作树里）。 */
+const outsideContainerRoot = dir => (process.env.CM_QUARANTINE_ROOT
+  ? path.resolve(process.env.CM_QUARANTINE_ROOT)
+  : path.join(path.parse(path.resolve(dir)).root, QUAR_TAG));
+
+/** 把原路径编码成容器里的一级目录名，便于一眼看出它来自哪里：E:\codex\abtop\target → E~codex~abtop~target。 */
+const encodePath = p => path.resolve(p).replace(/^([A-Za-z]):[\\/]*/, '$1~').split(/[\\/]+/).filter(Boolean).join('~').replace(/[<>:"|?*]/g, '_');
+
+/**
+ * 把构建目录移到同卷、仓库外的容器：<盘符>:\.cm-quarantine\<stamp>\<编码后的原路径>。
+ * 原地改名会让 target.cm-quarantine-* 这类新名字逃出 .gitignore，变成仓库里的大块未跟踪内容；移到盘符根就没有这个问题。
+ * @returns {Promise<{from,to,files,allocatedBytes,complete}>}
+ */
+async function quarantineOutside(dir, stamp, facts, log = () => {}) {
+  const from = path.resolve(dir);
+  const container = await freeName(path.join(outsideContainerRoot(from), stamp));
+  const to = path.join(container, encodePath(from));
+  await moveDir(from, to);
+  log(`已隔离：${from} → ${to}`);
+  return manifestOf(from, to, facts);
+}
+
 /**
  * 原地改名隔离一个 .git 标记（目录或 gitfile 文件均可，拒绝重解析点）：<dir>\.git.cm-quarantine-<stamp>。
  * @returns {Promise<{from,to,files,allocatedBytes,complete}>}
@@ -256,6 +278,6 @@ async function purge(paths, recorded, { budgetMs = 10 * 60 * 1000, log = () => {
 }
 
 module.exports = {
-  QUAR_TAG, WRAPPER_TAG, isQuarantinePath, quarantineInPlace, quarantineMarker, quarantineInto, restoreMoves,
+  QUAR_TAG, WRAPPER_TAG, isQuarantinePath, quarantineInPlace, quarantineOutside, outsideContainerRoot, encodePath, quarantineMarker, quarantineInto, restoreMoves,
   containersOf, removeEmptyDir, disableFiles, restoreRenames, purge, listReparse, renameNoReplace,
 };

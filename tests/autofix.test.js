@@ -197,3 +197,26 @@ test('expectKey：导出类忽略随复扫变化的 scanId，其余动作参数�
   const r = await run(h, 'safe', { confirmText: '执行安全修复', expect: [{ actionId: 'export.protect-list', params: { scanId: 'scan-old' } }] });
   assert.deepEqual(r.items.map(x => x.status), ['succeeded'], '预演时的导出在执行时仍被认作同一项');
 });
+
+test('Next.js 的 .next 在任何级别都逐项确认；Rust target 仍按标准级', () => {
+  const s = sample();
+  s.analysis = A.analyze(s, config);
+  const bds = s.sections.space.data.buildDirs;
+  const next = bds.find(b => b.kind === 'next-build');
+  const cargo = bds.find(b => b.kind === 'cargo-target');
+  assert.ok(next && cargo, '样例里要有 .next 与 target 各一个');
+  for (const level of ['standard', 'aggressive']) {
+    const { picks, deferred } = F.select(level, s.analysis, DEFS, s);
+    const isNext = x => x.actionId === 'build.quarantine' && U.norm(x.params.path) === U.norm(next.path);
+    const isCargo = x => x.actionId === 'build.quarantine' && U.norm(x.params.path) === U.norm(cargo.path);
+    assert.ok(!picks.some(isNext), `${level}：.next 不能进自动批次`);
+    const d = deferred.find(isNext);
+    assert.ok(d && d.level === 'manual' && d.why.includes(F.NEXT_BUILD_WHY), `${level}：.next 列为逐项确认`);
+    assert.ok(picks.some(isCargo), `${level}：Rust target 仍可自动隔离`);
+  }
+  // 没传巡检时按目录名兜底
+  assert.equal(F.itemOverride(DEFS.get('build.quarantine'), { path: next.path }, null).level, 'manual');
+  assert.equal(F.itemOverride(DEFS.get('build.quarantine'), { path: cargo.path }, null), null);
+  const rows = F.policyTable(C.DEFS).filter(r => r.actionId === 'build.quarantine');
+  assert.deepEqual(rows.map(r => r.level), ['standard', 'manual']);
+});

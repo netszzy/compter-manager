@@ -91,6 +91,8 @@ async function buildEnv(deps = {}) {
       assertInvalidGitMarker: g.assertInvalidGitMarker || ((p, o = {}) => guard.assertInvalidGitMarker(p, { config, scan, git, ...o })),
       findLockers: g.findLockers || (files => guard.findLockers(files, { pwshJson })),
       processesUnder: g.processesUnder || (list => guard.processesUnder(list, { pwshJson })),
+      processesReferencing: g.processesReferencing || (list => guard.processesReferencing(list, { pwshJson })),
+      ancestorWithGit: g.ancestorWithGit || (p => guard.ancestorWithGit(p)),
       managerBusy: g.managerBusy || (kind => guard.managerBusy(kind, { pwshJson })),
     },
     loadScan: deps.loadScan || (async id => (scan && scan.id === id ? scan : require('../scan').loadScan(id))),

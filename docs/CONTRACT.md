@@ -321,8 +321,12 @@ Plan = PlanBody & { planId, actionId, params, createdAt, expiresAt, fingerprint,
 - `assertInvalidGitMarker(<dir>\\.git, {config, scan, git, rollback})`（2.0，只供 `git.quarantine-marker`）：只接受名为 `.git`、且被最新巡检登记在 `git.invalidMarkers`、现场 `git rev-parse --show-toplevel` 仍失败的那一个标记；拒绝路径上有 junction、上层目录有 `.git`（改名会暴露给外层仓库）、位于另一个 `.git` 内；盘根/用户目录/系统/受保护规则照常生效，浅路径规则不适用（只改名标记，不搬目录）。git 不可用即拒绝。回滚时只要求原位置没有新的 `.git`。
 - `findLockers(paths)`：Restart Manager（`RmGetList`，经 PowerShell Add-Type）查占用进程；`processesUnder(dir)`：可执行路径在目录下的进程。
 - `managerBusy(name)`：npm/pip/uv/pnpm/winget 是否正在运行（内存里匹配命令行，不落盘）。
+- `processesReferencing(dirs)`：命令行里出现这些路径的进程（只返回 pid 与进程名）；`.next` 隔离前用来发现正在 serve 这个项目的服务。
+- `ancestorWithGit(p)`：从 p 的上一级向上找 `.git`；构建目录隔离容器必须不在任何仓库里。
 
-隔离约定：文件 → 原地改名 `<name>.disabled-by-compter-manager`（与本机已有 `.disabled-by-codex` 约定一致）；目录 → 原地改名 `<dir>.cm-quarantine-<stamp>`（同卷瞬时、可回滚、**不释放空间**）。永久删除只能经单独的 `purge` 动作，并需要更强确认短语。
+隔离约定：文件 → 原地改名 `<name>.disabled-by-compter-manager`（与本机已有 `.disabled-by-codex` 约定一致）；
+构建目录（2.0.1）→ **移到同卷、仓库外的容器** `<盘符>:\.cm-quarantine\<stamp>\<编码后的原路径>`（如 `E~codex~abtop~target`）。不能在仓库里原地改名：`target.cm-quarantine-*` 这类新名字会逃出 `.gitignore`，几 GiB 产物变成仓库的未跟踪内容。计划阶段阻断「容器在 Git 仓库里」与「跨卷」；测试用 `CM_QUARANTINE_ROOT` 把容器根限制在夹具目录；
+旧 Codex 版本 → `<root>\.cm-quarantine\<stamp>\<原名>`。以上都是同卷瞬时、可回滚、**不释放空间**。永久删除只能经单独的 `purge` 动作，并需要更强确认短语。
 无效 .git 标记（2.0）→ 原地改名 `<dir>\.git.cm-quarantine-<stamp>`（文件或目录都可，拒绝链接）。
 
 2.0 新增动作：

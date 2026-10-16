@@ -355,6 +355,37 @@ async function processesUnder(dirs, opts = {}) {
   return { ok: true, processes, unknownExe: all.filter(p => p && !p.exe).length, error: null };
 }
 
+// ---------- 命令行引用了某个目录的进程（例如正在 serve 这个项目的 node） ----------
+
+// 命令行只在 PowerShell 进程内做匹配，返回值只有 pid 与进程名，绝不落盘。针对路径经环境变量传入，
+// 本脚本自身走 EncodedCommand，命令行里不含这些路径，不会误报自己。
+const REF_SCRIPT = String.raw`
+$needles = @((ConvertFrom-Json $env:CM_NEEDLES) | ForEach-Object { "$_".ToLowerInvariant() })
+$hits = [System.Collections.Generic.List[object]]::new()
+foreach ($p in @(Get-CimInstance Win32_Process -Property ProcessId, Name, CommandLine)) {
+  if ($p.ProcessId -eq $PID -or -not $p.CommandLine) { continue }
+  $c = $p.CommandLine.ToLowerInvariant().Replace('/', '\')
+  foreach ($n in $needles) { if ($n -and $c.Contains($n)) { $hits.Add([ordered]@{ pid = [int]$p.ProcessId; name = "$($p.Name)" }); break } }
+}
+[ordered]@{ hits = $hits } | ConvertTo-Json -Depth 4 -Compress
+`;
+
+/**
+ * 命令行里出现了这些路径的进程（排除本工具自身）。只返回 pid 与进程名。
+ * @returns {Promise<{ok:boolean, processes:{pid:number,name:string}[], error:string|null}>}
+ */
+async function processesReferencing(dirs, opts = {}) {
+  const pwshJson = opts.pwshJson || U.pwshJson;
+  const needles = [...new Set((Array.isArray(dirs) ? dirs : [dirs]).filter(Boolean)
+    .map(d => path.resolve(d).replace(/[\\/]+$/, '').toLowerCase()))];
+  if (!needles.length) return { ok: true, processes: [], error: null };
+  const r = await pwshJson(REF_SCRIPT, { timeoutMs: 60000, env: { ...process.env, CM_NEEDLES: JSON.stringify(needles) } });
+  if (!r.ok || !r.data) return { ok: false, processes: [], error: r.error || '查询失败' };
+  const hits = Array.isArray(r.data.hits) ? r.data.hits : (r.data.hits ? [r.data.hits] : []);
+  const processes = hits.filter(p => p && p.pid !== process.pid).map(p => ({ pid: p.pid, name: p.name }));
+  return { ok: true, processes, error: null };
+}
+
 // ---------- 包管理器是否正在运行 ----------
 
 // 规则只在 PowerShell 进程里对命令行做匹配，返回值只有 pid 与进程名。
@@ -400,5 +431,5 @@ async function managerBusy(kind, opts = {}) {
 
 module.exports = {
   GuardError, assertMutable, assertInvalidGitMarker, ancestorWithGit, staticCheck, realOf, depthOf,
-  findLockers, pickLockSample, MAX_LOCK_FILES, processesUnder, managerBusy, BUSY_RULES,
+  findLockers, pickLockSample, MAX_LOCK_FILES, processesUnder, processesReferencing, managerBusy, BUSY_RULES,
 };

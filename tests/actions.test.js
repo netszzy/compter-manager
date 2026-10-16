@@ -18,6 +18,8 @@ const catalog = require('../src/actions/catalog');
 
 const ROOT = path.join(U.DIRS.tmp, 'test-actions', `run-${process.pid}-${U.randomId(3)}`);
 const BASE_CONFIG = U.loadConfig();
+// 构建目录隔离到「同卷、仓库外」的容器；测试里把容器根限制在夹具目录内，绝不碰真实盘符根
+process.env.CM_QUARANTINE_ROOT = path.join(ROOT, '.cm-quarantine'); // 与正式的 X:\.cm-quarantine 同名，永久删除只认带这个标记的路径
 const T0 = Date.parse('2026-10-15T04:00:00.000Z');
 
 test.after(() => {
@@ -70,6 +72,7 @@ function stubGit({ toplevel = null } = {}) {
 }
 
 const quietGuard = () => ({
+  ancestorWithGit: async () => null, // 夹具位于本项目的 Git 仓库里，这里只测隔离与回滚机制
   managerBusy: async () => ({ busy: false, pids: [], procs: [], error: null }),
   findLockers: async files => ({ ok: true, lockers: [], checked: files.length, total: files.length, sampled: false, note: null, error: null }),
   processesUnder: async () => ({ ok: true, processes: [], unknownExe: 0, error: null }),
@@ -581,7 +584,11 @@ test('build.quarantine：夹具上隔离 / 回滚 / 再隔离 / purge，junction
   const r1 = await A.executePlan(p1.planId, '隔离构建目录', mkio(), d);
   assert.equal(r1.status, 'succeeded', JSON.stringify(r1.verify));
   const q1 = r1.undo.moves[0].to;
-  assert.ok(path.basename(q1).startsWith(`target${Q.QUAR_TAG}-`));
+  // 移到仓库外的容器：<容器根>\<时间戳>\<编码后的原路径>，原仓库里不留任何未跟踪内容
+  assert.ok(U.isInside(process.env.CM_QUARANTINE_ROOT, q1), q1);
+  assert.equal(path.basename(q1), Q.encodePath(target));
+  assert.ok(!U.isInside(repo, q1), '隔离目录不能留在原仓库里');
+  assert.ok(r1.verify.checks.some(c => c.name.includes('不在任何 Git 仓库里') && c.ok));
   assert.ok(!fs.existsSync(target));
   assert.ok(fs.lstatSync(path.join(q1, 'link-out')).isSymbolicLink(), 'junction 随目录一起改名，未被跟随');
 

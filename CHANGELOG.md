@@ -1,5 +1,13 @@
 # 变更记录
 
+## 2.0.1（2026-10-16）
+
+核查 2.0 后的三处修复。
+
+- **版本库**：新增 `.gitignore`，`.edge-profile/`（Edge 应用窗口配置，含 Cookies、Login Data、History）、`runs/`、`logs/`、`reports/`、`.tmp/`、`.claude/usage-meter/` 移出版本库（只取消跟踪，磁盘文件保留；`logs/actions` 仍是回滚依据）。baseline 提交的历史里仍有这些文件，彻底清除需改写历史。
+- **构建目录隔离到仓库外**：`build.quarantine` 不再在仓库里原地改名（`target.cm-quarantine-*` 会逃出 `.gitignore`，例如 `E:\codex\abtop` 会多出 4.75 GiB 未跟踪内容，且自愈复扫察觉不到），改为移到同卷盘符根的 `<盘符>:\.cm-quarantine\<时间>\<编码后的原路径>`。计划阶段新增阻断：容器在 Git 仓库里、跨卷；核验新增「隔离目录不在任何 Git 仓库里」。测试用 `CM_QUARANTINE_ROOT` 把容器限制在夹具目录。
+- **Next.js `.next` 逐项确认**：自动修复按条目例外，`.next` 在任何级别都不进自动批次（服务的 node.exe 不在 `.next` 里，「没有进程从该目录运行」看不到它）；逐项确认的计划新增阻断「有进程的命令行引用这个项目」（只返回 pid 与进程名）。分级表单列这一行。
+
 ## 2.0.0（2026-10-15）
 
 重点：自动修复分级 + 执行后复扫自愈；不放宽任何安全边界。

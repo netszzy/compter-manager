@@ -40,7 +40,7 @@
 |---|---|---|
 | 关闭 off | （只能预演） | 无 |
 | 安全 safe | `执行安全修复` | 推荐建议里的 safe 级动作 |
-| 标准 standard | `执行标准修复` | safe 级 + 完全可回滚的中风险隔离（不要求推荐） |
+| 标准 standard | `执行标准修复` | safe 级 + 完全可回滚的中风险隔离（不要求推荐；Next.js 的 `.next` 除外） |
 | 激进 aggressive | `执行激进修复` | 同 standard，safe 级也不要求推荐；**仍然不含任何 manual 动作** |
 
 动作 → 级别 → 回滚（代码硬规则：install/uninstall/cleanup/purge/env/注册表/服务类、高风险、没有回滚的动作一律「逐项确认」，改配置也提不上来）：
@@ -50,8 +50,9 @@
 | `export.protect-list` / `export.report` | 安全 | 无（只写 reports/） | 无需回滚 |
 | `entry.quarantine-wrapper` | 安全 | agents | 改回原名；原名被占用则拒绝 |
 | `entry.quarantine-shadowed` | 安全 | agents | 改回原名；原名被占用则拒绝 |
-| `build.quarantine` | 标准 | git | 目录改回原名 |
-| `codex.quarantine-old` | 标准 | agents | 目录改回原名 |
+| `build.quarantine`（Rust `target` 等） | 标准 | git | 从 `<盘符>:\.cm-quarantine\<时间>\<编码路径>` 移回原位置；原位置被占用则拒绝 |
+| `build.quarantine`（Next.js `.next`） | **逐项确认**（任何级别） | git | 同上；计划会查命令行引用该项目的进程，有服务在用则阻断 |
+| `codex.quarantine-old` | 标准 | agents | 从 `<root>\.cm-quarantine\<时间>` 移回原位置 |
 | `git.quarantine-marker` | 标准 | git | `.git.cm-quarantine-*` 改回 `.git`；原位置有新 `.git` 则拒绝 |
 | `entry.reinstall`、`entry.remove-duplicate` | 逐项确认 | | 卸载/重装靠重新下载 |
 | `cache.*` | 逐项确认 | | 缓存可重新下载，不能逐字节恢复 |

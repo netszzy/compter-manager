@@ -20,7 +20,7 @@ const CONFIRM = { safe: '执行安全修复', standard: '执行标准修复', ag
 const LEVEL_SUMMARY = {
   off: '不做任何自动修复，只列出可修复项。',
   safe: '只做推荐建议里风险为无/低的隔离与导出（与「安全优化」预案相同的范围）。',
-  standard: '安全级 + 可完整回滚的中风险隔离：构建目录、旧 Codex 版本、无效 .git 标记（同卷原地改名，一键改回）。',
+  standard: '安全级 + 可完整回滚的中风险隔离：构建目录（移到同卷、仓库外的 .cm-quarantine；Next.js 的 .next 除外，逐项确认）、旧 Codex 版本、无效 .git 标记（一键改回）。',
   aggressive: '标准级的动作不再要求所在建议被推荐（仍只限可完整回滚的隔离/导出）；卸载、安装、清理、永久删除、改注册表照样不做。',
 };
 // 这些类型永远需要逐项确认，任何级别都不进自动批次。
@@ -32,7 +32,7 @@ const POLICY = {
   'export.report': { level: 'safe', why: '只在本工具 reports/ 目录写报告', rollback: '无需回滚（只新增报告文件）', rescan: [] },
   'entry.quarantine-wrapper': { level: 'safe', why: '目标已不存在的包装器原地改名，文件内容不变，本来就不能用', rollback: '改回原名（回滚 <执行ID前6位>）', rescan: ['agents'] },
   'entry.quarantine-shadowed': { level: 'safe', why: '只改名指向更旧版本、且没被其他入口引用的包装器，包文件不动', rollback: '改回原名（回滚 <执行ID前6位>）', rescan: ['agents'] },
-  'build.quarantine': { level: 'standard', why: '同卷原地改名可完整回滚；但下次构建要全量重建，运行中的服务可能依赖这些产物，所以不进安全级', rollback: '改回原目录名（回滚 <执行ID前6位>）；原名被新目录占用时拒绝', rescan: ['git'] },
+  'build.quarantine': { level: 'standard', why: '移到同卷、仓库外的隔离容器，可完整回滚、不留未跟踪内容；但下次构建要全量重建，所以不进安全级', rollback: '移回原位置（回滚 <执行ID前6位>）；原位置被新目录占用时拒绝', rescan: ['git'] },
   'codex.quarantine-old': { level: 'standard', why: '旧版本目录移到同卷隔离容器，保留当前版与上一版，可完整回滚；但会让固定引用旧版本路径的脚本失效', rollback: '移回原位置（回滚 <执行ID前6位>）', rescan: ['agents'] },
   'git.quarantine-marker': { level: 'standard', why: 'Git 不认的 .git 标记原地改名，内容一字不动、可回滚；来历不明（可能是损坏仓库的残留），所以不进安全级', rollback: '改回 .git（回滚 <执行ID前6位>）；原位置出现新 .git 时拒绝', rescan: ['git'] },
   'entry.reinstall': { level: 'manual', why: '安装软件：需要联网下载，回滚要靠卸载', rollback: 'npm uninstall -g（不是原地恢复）' },
@@ -62,6 +62,20 @@ function levelOf(def) {
   return { rescan: [], ...p };
 }
 
+// 按条目的例外（优先于动作级别）：Next.js 的 .next 可能被运行中的服务直接读取。服务的 node.exe 不在 .next 里，
+// 「没有进程从该目录运行」看不到它；按命令行查引用也只是尽力而为，所以任何级别都不自动隔离，只能逐项确认。
+const NEXT_BUILD_WHY = 'Next.js 的 .next 可能被运行中的服务直接读取，预检不能可靠判断服务是否在用，必须逐项确认';
+function itemOverride(def, params, scan) {
+  if (!def || def.id !== 'build.quarantine') return null;
+  const p = params && params.path ? String(params.path) : '';
+  const space = scan && scan.sections && scan.sections.space && scan.sections.space.data;
+  const bd = ((space && space.buildDirs) || []).find(b => b && b.path && p && U.norm(b.path) === U.norm(p));
+  // 巡检里有类型就按类型；没有（例如旧调用方没传巡检）按目录名兜底
+  const isNext = bd ? bd.kind === 'next-build' : path.basename(p).toLowerCase() === '.next';
+  if (!isNext) return null;
+  return { level: 'manual', why: NEXT_BUILD_WHY, rollback: POLICY['build.quarantine'].rollback, rescan: [] };
+}
+
 function normalizeLevel(v, fallback = 'safe') {
   const s = String(v == null ? '' : v).trim().toLowerCase();
   return LEVELS.includes(s) ? s : fallback;
@@ -82,14 +96,21 @@ function admits(level, lv, recommended) {
 
 /** 分级表：每个动作 → 级别、理由、回滚方式（供 CLI / 界面 / 文档展示）。 */
 function policyTable(defs) {
-  return defs.filter(d => d.kind !== 'launch' && d.id !== 'pane.trial-checklist').map(d => {
+  const rows = [];
+  for (const d of defs.filter(x => x.kind !== 'launch' && x.id !== 'pane.trial-checklist')) {
     const lv = levelOf(d);
-    return { actionId: d.id, title: d.title, kind: d.kind, risk: d.risk, level: lv.level, levelTitle: LEVEL_TITLE[lv.level], why: lv.why, rollback: lv.rollback };
-  });
+    rows.push({ actionId: d.id, title: d.title, kind: d.kind, risk: d.risk, level: lv.level, levelTitle: LEVEL_TITLE[lv.level], why: lv.why, rollback: lv.rollback });
+    // 按条目的例外单列一行，CLI / 界面的分级表里能看到
+    if (d.id === 'build.quarantine') {
+      rows.push({ actionId: d.id, title: `${d.title}（Next.js 的 .next）`, kind: d.kind, risk: d.risk, level: 'manual', levelTitle: LEVEL_TITLE.manual,
+        why: NEXT_BUILD_WHY, rollback: POLICY['build.quarantine'].rollback, exception: 'next-build' });
+    }
+  }
+  return rows;
 }
 
-/** 从分析结果里挑出该级别自动执行的动作与需要用户决定的其余动作。 */
-function select(level, analysis, defsMap) {
+/** 从分析结果里挑出该级别自动执行的动作与需要用户决定的其余动作。scan 用于按条目的例外（例如 .next）。 */
+function select(level, analysis, defsMap, scan = null) {
   const picks = [], deferred = [], seen = new Set();
   for (const s of (analysis && analysis.suggestions) || []) {
     for (const a of s.actions || []) {
@@ -98,7 +119,7 @@ function select(level, analysis, defsMap) {
       seen.add(key);
       const def = defsMap.get(a.actionId) || null;
       if (def && (def.kind === 'launch' || def.id === 'pane.trial-checklist')) continue; // 打开窗口、试点清单不是修复
-      const lv = levelOf(def);
+      const lv = itemOverride(def, a.params, scan) || levelOf(def);
       const item = { suggestionId: s.id, suggestionTitle: s.title, actionId: a.actionId, params: a.params || {}, label: a.label,
         risk: def ? def.risk : 'unknown', kind: def ? def.kind : 'unknown', level: lv.level, levelWhy: lv.why, rollbackHow: lv.rollback, rescan: lv.rescan || [] };
       if (a.available !== false && admits(level, lv, s.recommended)) { picks.push(item); continue; }
@@ -184,7 +205,7 @@ async function runFix(levelArg, o = {}) {
   const before = await scanner.runScan({ phases: preScan, onEvent: o.onEvent, signal: o.signal });
   if (o.signal && o.signal.aborted) throw new Error('已取消');
   const defs = await catalogMap();
-  const sel = select(level, before.analysis, defs);
+  const sel = select(level, before.analysis, defs, before);
   const deferred = sel.deferred;
   let picks = sel.picks;
   if (!o.dryRun && Array.isArray(o.expect)) {
@@ -338,4 +359,4 @@ function levels() {
   return LEVELS.map(id => ({ id, title: LEVEL_TITLE[id], summary: LEVEL_SUMMARY[id], confirmPhrase: CONFIRM[id] || null }));
 }
 
-module.exports = { expectKey, LEVELS, LEVEL_TITLE, CONFIRM, MANUAL_KINDS, POLICY, levelOf, admits, select, regressions, policyTable, runFix, renderReport, levels, configLevel, normalizeLevel };
+module.exports = { itemOverride, NEXT_BUILD_WHY, expectKey, LEVELS, LEVEL_TITLE, CONFIRM, MANUAL_KINDS, POLICY, levelOf, admits, select, regressions, policyTable, runFix, renderReport, levels, configLevel, normalizeLevel };

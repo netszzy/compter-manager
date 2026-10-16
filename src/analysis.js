@@ -1112,7 +1112,7 @@ function buildSuggestions(facts, cleanup, scan, cfg) {
     if (sp) {
       for (const b of sp.buildDirs) {
         const ok = b.trackedFiles === 0 && b.ignored === true;
-        actions.push(act('build.quarantine', { path: b.path }, `隔离构建目录 ${b.path}（约 ${fmtGiB(b.allocatedBytes)}，原地改名，不释放空间）`, ok,
+        actions.push(act('build.quarantine', { path: b.path }, `隔离构建目录 ${b.path}（约 ${fmtGiB(b.allocatedBytes)}，移到同卷、仓库外的 .cm-quarantine，不释放空间）`, ok,
           ok ? null : '有已跟踪文件或未命中忽略规则，不满足隔离前置'));
       }
     }
@@ -1140,7 +1140,7 @@ function buildSuggestions(facts, cleanup, scan, cfg) {
       summary: sp
         ? `${sp.buildDirs.length} 个构建目录${about(bd, sp.buildDirs.some(b => measureState(b).lowerBound || !measureState(b).known))}${sp.oldCodex.length ? ` + 旧 Codex 独立版${sp.oldCodexState.unknown ? '大小未知' : about(sp.oldCodexBytes, sp.oldCodexState.lowerBound)}` : ''}，合计${about(B.totalBytes, B.lowerBound)}；uv、pnpm 只走原管理器命令，收益不相加。`
         : '缓存与空间区块本次未采集，无法给出第二轮候选。',
-      rationale: '命中忽略规则不等于可以立即删除；目录隔离是同卷原地改名，不释放空间，观察无影响后才能经单独的永久删除动作释放。uv、pnpm 存在硬链接引用或未完成扫描，不能承诺回收量。',
+      rationale: '命中忽略规则不等于可以立即删除；构建目录隔离是移到同卷、仓库外的 .cm-quarantine（瞬时、可回滚，不会在仓库里留下未跟踪内容），不释放空间，观察无影响后才能经单独的永久删除动作释放；Next.js 的 .next 可能被运行中的服务读取，只能逐项确认。uv、pnpm 存在硬链接引用或未完成扫描，不能承诺回收量。',
       recommended: false, risk: maxRisk(actions), actions,
     });
   }

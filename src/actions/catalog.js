@@ -1243,37 +1243,53 @@ def({
       pre.push(H.pc('目录内没有嵌套 .git', !w.gitMarkers.length, w.gitMarkers.length ? `发现：${w.gitMarkers.slice(0, 3).join('；')}` : `已遍历 ${w.files} 个文件${w.complete ? '' : '（未遍历完，是下界）'}`));
       pre.push(await lockCheck(env, w.samples, w.complete ? null : '目录未遍历完成，只检查了已遍历部分'));
       pre.push(await processCheck(env, [dir], '该目录'));
+      if (bd.kind === 'next-build') {
+        // Next.js 服务的 node.exe 不在 .next 里，上一项看不到它；按命令行是否引用这个项目再查一次
+        const r = await env.guard.processesReferencing([bd.repo, dir]);
+        pre.push(H.pc('没有进程的命令行引用这个项目（可能正在 serve 它）', r.ok && r.processes.length === 0,
+          !r.ok ? `无法查询进程：${r.error}` : r.processes.length ? `正在运行：${r.processes.map(p => `${p.name}(${p.pid})`).join('、')}；先停掉服务再隔离` : '未发现'));
+      }
     }
-    const base = path.basename(dir);
+    // 隔离到同卷盘符根下的容器：不能在仓库里原地改名，否则新名字逃出 .gitignore，几 GiB 产物变成仓库的未跟踪内容
+    const qroot = Q.outsideContainerRoot(dir);
+    const dest = path.join(qroot, '<时间戳>', Q.encodePath(dir));
+    const repoAbove = await env.guard.ancestorWithGit(path.join(qroot, 'x'));
+    pre.push(H.pc('隔离容器不在任何 Git 仓库里', !repoAbove, repoAbove ? `${repoAbove} 有 .git，隔离进去会变成它的未跟踪内容` : qroot));
+    const [stSrc, stRoot] = await Promise.all([fsp.stat(path.dirname(dir)).catch(() => null), fsp.stat(path.parse(dir).root).catch(() => null)]);
+    pre.push(H.pc('隔离容器与原目录同卷（移动是瞬时改名，不复制）', !!stSrc && !!stRoot && stSrc.dev === stRoot.dev,
+      stSrc && stRoot ? (stSrc.dev === stRoot.dev ? `同卷 ${path.parse(dir).root}` : '原目录位于挂载在文件夹上的另一个卷，拒绝跨卷移动') : '无法读取卷信息'));
     return body({
-      summary: `把 ${dir} 原地改名为 ${base}${Q.QUAR_TAG}-<时间戳>（同卷瞬时，不释放空间）`,
+      summary: `把 ${dir} 移到同卷、仓库外的隔离容器 ${qroot}（瞬时改名，不释放空间，可回滚）`,
       targets: [target(`${KIND_NAME[bd.kind] || '构建目录'}`, dir, bd.allocatedBytes, `仓库 ${bd.repo}`)],
-      commands: [fsCmd(`重命名 "${dir}" → "${base}${Q.QUAR_TAG}-<时间戳>"`)],
+      commands: [fsCmd(`移动 "${dir}" → "${dest}"`)],
       keep: [`仓库 ${bd.repo} 的源码、锁文件与其他目录不动`],
       impact: [
         bd.kind === 'next-build' ? '.next 可能是运行服务依赖的构建产物；隔离后需要重新 build 才能启动' : '下次构建会全量重建，耗时较长且可能需要联网下载依赖',
         `同卷改名不释放空间；确认无影响后可在执行记录页「永久删除隔离目录」释放约 ${H.fmtBytes(bd.allocatedBytes)}`,
       ],
       expectedGainBytes: 0,
-      backup: '原地改名隔离（同卷、瞬时、可回滚）',
-      rollback: `改回原名 ${dir}；若原名已被重新生成的目录占用则拒绝回滚`,
+      backup: `移到 ${qroot} 下的隔离容器（同卷、瞬时、可回滚；不在任何仓库里，不会变成未跟踪文件）`,
+      rollback: `移回原位置 ${dir}；若原位置已被重新生成的目录占用则拒绝回滚`,
       prechecks: pre,
       facts: { measure: w ? { files: w.files, allocatedBytes: w.allocatedBytes, complete: w.complete } : null },
     });
   },
   async execute(env, plan, io) {
     const dir = plan.targets[0].path;
-    const m = await Q.quarantineInPlace(dir, env.stamp(), plan.facts.measure, io.log);
+    const m = await Q.quarantineOutside(dir, env.stamp(), plan.facts.measure, io.log);
     return { ok: true, summary: `已隔离到 ${m.to}`, details: { moves: [m] }, undo: { moves: [m] } };
   },
   async verify(env, plan, result) {
     const m = result.details.moves[0];
     const gone = !(await H.lstatSafe(m.from));
     const st = await H.lstatSafe(m.to);
-    return { ok: gone && !!st && st.isDirectory(), checks: [
+    const repoAbove = await env.guard.ancestorWithGit(m.to);
+    const checks = [
       { name: '原路径已空出', ok: gone, detail: gone ? m.from : `${m.from} 仍存在` },
       { name: '隔离目录存在', ok: !!st && st.isDirectory(), detail: m.to },
-    ] };
+      { name: '隔离目录不在任何 Git 仓库里', ok: !repoAbove, detail: repoAbove ? `${repoAbove} 有 .git` : '通过' },
+    ];
+    return { ok: checks.every(c => c.ok), checks };
   },
   async rollback(env, record, io) {
     return Q.restoreMoves(record.undo && record.undo.moves, io.log);
