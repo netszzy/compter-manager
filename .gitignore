@@ -1,0 +1,14 @@
+# 运行时产物：本机巡检数据、执行记录、导出报告（含本机路径与状态，不进版本库；磁盘上照常保留，回滚依赖 logs/actions）
+/runs/
+/logs/
+/reports/
+/.tmp/
+
+# Edge 应用窗口的独立配置目录（含 Cookies、登录数据、浏览历史）
+/.edge-profile/
+
+# Claude 运行时按会话生成的用量文件
+/.claude/usage-meter/
+
+# 隔离容器（构建目录等隔离到仓库外时不会出现在这里，以防万一）
+.cm-quarantine/
