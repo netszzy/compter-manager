@@ -1,5 +1,5 @@
 'use strict';
-// 历史趋势（2.0）：每次巡检把关键指标追加一行到 runs/history.jsonl。
+// 历史趋势（3.0）：每次巡检把 schema 2 关键指标追加一行到 runs/history.jsonl。
 // 这个文件不在 runs/<id>/ 目录里，不受「只保留最近 N 次巡检」轮换影响；只追加、不改写已有行。
 
 const path = require('path');
@@ -20,19 +20,33 @@ function metricsOf(scan) {
   const h = data('health');
   const hdd = h ? (h.disks || []).filter(d => /hdd/i.test(String(d.mediaType || '')) && d.reliability && isNum(d.reliability.powerOnHours)) : [];
   const temps = h ? (h.disks || []).map(d => d.reliability && d.reliability.temperatureC).filter(isNum) : [];
+  const ordinaryFindings = f.filter(x => !String(x.id || '').startsWith('trend-'));
+  const freshness = Object.fromEntries(Object.entries((scan && scan.sections) || {}).map(([id, s]) => [
+    id, s && (s.freshness || (s.reusedFrom ? 'user-reuse' : null)),
+  ]).filter(([, value]) => value));
+  const sp = data('space');
+  const spaceSection = sec('space');
+  const wholeSpaceReused = spaceSection && (spaceSection.freshness === 'user-reuse' || spaceSection.reusedFrom);
+  const spaceReusedIds = wholeSpaceReused ? [] : [
+    ...(sp && sp.targets || []).filter(t => t.freshness === 'volume-stable-reuse').map(t => t.id),
+    ...(sp && sp.buildDiscovery && sp.buildDiscovery.roots || []).filter(r => r.freshness === 'volume-stable-reuse').map(r => `buildScan:${r.configRoot}`),
+  ];
   return {
+    schema: 2,
     id: scan.id,
     at: scan.finishedAt || scan.startedAt || null,
     toolVersion: scan.toolVersion || null,
     phases: (scan.options && scan.options.phases) || [],
     reused: Object.entries((scan && scan.sections) || {}).filter(([, s]) => s && s.reusedFrom).map(([k]) => k),
-    findings: { high: f.filter(x => x.severity === 'high').length, medium: f.filter(x => x.severity === 'medium').length, low: f.filter(x => x.severity === 'low').length, total: f.length },
+    findings: { high: ordinaryFindings.filter(x => x.severity === 'high').length, medium: ordinaryFindings.filter(x => x.severity === 'medium').length, low: ordinaryFindings.filter(x => x.severity === 'low').length, total: f.length },
+    freshness,
+    spaceReusedIds,
     dirtyRepos: isNum(c.dirtyRepos) ? c.dirtyRepos : null,
     brokenEntries: isNum(c.brokenEntries) ? c.brokenEntries : null,
     tierABytes: isNum(c.tierABytes) ? c.tierABytes : null,
     tierBBytes: isNum(c.tierBBytes) ? c.tierBBytes : null,
     memFreeBytes: sys && sys.memory && isNum(sys.memory.freeBytes) ? sys.memory.freeBytes : null,
-    volumes: sys ? (sys.volumes || []).map(v => ({ letter: v.letter, freeBytes: isNum(v.freeBytes) ? v.freeBytes : null })) : [],
+    volumes: sys ? (sys.volumes || []).map(v => ({ letter: v.letter, freeBytes: isNum(v.freeBytes) ? v.freeBytes : null, sizeBytes: isNum(v.sizeBytes) ? v.sizeBytes : null })) : [],
     health: h ? {
       diskEventErrors: h.events && isNum(h.events.errors) ? h.events.errors : null,
       diskEventWarnings: h.events && isNum(h.events.warnings) ? h.events.warnings : null,
@@ -73,7 +87,13 @@ async function read({ limit = 0, file = FILE() } = {}) {
   const out = [];
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
-    try { const o = JSON.parse(line); if (o && o.id) out.push(o); } catch { /* 跳过损坏行 */ }
+    try {
+      const o = JSON.parse(line);
+      if (o && o.id) {
+        if (Array.isArray(o.volumes)) o.volumes = o.volumes.map(v => ({ ...v, sizeBytes: isNum(v.sizeBytes) ? v.sizeBytes : null }));
+        out.push(o);
+      }
+    } catch { /* 跳过损坏行 */ }
   }
   return limit > 0 ? out.slice(-limit) : out;
 }

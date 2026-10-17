@@ -22,7 +22,7 @@ const DIRS = {
 };
 const CONFIG_PATH = path.join(DIRS.config, 'audit.config.json');
 const PWSH = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe';
-const TOOL_VERSION = '2.0.8';
+const TOOL_VERSION = '3.0.0';
 
 // ---------- 子进程 ----------
 
@@ -304,9 +304,11 @@ function pLimit(n) {
  * 采集器上下文。采集器不得 throw 局部失败：用 addError 记录后继续。
  * onEvent({type:'log'|'progress', phase, message, pct})
  */
-function createContext({ config, phase, onEvent = () => {}, signal, previousScan = null }) {
+function createContext({ config, phase, onEvent = () => {}, signal, previousScan = null,
+  incremental = false, currentVolumes = null, systemMeasuredThisTick = false, elevatedReliability = false, scanId = null }) {
   const ctx = {
-    config, phase, signal, previousScan,
+    config, phase, signal, previousScan, incremental: !!incremental, currentVolumes, systemMeasuredThisTick: !!systemMeasuredThisTick,
+    elevatedReliability: !!elevatedReliability, scanId,
     evidence: [], limits: [], errors: [],
     aborted: () => !!(signal && signal.aborted),
     log: message => onEvent({ type: 'log', phase, message: String(message) }),

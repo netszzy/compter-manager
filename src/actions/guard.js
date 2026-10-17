@@ -309,12 +309,13 @@ function pickLockSample(files) {
  */
 async function findLockers(files, opts = {}) {
   const pwshJson = opts.pwshJson || U.pwshJson;
+  const timeoutMs = Number.isFinite(opts.timeoutMs) ? Math.max(0, opts.timeoutMs) : 120000;
   const pick = pickLockSample(files);
   const note = pick.sampled
     ? `文件 ${pick.total} 个，超过上限 ${MAX_LOCK_FILES}，已按 .exe/.dll/.node/.pdb 优先抽样检查`
     : null;
   if (!pick.files.length) return { ok: true, lockers: [], checked: 0, total: 0, sampled: false, note, error: null };
-  const r = await pwshJson(RM_SCRIPT, { input: JSON.stringify(pick.files), timeoutMs: 120000 });
+  const r = await pwshJson(RM_SCRIPT, { input: JSON.stringify(pick.files), timeoutMs });
   if (!r.ok || !r.data) {
     return { ok: false, lockers: [], checked: 0, total: pick.total, sampled: pick.sampled, note, error: r.error || '查询失败' };
   }
@@ -376,10 +377,11 @@ foreach ($p in @(Get-CimInstance Win32_Process -Property ProcessId, Name, Comman
  */
 async function processesReferencing(dirs, opts = {}) {
   const pwshJson = opts.pwshJson || U.pwshJson;
+  const timeoutMs = Number.isFinite(opts.timeoutMs) ? Math.max(0, opts.timeoutMs) : 60000;
   const needles = [...new Set((Array.isArray(dirs) ? dirs : [dirs]).filter(Boolean)
     .map(d => path.resolve(d).replace(/[\\/]+$/, '').toLowerCase()))];
   if (!needles.length) return { ok: true, processes: [], error: null };
-  const r = await pwshJson(REF_SCRIPT, { timeoutMs: 60000, env: { ...process.env, CM_NEEDLES: JSON.stringify(needles) } });
+  const r = await pwshJson(REF_SCRIPT, { timeoutMs, env: { ...process.env, CM_NEEDLES: JSON.stringify(needles) } });
   if (!r.ok || !r.data) return { ok: false, processes: [], error: r.error || '查询失败' };
   const hits = Array.isArray(r.data.hits) ? r.data.hits : (r.data.hits ? [r.data.hits] : []);
   const processes = hits.filter(p => p && p.pid !== process.pid).map(p => ({ pid: p.pid, name: p.name }));

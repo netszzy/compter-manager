@@ -14,20 +14,24 @@ const sample = () => JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures',
 const config = U.loadConfig();
 const okRes = { code: 0, stdout: '', stderr: '', error: null, timedOut: false, truncated: false, ms: 5 };
 
-test('health.buildHealthData：盘符映射、可靠性计数、全空计数记为读不到、事件分组与 GPU', () => {
+test('health.buildHealthData 与 applyReliability：普通健康数据先独立生成，可靠性数组后合并', () => {
   const { data, problems, relFailed } = health.buildHealthData(RAW());
   assert.deepEqual(problems, []);
   assert.equal(data.isAdmin, true);
   assert.equal(data.disks.length, 6);
   const wd4 = data.disks.find(d => d.number === 2);
   assert.deepEqual(wd4.letters, ['E:', 'F:']);
-  assert.equal(wd4.reliability.powerOnHours, 24301);
-  assert.equal(wd4.reliability.loadUnloadCycles, 40112);
-  assert.equal(data.disks.find(d => d.number === 3).reliability.powerOnHours, 37338);
-  const st = data.disks.find(d => d.number === 4);
+  assert.ok(data.disks.every(d => d.reliability === null && d.reliabilityError === null));
+  assert.deepEqual(relFailed, [], '未跑可靠性脚本时不能先记成失败');
+  const applied = health.applyReliability(data.disks, RAW().reliability);
+  const wd4WithRel = applied.disks.find(d => d.number === 2);
+  assert.equal(wd4WithRel.reliability.powerOnHours, 24301);
+  assert.equal(wd4WithRel.reliability.loadUnloadCycles, 40112);
+  assert.equal(applied.disks.find(d => d.number === 3).reliability.powerOnHours, 37338);
+  const st = applied.disks.find(d => d.number === 4);
   assert.equal(st.reliability, null, 'ST2000DX002 字段全空：记为读不到而不是 0');
   assert.match(st.reliabilityError, /字段全部为空/);
-  assert.deepEqual(relFailed, [4]);
+  assert.deepEqual(applied.relFailed, [4]);
   assert.equal(data.events.errors, 0);
   assert.equal(data.events.warnings, 3);
   assert.deepEqual(data.events.groups[0], { provider: 'disk', id: 153, level: 'warning', count: 3, last: '2026-10-14T02:11:09.000Z' });
@@ -42,25 +46,95 @@ test('health.parseGpuCsv：[N/A]、[Not Supported] 记 null，列数不足的行
   assert.equal(g[0].fanPct, null);
 });
 
-test('health.run：非管理员读不到可靠性计数时如实写 limits 并提示用管理员跑一次；没有 nvidia-smi 只跳过 GPU', async t => {
+test('health.run：非管理员不自动调用可靠性脚本；确认短语提示一次性只读 UAC；没有 GPU 只跳过', async t => {
   const raw = RAW();
   raw.isAdmin = false;
-  raw.reliability = raw.physical.map(d => ({ deviceId: d.deviceId, ok: false, error: 'Access denied' }));
+  delete raw.reliability;
   raw.gpu = { tool: null, lines: [], code: null };
-  const orig = U.pwshJson;
+  const orig = U.pwshJson, origRun = U.run;
   let script = null;
   U.pwshJson = async s => { script = s; return { ok: true, data: raw, res: okRes, error: null }; };
-  t.after(() => { U.pwshJson = orig; });
+  U.run = async () => { throw new Error('must not run reliability without explicit confirmation'); };
+  t.after(() => { U.pwshJson = orig; U.run = origRun; });
   const ctx = U.createContext({ config: {}, phase: 'health' });
   const data = await health.run(ctx);
-  assert.match(script, /Get-StorageReliabilityCounter/);
+  assert.doesNotMatch(script, /Get-StorageReliabilityCounter/);
   assert.match(script, /Get-WinEvent/);
   assert.equal(data.isAdmin, false);
-  assert.ok(data.disks.every(d => d.reliability === null && d.reliabilityError === 'Access denied'));
-  assert.ok(ctx.limits.some(l => /不是管理员/.test(l) && /scan --phases health/.test(l)), ctx.limits.join('\n'));
+  assert.ok(data.disks.every(d => d.reliability === null));
+  assert.ok(ctx.limits.some(l => /不是管理员/.test(l) && /--elevated-reliability --confirm 采集磁盘可靠性计数/.test(l)), ctx.limits.join('\n'));
   assert.ok(ctx.limits.some(l => /nvidia-smi/.test(l)));
   assert.deepEqual(data.gpus, []);
   assert.deepEqual(ctx.errors, [], '读不到计数与没有 GPU 都不是采集错误');
+});
+
+test('health.run：管理员进程内路径用 -File/-OutFile + U.run，不再经 pwshJson 解析可靠性 stdout', async t => {
+  const raw = RAW();
+  raw.isAdmin = true;
+  delete raw.reliability;
+  const original = { pwshJson: U.pwshJson, run: U.run, readJson: U.readJson };
+  let args = null;
+  U.pwshJson = async () => ({ ok: true, data: raw, res: okRes, error: null });
+  U.run = async (exe, argv) => { args = { exe, argv }; return { ...okRes, code: 0 }; };
+  U.readJson = async file => file.includes('health-rel-') ? RAW().reliability : await original.readJson(file);
+  t.after(() => { U.pwshJson = original.pwshJson; U.run = original.run; U.readJson = original.readJson; });
+  const data = await health.run(U.createContext({ config: {}, phase: 'health', scanId: '20261018-123456' }));
+  assert.equal(data.isAdmin, true);
+  assert.equal(data.elevatedReliability, null);
+  assert.equal(data.disks.find(d => d.number === 2).reliability.powerOnHours, 24301);
+  assert.ok(args.argv.includes('-File') && args.argv.includes('-OutFile'));
+  assert.equal(args.exe, U.PWSH);
+  assert.equal(args.argv.includes('-EncodedCommand'), false);
+});
+
+test('health.run：非管理员显式 UAC 成功沿用文件数组，身份仍记为非管理员', async t => {
+  const raw = RAW();
+  raw.isAdmin = false;
+  delete raw.reliability;
+  const elevated = require('../src/elevated');
+  const original = { pwshJson: U.pwshJson, runElevated: elevated.runElevated, readJson: U.readJson };
+  U.pwshJson = async () => ({ ok: true, data: raw, res: okRes, error: null });
+  elevated.runElevated = async () => ({ ok: true, code: 0, res: okRes, ms: 5 });
+  U.readJson = async file => file.includes('health-rel-') ? RAW().reliability : await original.readJson(file);
+  t.after(() => { U.pwshJson = original.pwshJson; elevated.runElevated = original.runElevated; U.readJson = original.readJson; });
+  const data = await health.run(U.createContext({ config: {}, phase: 'health', scanId: '20261018-123457', elevatedReliability: true }));
+  assert.equal(data.isAdmin, false);
+  assert.equal(data.elevatedReliability.attempted, true);
+  assert.equal(data.elevatedReliability.ok, true);
+  assert.equal(data.elevatedReliability.error, null);
+  assert.equal(data.disks.find(d => d.number === 3).reliability.powerOnHours, 37338);
+});
+
+test('health.run：UAC 取消留下 null 计数与 attempted=false 成功标记，不合并旧结果', async t => {
+  const raw = RAW();
+  raw.isAdmin = false;
+  delete raw.reliability;
+  const elevated = require('../src/elevated');
+  const old = { pwshJson: U.pwshJson, runElevated: elevated.runElevated, readJson: U.readJson };
+  U.pwshJson = async () => ({ ok: true, data: raw, res: okRes, error: null });
+  elevated.runElevated = async () => ({ ok: false, cancelled: true, error: 'cancelled', code: 1223, res: { code: 1223 }, ms: 2 });
+  U.readJson = async () => { throw new Error('must not read counts after cancelled elevation'); };
+  t.after(() => { U.pwshJson = old.pwshJson; elevated.runElevated = old.runElevated; U.readJson = old.readJson; });
+  const ctx = U.createContext({ config: {}, phase: 'health', scanId: '20261018-123458', elevatedReliability: true });
+  const data = await health.run(ctx);
+  assert.equal(data.isAdmin, false);
+  assert.equal(data.elevatedReliability.attempted, true);
+  assert.equal(data.elevatedReliability.ok, false);
+  assert.equal(data.elevatedReliability.error, 'cancelled');
+  assert.ok(data.disks.every(d => d.reliability === null));
+  assert.ok(ctx.limits.some(l => /提权可靠性计数采集已取消/.test(l)));
+});
+
+test('health.readReliabilityFile 只走 -File/-OutFile，并校验 JSON 数组', async t => {
+  const original = { run: U.run, readJson: U.readJson };
+  let argv;
+  U.run = async (exe, args) => { assert.equal(exe, U.PWSH); argv = args; return { ...okRes, code: 0 }; };
+  U.readJson = async () => [{ deviceId: '0', ok: true }];
+  t.after(() => { U.run = original.run; U.readJson = original.readJson; });
+  const result = await health.readReliabilityFile(path.join(__dirname, '..', 'src', 'collectors', 'reliability.ps1'), path.join(U.DIRS.tmp, 'health-rel-test.json'));
+  assert.equal(result.ok, true);
+  assert.ok(argv.includes('-File') && argv.includes('-OutFile'));
+  assert.equal(argv.includes('-EncodedCommand'), false);
 });
 
 test('health.run：事件步骤失败记 error + limit，events 为 null；pwsh 整体失败返回 null', async t => {

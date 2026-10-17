@@ -115,7 +115,7 @@
 
   const S = {
     state: null, scan: null, latestId: null, viewingId: null,
-    actions: [], actionMap: new Map(), history: [], playbooks: [], fix: null, trend: [],
+    actions: [], actionMap: new Map(), history: [], fix: null, trend: [],
     route: 'overview', phases: null, tracked: null,
     ui: { gitFilter: 'all', gitQuery: '', reportTab: 'report', reportText: {}, expanded: new Set(), sort: {} },
   };
@@ -134,7 +134,7 @@
     { id: 'report', title: '报告与交接', icon: I.doc },
   ];
 
-  const sec = name => (S.scan && S.scan.sections && S.scan.sections[name]) || null;
+  const sec = name => (S.scan && !S.scan.loadError && S.scan.sections && S.scan.sections[name]) || null;
   const dat = name => (sec(name) && sec(name).data) || null;
   const analysis = () => (S.scan && S.scan.analysis && !S.scan.analysis.error ? S.scan.analysis : null);
   const isLatest = () => S.viewingId && S.viewingId === S.latestId;
@@ -264,6 +264,7 @@
     const parts = [statusChip(s.status)];
     if (s.durationMs != null) parts.push(h('span', { class: 'muted small' }, `耗时 ${fmtDur(s.durationMs)}`));
     if (s.reusedFrom) parts.push(chip(`沿用巡检 ${s.reusedFrom}`, 'outline'));
+    else if (s.freshness) parts.push(freshnessChip(s.freshness));
     const box = h('div', { class: 'section' }, h('div', { class: 'toolbar' }, parts));
     const limits = s.limits || [];
     const errors = s.errors || [];
@@ -286,6 +287,12 @@
         ], evidence)));
     }
     return box;
+  }
+
+  const FRESHNESS_LABEL = { measured: '本次实测', 'user-reuse': '整段沿用', 'volume-stable-reuse': '卷稳定沿用', mixed: '部分沿用' };
+  function freshnessChip(value) {
+    const tone = value === 'mixed' ? 'medium' : value === 'volume-stable-reuse' ? 'accent' : value === 'user-reuse' ? 'outline' : 'ok';
+    return chip(FRESHNESS_LABEL[value] || value || '未知', tone);
   }
 
   // 各阶段页顶部：和总览同一套发现。高、中风险展开说明；只有低风险和提示时默认展开标题。
@@ -438,15 +445,17 @@
     meta.textContent = '';
     if (!S.scan) {
       meta.textContent = '还没有巡检记录，点击「重新巡检」开始只读巡检。';
+    } else if (S.scan.loadError) {
+      meta.textContent = `无法读取巡检 ${S.scan.id || ''}：${S.scan.loadError}`;
     } else {
       const sections = Object.values(S.scan.sections || {});
       const okCount = sections.filter(s => s.status === 'ok').length;
-      const reused = sections.filter(s => s.reusedFrom).length;
+      const reused = sections.filter(s => s.reusedFrom || ['volume-stable-reuse', 'mixed'].includes(s.freshness)).length;
       meta.append(
         `巡检 ${S.scan.id}`, '　',
         `${fmtTime(S.scan.startedAt)}`, '　',
         `耗时 ${fmtDur(S.scan.durationMs)}`, '　',
-        `${okCount}/${sections.length} 个阶段完全成功${reused ? `（其中 ${reused} 个沿用上次结果）` : ''}`);
+        `${okCount}/${sections.length} 个阶段完全成功${reused ? `（其中 ${reused} 个阶段含沿用数据）` : ''}`);
     }
     const banner = $('#olderBanner');
     if (S.scan && !isLatest()) {
@@ -486,7 +495,7 @@
       });
       pop.append(h('label', null, cb, p.title));
     }
-    pop.append(h('div', { class: 'popover-foot' }, '未勾选的阶段沿用上一次巡检结果。全部只读。'));
+    pop.append(h('div', { class: 'popover-foot' }, '未勾选的阶段沿用上一次巡检结果。space 的增量跳过要求本 tick 实测 system。全部只读。'));
     updatePhaseLabel();
   }
   function updatePhaseLabel() {
@@ -562,10 +571,6 @@
   }
   async function refreshTrend() {
     try { S.trend = normalizeList(await api('/api/history?limit=60'), 'history'); } catch { S.trend = []; }
-  }
-
-  async function refreshPlaybooks() {
-    try { S.playbooks = normalizeList(await api('/api/playbooks'), 'playbooks'); } catch { S.playbooks = []; }
   }
 
   async function refreshHistory() {
@@ -660,9 +665,9 @@
     await scanPhases(phases);
   }
 
-  async function scanPhases(phases) {
+  async function scanPhases(phases, options = {}) {
     let res;
-    try { res = await api('/api/scans', { method: 'POST', body: { phases } }); } catch (e) { return toast(e.message, 'error'); }
+    try { res = await api('/api/scans', { method: 'POST', body: { phases, incremental: true, ...options } }); } catch (e) { return toast(e.message, 'error'); }
     trackJob(res.jobId, {
       onDone: async job => {
         if (job.status === 'succeeded') toast('巡检完成。'); else toast(`巡检${STATUS_LABEL[job.status] || job.status}：${job.error || ''}`, job.status === 'failed' ? 'error' : '');
@@ -698,6 +703,31 @@
     document.querySelector('.shell').inert = false;
     if (drawerOpener && document.contains(drawerOpener)) drawerOpener.focus();
     drawerOpener = null;
+  }
+
+  function requestElevatedReliability() {
+    if (drawerBusy) return toast('有动作正在执行，结束后再操作。', 'error');
+    if (!isLatest()) return toast('请先切换到最新巡检再发起采集。', 'error');
+    const phrase = '采集磁盘可靠性计数';
+    const input = h('input', { class: 'input', id: 'healthReliabilityConfirm', autocomplete: 'off', spellcheck: 'false' });
+    const run = h('button', { class: 'btn primary', disabled: true }, '请求一次性提权');
+    const body = h('div', null,
+      callout('warn', '仅此新巡检在可靠性计数步骤调用仓库内的只读脚本。若当前不是管理员，Windows 会显示 UAC；取消不会改动设置。', I.shield),
+      h('div', { class: 'confirm-box' },
+        h('label', { class: 'field-label', for: 'healthReliabilityConfirm' }, `逐字输入「${phrase}」`),
+        input,
+        h('div', { class: 'toolbar' }, run)));
+    input.addEventListener('input', () => { run.disabled = input.value !== phrase; });
+    input.addEventListener('keydown', e => { if (e.key === 'Enter' && !run.disabled) run.click(); });
+    run.addEventListener('click', () => {
+      if (input.value !== phrase) return;
+      run.disabled = true;
+      input.disabled = true;
+      closeDrawer();
+      scanPhases(['health'], { incremental: false, elevatedReliability: true, confirmText: phrase });
+    });
+    openDrawer('采集磁盘可靠性计数', body);
+    input.focus();
   }
 
   // ---------- 动作 ----------
@@ -905,26 +935,12 @@
     input.focus();
   }
 
-  // ---------- 优化预案 ----------
+  // ---------- 修复状态文案 ----------
 
   const PB_STATUS = {
     planned: '待执行', succeeded: '成功', failed: '失败', 'verify-failed': '核验未通过', rejected: '被拒绝',
     'skipped-blocked': '跳过（阻断）', 'skipped-error': '跳过（计划失败）',
   };
-  const pbChip = st => chip(PB_STATUS[st] || st, st === 'succeeded' ? 'ok' : /failed|rejected/.test(st) ? 'high' : /skipped/.test(st) ? 'medium' : 'outline');
-
-  function playbookItemsTable(items) {
-    return table([
-      { key: 'label', label: '动作', render: x => h('div', null, h('strong', null, x.label || x.actionId), h('div', { class: 'mono muted' }, x.actionId)) },
-      { key: 'targets', label: '对象', render: x => h('div', null, (x.targets || []).map(t => h('div', { class: 'path' }, t))) },
-      { key: 'status', label: '状态', render: x => h('div', null, pbChip(x.status),
-        (x.failedChecks || []).length ? h('div', { class: 'small sub' }, x.failedChecks.join('；')) : null,
-        x.resultSummary ? h('div', { class: 'small sub' }, x.resultSummary) : null,
-        x.verify && x.verify.checks ? h('div', { class: 'small sub' }, x.verify.ok ? '核验通过' : `核验未通过：${x.verify.checks.filter(c => !c.ok).map(c => c.name).join('、')}`) : null) },
-      { key: 'execId', label: '执行 ID', render: x => x.execId ? h('span', { class: 'mono' }, x.execId) : '' },
-    ], items || [], { empty: '现场没有符合安全预案的动作' });
-  }
-
   function deferredTable(list) {
     return table([
       { key: 'suggestionTitle', label: '建议' },
@@ -933,101 +949,6 @@
       { key: 'why', label: '没有自动执行的原因', render: d => h('span', { class: 'small sub' }, d.why) },
       { key: 'advice', label: '默认建议', render: d => h('span', { class: 'small' }, d.advice || '') },
     ], list || [], { empty: '无' });
-  }
-
-  function runPlaybookJob(pb, payload, area, onFinish) {
-    const log = h('pre', { class: 'log' });
-    const status = h('div', { class: 'toolbar' }, statusChip('running'), h('span', { class: 'muted small' }, payload.dryRun ? '正在只读复扫并生成计划' : '正在执行，请勿关闭窗口'));
-    area.textContent = '';
-    area.append(status, log);
-    drawerBusy = true;
-    api(`/api/playbooks/${pb.id}/run`, { method: 'POST', body: payload }).then(res => {
-      trackJob(res.jobId, {
-        silent: true,
-        onUpdate: (job, fresh) => { for (const l of fresh) log.append(`${l.text}\n`); log.scrollTop = log.scrollHeight; },
-        onDone: async job => {
-          drawerBusy = false;
-          status.textContent = '';
-          status.append(statusChip(job.status), h('span', { class: 'small' }, job.error || ''));
-          await onFinish(job.result, job);
-        },
-      });
-    }).catch(e => {
-      drawerBusy = false;
-      status.textContent = '';
-      status.append(statusChip('failed'), h('span', { class: 'small' }, e.message));
-    });
-  }
-
-  function showPlaybook(pb) {
-    if (drawerBusy) return toast('有动作正在执行，结束后再操作。', 'error');
-    const body = h('div');
-    body.append(h('p', null, pb.summary));
-    body.append(callout('', '预演只读：复扫相关阶段，按现场为每个动作生成计划，不改动任何东西。执行时会再复扫一次、重新生成计划，并逐项核对现场指纹、保护闸门和互斥锁。卸载、安装、清理缓存、永久删除永远不进这个预案。', I.shield));
-    const area = h('div');
-    body.append(area);
-    openDrawer(`优化预案：${pb.title}`, body);
-    runPlaybookJob(pb, { dryRun: true }, area, async res => {
-      if (!res) return;
-      const runnable = (res.items || []).filter(x => !x.blocked && !x.error);
-      area.append(h('h4', null, `将执行的动作（${runnable.length} 项，基于巡检 ${res.beforeScanId}）`), playbookItemsTable(res.items));
-      area.append(h('h4', null, `需要你决定（${(res.deferred || []).length} 项，不会自动执行）`), deferredTable(res.deferred));
-      await refreshState();
-      S.viewingId = S.latestId;
-      await loadScan(S.latestId);
-      if (!runnable.length) { area.append(callout('good', '现场没有需要自动处理的项目。', I.ok)); return; }
-      const input = h('input', { class: 'input', id: 'pbConfirm', autocomplete: 'off', spellcheck: 'false' });
-      const run = h('button', { class: 'btn primary', disabled: true }, '执行');
-      input.addEventListener('input', () => { run.disabled = input.value !== pb.confirmPhrase; });
-      input.addEventListener('keydown', e => { if (e.key === 'Enter' && !run.disabled) run.click(); });
-      const result = h('div');
-      run.addEventListener('click', () => {
-        run.disabled = true;
-        input.disabled = true;
-        // 只执行预演里展示过的动作：之后新出现的由服务端列入「需要你决定」
-        const expect = runnable.map(x => ({ actionId: x.actionId, params: x.params }));
-        runPlaybookJob(pb, { dryRun: false, confirmText: input.value, expect }, result, async out => {
-          if (out) {
-            result.append(h('h4', null, '执行结果'), playbookItemsTable(out.items));
-            if ((out.resolved || []).length) result.append(callout('good', `复扫后已消除：${out.resolved.map(f => f.title).join('；')}`, I.ok));
-            const exp = (out.appeared || []).filter(f => f.expected);
-            const sur = (out.appeared || []).filter(f => !f.expected);
-            if (exp.length) result.append(callout('', `本次隔离的预期结果：${exp.map(f => f.title).join('；')}（停用的包装器留在原目录，可随时回滚）`, I.info));
-            if (sur.length) result.append(callout('warn', `复扫后新出现（请核对）：${sur.map(f => f.title).join('；')}`, I.warn));
-            if ((out.unverified || []).length || (out.unverifiedSections || []).length) result.append(callout('warn', `未能核验：复扫阶段 ${(out.unverifiedSections || []).join('、')} 没有成功完成，相关发现是否消除未知`, I.warn));
-            if ((out.deferred || []).some(d => d.suggestionTitle === '预演后新出现')) result.append(callout('warn', '有动作是预演之后才出现的，本次没有执行；请重新预演确认。', I.warn));
-            if (out.reportPath) {
-              const open = h('button', { class: 'btn' }, icon(I.open), '打开优化记录所在文件夹');
-              open.addEventListener('click', () => { closeDrawer(); startAction('open.folder', { path: out.reportPath }, '打开优化记录'); });
-              result.append(h('p', { class: 'small sub' }, '优化记录：', h('span', { class: 'path' }, out.reportPath)), h('div', { class: 'drawer-foot' }, open));
-            }
-          }
-          await refreshState();
-          S.viewingId = S.latestId;
-          await loadScan(S.latestId);
-          await refreshActions();
-          await refreshHistory();
-          render();
-        });
-      });
-      area.append(h('div', { class: 'confirm-box' },
-        h('label', { class: 'field-label', for: 'pbConfirm' }, '确认后一次执行上面的动作'),
-        h('div', { class: 'small sub' }, '请逐字输入：', h('span', { class: 'phrase' }, pb.confirmPhrase)),
-        h('div', { class: 'field' }, input),
-        h('div', { class: 'drawer-foot' }, run)), result);
-      input.focus();
-    });
-  }
-
-  function playbookPanel() {
-    if (!(S.playbooks || []).length) return null;
-    return h('div', { class: 'section' }, sectionHead('优化预案', '把推荐的低风险动作固化为一次复扫、一次确认、一次核验'),
-      h('div', { class: 'panel' }, S.playbooks.map(pb => {
-        const btn = h('button', { class: 'btn primary small', disabled: !isLatest() }, icon(I.bulb), '预演');
-        btn.addEventListener('click', () => showPlaybook(pb));
-        return h('div', { class: 'action-row' },
-          h('div', null, h('div', { class: 'action-label' }, pb.title), h('div', { class: 'action-meta' }, pb.summary)), btn);
-      })));
   }
 
   // ---------- 2.0：与上次相比 ----------
@@ -1195,6 +1116,15 @@
     if (!d) return root;
     const brief = sectionBrief('health');
     if (brief) root.append(brief);
+    if (d.isAdmin === false) {
+      const attempt = d.elevatedReliability;
+      const button = h('button', { class: 'btn primary small', disabled: !isLatest() || drawerBusy }, '采集可靠性计数');
+      button.addEventListener('click', requestElevatedReliability);
+      root.append(h('div', { class: 'section' }, sectionHead('可靠性计数（可选）', attempt && attempt.attempted ? (attempt.ok ? '本次已完成' : '上次请求未完成') : '当前未提权'),
+        h('div', { class: 'panel panel-pad' },
+          h('p', { class: 'small sub' }, '健康状态、事件与 GPU 不需要提权；此按钮只读取物理盘可靠性计数。'),
+          button)));
+    }
     const rel = r => r.reliability || {};
     const n = v => (v == null ? '—' : fmtNum(v));
     root.append(h('div', { class: 'section' }, sectionHead('物理盘', `${(d.disks || []).length} 块`), table([
@@ -1312,14 +1242,15 @@
     }
 
     const phaseRows = ((S.state && S.state.phases) || []).map(p => ({ ...p, s: sec(p.id) }));
-    const reusedN = phaseRows.filter(r => r.s && r.s.reusedFrom).length;
+    const reusedN = phaseRows.filter(r => r.s && (r.s.reusedFrom || ['volume-stable-reuse', 'mixed'].includes(r.s.freshness))).length;
     root.append(h('details', { class: 'fold' },
       h('summary', null, reusedN ? `采集状态（${reusedN} 个阶段沿用上次）` : '采集状态'),
       table([
       { key: 'title', label: '阶段', render: r => h('a', { href: `#/${(ROUTES.find(x => x.section === r.id) || {}).id || 'overview'}` }, r.title) },
       { key: 'status', label: '状态', render: r => r.s ? statusChip(r.s.status) : chip('无数据') },
       { key: 'dur', label: '耗时', num: true, render: r => r.s ? fmtDur(r.s.durationMs) : '' },
-      { key: 'reused', label: '来源', render: r => r.s && r.s.reusedFrom ? `沿用 ${r.s.reusedFrom}` : '本次采集' },
+      { key: 'freshness', label: '新鲜度', render: r => r.s ? freshnessChip(r.s.freshness || (r.s.reusedFrom ? 'user-reuse' : 'measured')) : '' },
+      { key: 'reused', label: '来源', render: r => r.s && r.s.reusedFrom ? `沿用 ${r.s.reusedFrom}` : '本次巡检' },
       { key: 'limits', label: '覆盖限制', num: true, render: r => r.s ? String((r.s.limits || []).length) : '' },
       { key: 'errors', label: '错误', num: true, render: r => r.s ? String((r.s.errors || []).length) : '' },
     ], phaseRows)));
@@ -1334,7 +1265,6 @@
     root.append(callout('', '每个动作都先生成计划：只读重查现场，列出确切对象、命令、保留项和回滚方式。需要确认的动作必须逐字输入确认短语；执行前服务端会再核对一次现场。', I.shield));
     if (!a) { root.append(empty('没有可用的分析结果，请先完成一次巡检。')); return root; }
     root.append(fixPanel());
-    root.append(playbookPanel());
     const suggestionBox = s => {
       const box = h('div', { class: `suggestion ${s.recommended ? 'recommended' : ''}` });
       box.append(h('div', { class: 'suggestion-head' },
@@ -1719,6 +1649,7 @@
     const brief = sectionBrief('space');
     if (brief) root.append(brief);
     root.append(callout('', '口径：Windows 实际分配空间，按卷与文件标识去重，不跟随 junction/符号链接。「占用多少」与「安全可删多少」分开报告；标「下界」的表示扫描未完成。'));
+    root.append(callout('', '默认增量：E: 静默、C: 活动时会重测 C: 快目标并重新发现 Codex 根，整次约 1 分钟；E: 不静默时仍可能 9–10 分钟，另有最多 30 秒占用检查。C: 日常活动不会单独触发 E: 长尾重测；全量复测用 --full。'));
     if (a && a.cleanup) {
       const tiers = a.cleanup.tiers || [];
       const kpis = h('div', { class: 'kpis' });
@@ -1749,11 +1680,12 @@
       { key: 'logicalBytes', label: '逻辑大小', num: true, render: r => r.exists === false ? '' : measureView(r, 'logicalBytes').text },
       { key: 'externalHardlinkBytes', label: '外部硬链接', num: true, render: r => r.externalHardlinkBytes == null ? '' : fmtBytes(r.externalHardlinkBytes) },
       { key: 'files', label: '文件数', num: true, render: r => fmtNum(r.files) },
+      { key: 'freshness', label: '新鲜度', render: r => freshnessChip(r.freshness || 'measured') },
       { key: 'complete', label: '完整性', render: r => completenessChip(r) },
     ], d.targets || [], {
       id: 'targets', rowKey: r => r.id,
       expand: r => h('div', null,
-        kv([['管理方式', r.manager || '无'], ['官方说明', r.doc ? h('a', { href: r.doc }, r.doc) : '无'], ['拒绝访问', r.denied ? `${r.denied} 处${(r.deniedSamples || []).length ? '，例：' + r.deniedSamples.join('；') : ''}` : '无'], ['跳过重解析点', fmtNum(r.reparseSkipped)], ['超过天数的占用', r.oldBytes == null ? '不适用' : `${fmtBytes(r.oldBytes)}（${r.oldDays} 天前，年龄不是删除许可）`]]),
+        kv([['管理方式', r.manager || '无'], ['官方说明', r.doc ? h('a', { href: r.doc }, r.doc) : '无'], ['新鲜度', FRESHNESS_LABEL[r.freshness] || '未知'], ['测量时间', fmtTime(r.measuredAt)], ['占用检查', r.occupancy ? (r.occupancy.ok ? '完成' : `未完整：${r.occupancy.error || '未知'}`) : '未采集'], ['占用进程', r.occupancy && r.occupancy.processes && r.occupancy.processes.length ? r.occupancy.processes.map(p => `${p.name || '未知'} (PID ${p.pid})`).join('、') : '无已识别进程'], ['拒绝访问', r.denied ? `${r.denied} 处${(r.deniedSamples || []).length ? '，例：' + r.deniedSamples.join('；') : ''}` : '无'], ['跳过重解析点', fmtNum(r.reparseSkipped)], ['超过天数的占用', r.oldBytes == null ? '不适用' : `${fmtBytes(r.oldBytes)}（${r.oldDays} 天前，年龄不是删除许可）`]]),
         (r.parts || []).length ? h('div', null, h('h4', null, '分项'), table([
           { key: 'name', label: '分项' }, { key: 'tier', label: '级别' },
           { key: 'allocatedBytes', label: '实际占用', num: true, render: x => measureView(x).text },
@@ -1769,7 +1701,20 @@
       { key: 'trackedFiles', label: '已跟踪文件', num: true, render: r => r.trackedFiles == null ? '未知' : String(r.trackedFiles) },
       { key: 'ignored', label: '忽略规则', render: r => r.ignored == null ? '未知' : r.ignored ? chip('命中', 'ok') : chip('未命中', 'high') },
       { key: 'repo', label: '所属仓库', render: r => pathText(r.repo) },
+      { key: 'freshness', label: '新鲜度', render: r => freshnessChip(r.freshness || 'measured') },
     ], d.buildDirs || [], { id: 'builds' })));
+    if (d.buildDiscovery && (d.buildDiscovery.roots || []).length) {
+      root.append(h('div', { class: 'section' }, sectionHead('构建目录按根发现', `${d.buildDiscovery.roots.length} 个配置根；沿用根上的新 target/.next 可能未纳入`), table([
+        { key: 'configRoot', label: '配置根', render: r => pathText(r.configRoot) },
+        { key: 'freshness', label: '新鲜度', render: r => freshnessChip(r.freshness) },
+        { key: 'exists', label: '存在', render: r => r.isReparse ? chip('链接，跳过', 'medium') : r.exists ? chip('存在', 'ok') : chip('缺失', 'outline') },
+        { key: 'candidateCount', label: '候选数', num: true },
+        { key: 'dirsVisited', label: '访问目录', num: true },
+        { key: 'denied', label: '拒绝访问', num: true },
+        { key: 'measuredAt', label: '测量时间', render: r => fmtTime(r.measuredAt) },
+        { key: 'truncated', label: '发现完整', render: r => r.truncated || r.denied ? chip('未完成', 'medium') : chip('完成', 'ok') },
+      ], d.buildDiscovery.roots, { id: 'build-roots' })));
+    }
     if ((d.buildSummary || []).length) {
       root.append(h('div', { class: 'section' }, sectionHead('依赖与虚拟环境统计', '含备份副本，不计入承诺释放量'), table([
         { key: 'kind', label: '类型' }, { key: 'count', label: '数量', num: true },
@@ -1905,7 +1850,6 @@
       if (S.latestId) await loadScan(S.latestId);
       await refreshActions();
       await refreshHistory();
-      await refreshPlaybooks();
       await refreshFix();
       await refreshTrend();
     } catch (e) {

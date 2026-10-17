@@ -20,18 +20,45 @@ const analyzed = (id, mut) => {
 };
 
 test('metricsOf：关键指标来自分析结果与 system/health 数据', () => {
-  const m = H.metricsOf(analyzed('20261015-100000'));
+  const scan = analyzed('20261015-100000');
+  scan.sections.system.freshness = 'measured';
+  scan.sections.space.freshness = 'mixed';
+  const m = H.metricsOf(scan);
   assert.equal(m.id, '20261015-100000');
+  assert.equal(m.schema, 2);
   assert.equal(m.findings.high, 2);
   assert.equal(m.findings.medium, 4);
   assert.equal(m.dirtyRepos, 44);
   assert.equal(m.brokenEntries, 1);
   assert.equal(m.volumes.length, 8);
+  assert.equal(m.volumes[0].sizeBytes, analyzed('20261015-100002').sections.system.data.volumes[0].sizeBytes);
+  assert.equal(m.freshness.system, 'measured');
+  assert.ok(Array.isArray(m.spaceReusedIds));
   assert.equal(m.health.maxHddPowerOnHours, 37338);
   assert.equal(m.health.diskEventErrors, 0);
   assert.equal(m.health.diskEventWarnings, 3);
   assert.equal(m.health.maxGpuTempC, 46);
   assert.equal(m.health.unhealthyDisks, 0);
+});
+
+test('metricsOf 不把 trend-* 发现计入高/中/低当前态计数，total 保留总发现数', () => {
+  const scan = analyzed('20261015-100001');
+  scan.analysis.findings.push({ id: 'trend-disk-errors', severity: 'high' }, { id: 'trend-volume-drop-C:', severity: 'medium' });
+  const m = H.metricsOf(scan);
+  assert.equal(m.findings.high, 2);
+  assert.equal(m.findings.medium, 4);
+  assert.equal(m.findings.total, scan.analysis.findings.length);
+});
+
+test('整段 user-reuse 只由 freshness/reused 表示，不复述旧 scan 的空间单元沿用 ID', () => {
+  const scan = analyzed('20261015-100003');
+  scan.sections.space.reusedFrom = '20261015-095900';
+  scan.sections.space.freshness = 'user-reuse';
+  scan.sections.space.data.targets[0].freshness = 'volume-stable-reuse';
+  const m = H.metricsOf(scan);
+  assert.equal(m.freshness.space, 'user-reuse');
+  assert.deepEqual(m.spaceReusedIds, []);
+  assert.ok(m.reused.includes('space'));
 });
 
 test('append/read：只追加一行；损坏行跳过；limit 取最近 N 条；文件不在 runs/<id> 里，不受轮换影响', async () => {
@@ -46,6 +73,14 @@ test('append/read：只追加一行；损坏行跳过；limit 取最近 N 条；
   assert.equal(fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).length, 4, '原有行（含损坏行）保持不动');
   assert.equal(path.basename(H.FILE()), 'history.jsonl');
   assert.ok(!/^\d{8}-\d{6}$/.test(path.basename(path.dirname(H.FILE()))) && path.dirname(H.FILE()) === U.DIRS.runs);
+});
+
+test('读取旧 history 行时把缺少的 volume.sizeBytes 规范成 null', async () => {
+  const file = path.join(DIR, 'legacy-history.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ id: '20261015-095900', volumes: [{ letter: 'C:', freeBytes: 100 }] }) + '\n');
+  const [row] = await H.read({ file });
+  assert.equal(row.volumes[0].sizeBytes, null);
 });
 
 test('compare / previousOf / renderTrend：与上次相比的变化', () => {

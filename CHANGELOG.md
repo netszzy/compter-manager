@@ -1,5 +1,18 @@
 # 变更记录
 
+## 3.0.0（2026-10-18）
+
+把一次性巡检窗口升级为可重复、可增量、可对照历史的本机治理运行时；保留只读采集、127.0.0.1、空闲退出与既有动作闸门。
+
+- `scan.json` 契约升为 schema 2；schema 1 只在内存迁移、不回写；未知 schema 明确报错，不按 `toolVersion` 猜测。
+- 默认空间增量要求本 tick 实测 system、卷可用空间变化小于阈值、每单元 `measuredAt` 未过 TTL、`configHash` 相同；`pnpm-store-e` 的 time-budget 下界可复用；`buildScan` 按配置根复用/重扫。`--full` 保留完整重测，未实测 system 时 `--phases space` 不跳过。
+- 对本 tick 重测的 A/B 目标和构建目录增加有界占用采集，walk 与 Restart Manager 共用 30 秒预算；进程返回值只留 PID/名称，不持久化命令行；沿用结果不发射过期锁定发现。
+- 历史写 schema 2 指标与空间新鲜度；新增卷空间下降、磁盘错误、异常盘、脏仓库跳变 `trend-*` 发现，历史高/中/低计数排除趋势项。
+- `analysis.backupIdentity` 与保护清单按实时物理盘映射生成；映射缺失时明确回退，不再把盘符组写死。
+- 普通健康采集不再夹带可靠性查询。管理员用仓库 `reliability.ps1` 进程内 `-File/-OutFile` 读取；非管理员只有在新巡检逐字确认后才走 SHA-256 锁定脚本、单次 UAC 与隔离临时 JSON。取消/失败保持计数未知且不改变 `isAdmin`。
+- `playbook safe` 成为 `runFix('safe')` 兼容别名，接受两句安全确认；移除窗口独立预案面板和新建 `*-optimize-safe.md`，CLI JSON 改用 fix 结果形状。
+- 窗口展示阶段/目标/构建根新鲜度与两档真实墙钟副文案；`pc-audit` 强制 `--full --trigger pc-audit`。服务 `/api/state` 显示 `apiVersion: 2`、`scanSchema: 2`，`/api/ping` 明确保持无 token。
+
 ## 2.0.8（2026-10-17）
 
 七个阶段页和总览用同一套发现。从总览点进某一页，先看到本节结论，再看到表格。

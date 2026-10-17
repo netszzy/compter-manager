@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "id": "20261015-105700",
   "toolVersion": "1.0.0",
   "startedAt": "2026-10-15T02:57:00.000Z",
@@ -18,7 +18,10 @@
       "git",
       "space",
       "health"
-    ]
+    ],
+    "incremental": false,
+    "elevatedReliability": false,
+    "trigger": "cli"
   },
   "sections": {
     "system": {

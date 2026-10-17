@@ -1,8 +1,9 @@
 'use strict';
-// 硬件健康（只读）：物理盘健康状态与可靠性计数器、近 7 天 System 日志里的磁盘类错误、NVIDIA GPU 状态。
-// Get-StorageReliabilityCounter 通常需要管理员；读不到就如实记 limits，并提示用管理员跑一次本阶段。
+// 硬件健康（只读）：普通信息在当前进程采集；可靠性计数按需使用隔离的 -File/-OutFile 调用。
 // nvidia-smi 只用 --query-gpu 查询；找不到就跳过 GPU，不算错误。
 
+const path = require('path');
+const fsp = require('fs').promises;
 const U = require('../util');
 const H = require('./_sys-helpers');
 
@@ -24,19 +25,6 @@ Step 'physical' 'Get-PhysicalDisk' {
 Step 'partitions' 'Get-Partition（DriveLetter -> DiskNumber）' {
   $out.partitions = @(Get-Partition | Where-Object { "$($_.DriveLetter)" -match '^[A-Za-z]$' } | ForEach-Object {
     [ordered]@{ letter = "$($_.DriveLetter):"; disk = [int]$_.DiskNumber }
-  })
-}
-Step 'reliability' 'Get-PhysicalDisk | Get-StorageReliabilityCounter' {
-  $out.reliability = @(foreach ($d in @(Get-PhysicalDisk)) {
-    try {
-      $c = $d | Get-StorageReliabilityCounter -ErrorAction Stop
-      [ordered]@{ deviceId = "$($d.DeviceId)"; ok = $true; temperature = $c.Temperature; temperatureMax = $c.TemperatureMax
-        powerOnHours = $c.PowerOnHours; readErrorsTotal = $c.ReadErrorsTotal; readErrorsUncorrected = $c.ReadErrorsUncorrected
-        writeErrorsTotal = $c.WriteErrorsTotal; writeErrorsUncorrected = $c.WriteErrorsUncorrected
-        startStop = $c.StartStopCycleCount; loadUnload = $c.LoadUnloadCycleCount; wear = $c.Wear }
-    } catch {
-      [ordered]@{ deviceId = "$($d.DeviceId)"; ok = $false; error = "$($_.Exception.Message)".Trim() }
-    }
   })
 }
 Step 'events' 'Get-WinEvent System（近 ${EVENT_DAYS} 天，Level 1-3，disk/Ntfs/stornvme/storahci）' {
@@ -74,14 +62,13 @@ Step 'gpu' 'nvidia-smi --query-gpu=${GPU_FIELDS.join(',')} --format=csv,noheader
 $out | ConvertTo-Json -Depth 6 -Compress
 `;
 
-const COMMAND_SUMMARY = 'pwsh -NoProfile: Get-PhysicalDisk; Get-Partition; Get-StorageReliabilityCounter; '
+const COMMAND_SUMMARY = 'pwsh -NoProfile: Get-PhysicalDisk; Get-Partition; '
   + `Get-WinEvent System 近 ${EVENT_DAYS} 天（${EVENT_PROVIDERS.join('/')}，Level 1-3）; nvidia-smi --query-gpu`;
 
 const STEP_LIMITS = {
   admin: '管理员身份未能确认',
   physical: 'Get-PhysicalDisk 查询失败：物理盘健康状态未知',
   partitions: 'Get-Partition 查询失败：物理盘与盘符的对应未知',
-  reliability: 'Get-StorageReliabilityCounter 整体失败：温度、通电时间与读写错误计数未知',
   events: `System 日志查询失败：近 ${EVENT_DAYS} 天磁盘类错误计数未知`,
   gpu: 'nvidia-smi 查询失败：GPU 状态未知',
 };
@@ -111,6 +98,7 @@ function buildHealthData(raw) {
   const steps = H.stepMap(raw);
   const problems = [];
   for (const s of steps.values()) {
+    if (s.name === 'reliability') continue;
     if (!s.ok) problems.push({ step: s.name, error: s.error || 'failed', limit: STEP_LIMITS[s.name] || `${s.name} 查询失败` });
   }
   const isAdmin = raw.isAdmin === true ? true : raw.isAdmin === false ? false : null;
@@ -122,32 +110,14 @@ function buildHealthData(raw) {
     if (!letters.has(d)) letters.set(d, []);
     letters.get(d).push(`${m[1].toUpperCase()}:`);
   }
-  const rel = new Map(H.arr(raw.reliability).map(r => [String(r.deviceId), r]));
-  const relFailed = [];
   const disks = H.arr(raw.physical).map(d => {
     const n = num(d.deviceId);
-    const r = rel.get(String(d.deviceId)) || null;
-    let reliability = null, reliabilityError = null;
-    if (r && r.ok) {
-      reliability = {
-        temperatureC: num(r.temperature) || null, temperatureMaxC: num(r.temperatureMax) || null,
-        powerOnHours: num(r.powerOnHours),
-        readErrorsTotal: num(r.readErrorsTotal), readErrorsUncorrected: num(r.readErrorsUncorrected),
-        writeErrorsTotal: num(r.writeErrorsTotal), writeErrorsUncorrected: num(r.writeErrorsUncorrected),
-        startStopCycles: num(r.startStop), loadUnloadCycles: num(r.loadUnload), wearPct: num(r.wear),
-      };
-      // 计数器对象拿到了但全部字段为空：驱动/控制器不提供数据（例如部分 USB 桥接或老固件）
-      if (Object.values(reliability).every(v => v == null)) { reliability = null; reliabilityError = '控制器没有提供可靠性计数（字段全部为空）'; }
-    } else {
-      reliabilityError = r ? (r.error || '读取失败') : (steps.get('reliability') && !steps.get('reliability').ok ? '可靠性计数查询整体失败' : '没有返回这块盘的可靠性计数');
-    }
-    if (reliabilityError) relFailed.push(n);
     const mt = H.nonEmpty(d.mediaType);
     return {
       number: n, model: H.nonEmpty(d.model) || '', mediaType: mt && !/^(unspecified|unknown|0)$/i.test(mt) ? mt : null,
       busType: H.nonEmpty(d.busType), sizeBytes: num(d.size) || 0,
       healthStatus: H.nonEmpty(d.health), operationalStatus: H.nonEmpty(d.operational),
-      letters: (letters.get(n) || []).sort(), reliability, reliabilityError,
+      letters: (letters.get(n) || []).sort(), reliability: null, reliabilityError: null,
     };
   }).sort((a, b) => (a.number ?? 99) - (b.number ?? 99));
 
@@ -169,33 +139,131 @@ function buildHealthData(raw) {
   const gpus = gpuTool && (g.code === 0 || g.code == null) ? parseGpuCsv(g.lines) : [];
   if (gpuTool && g.code != null && g.code !== 0) problems.push({ step: 'gpu', error: `nvidia-smi 退出码 ${g.code}`, limit: STEP_LIMITS.gpu });
 
-  return { data: { isAdmin, disks, events, gpus, gpuTool }, problems, relFailed };
+  return { data: { isAdmin, elevatedReliability: raw.elevatedReliability || null, disks, events, gpus, gpuTool }, problems, relFailed: [] };
+}
+
+function applyReliability(disks, reliabilityArray) {
+  const rel = new Map(H.arr(reliabilityArray).map(r => [String(r.deviceId), r]));
+  const relFailed = [];
+  const updated = H.arr(disks).map(d => {
+    const r = rel.get(String(d.number)) || null;
+    let reliability = null, reliabilityError = null;
+    if (r && r.ok) {
+      reliability = {
+        temperatureC: num(r.temperature) || null, temperatureMaxC: num(r.temperatureMax) || null, powerOnHours: num(r.powerOnHours),
+        readErrorsTotal: num(r.readErrorsTotal), readErrorsUncorrected: num(r.readErrorsUncorrected),
+        writeErrorsTotal: num(r.writeErrorsTotal), writeErrorsUncorrected: num(r.writeErrorsUncorrected),
+        startStopCycles: num(r.startStop), loadUnloadCycles: num(r.loadUnload), wearPct: num(r.wear),
+      };
+      if (Object.values(reliability).every(v => v == null)) {
+        reliability = null;
+        reliabilityError = '控制器没有提供可靠性计数（字段全部为空）';
+      }
+    } else reliabilityError = r ? (r.error || '读取失败') : '没有返回这块盘的可靠性计数';
+    if (reliabilityError) relFailed.push(d.number);
+    return { ...d, reliability, reliabilityError };
+  });
+  return { disks: updated, relFailed };
+}
+
+async function readReliabilityFile(absPs1, absJson, { timeoutMs = 120000, signal } = {}) {
+  if (path.resolve(absPs1) !== path.resolve(path.join(__dirname, 'reliability.ps1'))) {
+    return { ok: false, data: null, res: null, error: '拒绝运行非仓库 reliability.ps1' };
+  }
+  if (!U.isInside(U.DIRS.tmp, path.resolve(absJson))) {
+    return { ok: false, data: null, res: null, error: 'reliability OutFile 必须位于本工具 .tmp 目录' };
+  }
+  const res = await U.run(U.PWSH, [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', absPs1, '-OutFile', absJson,
+  ], { timeoutMs, signal });
+  if (res.code !== 0) return { ok: false, data: null, res, error: res.error || U.firstLine(res.stderr) || `exit ${res.code}` };
+  const data = await U.readJson(absJson, null);
+  if (!Array.isArray(data)) return { ok: false, data: null, res, error: 'reliability JSON 不是数组' };
+  return { ok: true, data, res, error: null };
 }
 
 async function run(ctx) {
-  ctx.progress(5, '查询物理盘健康、可靠性计数、磁盘类事件与 GPU');
+  ctx.progress(5, '查询物理盘健康、磁盘类事件与 GPU');
   const r = await U.pwshJson(PS_HEALTH, { timeoutMs: 120000, signal: ctx.signal });
-  ctx.addEvidence('硬件健康查询（单次 pwsh）', r.res, { command: COMMAND_SUMMARY, note: r.ok ? null : r.error });
+  ctx.addEvidence('硬件健康查询', r.res, { command: COMMAND_SUMMARY, note: r.ok ? null : r.error });
   if (!r.ok) {
     ctx.addError('pwsh', r.error);
     ctx.addLimit('硬件健康查询失败：本节没有数据，不代表硬件没有问题');
     return null;
   }
   H.recordSteps(ctx, r.data.steps, 'health/');
-  const { data, problems, relFailed } = buildHealthData(r.data);
+  const { data, problems } = buildHealthData(r.data);
   for (const p of problems) {
     ctx.addError(p.step, p.error);
     ctx.addLimit(p.limit);
   }
+
+  const scanKey = String(ctx.scanId || `${process.pid}-${Date.now()}`).replace(/[^A-Za-z0-9_-]/g, '_');
+  const absPs1 = path.join(__dirname, 'reliability.ps1');
+  const absJson = path.join(U.DIRS.tmp, `health-rel-${scanKey}.json`);
+  let relArr = null;
+  let elevatedReliability = null;
+  let adminReliabilityError = null;
+  if (data.isAdmin === true) {
+    await fsp.mkdir(path.dirname(absJson), { recursive: true });
+    let rel;
+    try { rel = await readReliabilityFile(absPs1, absJson, { timeoutMs: 120000, signal: ctx.signal }); }
+    catch (e) { rel = { ok: false, error: e.message || String(e), res: null }; }
+    if (rel.ok) relArr = rel.data;
+    else {
+      adminReliabilityError = rel.error;
+      ctx.addError('reliability', rel.error);
+      ctx.addLimit(`管理员进程内可靠性计数读取失败：${rel.error}`);
+    }
+    ctx.addEvidence('可靠性计数（管理员进程内 -File）', rel.res, {
+      command: `pwsh -NoProfile -File "${absPs1}" -OutFile "${absJson}"`, note: rel.ok ? `${relArr.length} 块物理盘返回计数` : rel.error,
+    });
+  } else if (data.isAdmin === false && ctx.elevatedReliability === true) {
+    await fsp.mkdir(path.dirname(absJson), { recursive: true });
+    let elevated;
+    try {
+      elevated = await require('../elevated').runElevated({ ps1Path: absPs1, outFile: absJson, scanId: scanKey, signal: ctx.signal });
+    } catch (e) { elevated = { ok: false, cancelled: false, error: e.message || String(e) }; }
+    let error = elevated.ok ? null : (elevated.cancelled ? 'cancelled' : elevated.error || '提权进程失败');
+    if (elevated.ok) {
+      const parsed = await U.readJson(absJson, null);
+      if (Array.isArray(parsed)) relArr = parsed;
+      else error = 'reliability JSON 不是数组';
+    }
+    elevatedReliability = { attempted: true, ok: !!relArr, at: U.nowIso(), error };
+    ctx.addEvidence('可靠性计数（一次性 UAC）', elevated.res || { code: elevated.ok ? 0 : -1, ms: elevated.ms }, {
+      command: 'Start-Process pwsh.exe -Verb RunAs -File reliability.ps1 -OutFile <tmp-json>',
+      note: elevatedReliability.ok ? `${relArr.length} 块物理盘返回计数` : error,
+    });
+    if (!elevatedReliability.ok) ctx.addLimit(`本次提权可靠性计数采集${error === 'cancelled' ? '已取消' : '失败'}：${error}；计数仍未知`);
+  }
+
+  const applied = applyReliability(data.disks, relArr);
+  data.disks = applied.disks;
+  if (adminReliabilityError) data.disks = data.disks.map(d => ({ ...d, reliabilityError: d.reliability ? null : adminReliabilityError }));
+  data.elevatedReliability = elevatedReliability;
+  const relFailed = applied.relFailed;
   if (relFailed.length) {
     const names = data.disks.filter(d => relFailed.includes(d.number)).map(d => `${d.number} 号 ${d.model}${d.letters.length ? `（${d.letters.join('/')}）` : ''}`);
-    ctx.addLimit(data.isAdmin === false
-      ? `当前不是管理员：${names.join('、')} 的温度、通电时间与读写错误计数读不到；请用管理员 PowerShell 7 运行一次 node src/cli.js scan --phases health`
-      : `${names.join('、')} 没有可靠性计数（控制器或驱动不提供），温度与通电时间未知；可用厂商工具或 CrystalDiskInfo 只读查看 SMART`);
+    const queryErrors = data.disks.filter(d => relFailed.includes(d.number)).map(d => d.reliabilityError)
+      .filter(e => e && !/控制器没有提供可靠性计数|没有返回这块盘的可靠性计数/.test(e));
+    if (data.isAdmin === false && !elevatedReliability) {
+      ctx.addLimit(`当前不是管理员：${names.join('、')} 的温度、通电时间与读写错误计数读不到；可用硬件健康页按钮，或 node src/cli.js scan --phases health --elevated-reliability --confirm 采集磁盘可靠性计数（只读）`);
+    } else if (elevatedReliability && !elevatedReliability.ok) {
+      ctx.addLimit(`${names.join('、')} 的可靠性计数本次提权${elevatedReliability.error === 'cancelled' ? '已取消' : '失败'}，仍未知；可重新从硬件健康页发起一次只读采集`);
+    } else if (data.isAdmin == null) {
+      ctx.addLimit(`管理员身份未能确认，${names.join('、')} 的可靠性计数本次未尝试；可重新巡检确认身份后再决定是否发起一次性采集`);
+    } else if (adminReliabilityError || queryErrors.length) {
+      const detail = adminReliabilityError || queryErrors.join('；');
+      ctx.addLimit(`${names.join('、')} 的可靠性计数读取失败，不能据此判断控制器不支持：${detail}`);
+    } else {
+      ctx.addLimit(`${names.join('、')} 没有可靠性计数（控制器或驱动不提供），温度与通电时间未知；可用厂商工具或 CrystalDiskInfo 只读查看 SMART`);
+    }
   }
+  await fsp.unlink(absJson).catch(() => {});
   if (!data.gpuTool) ctx.addLimit('没有找到 nvidia-smi，跳过 GPU 状态（不是错误）');
   ctx.progress(100, `物理盘 ${data.disks.length} 块，磁盘类事件 ${data.events ? data.events.errors + data.events.warnings : '未知'} 条，GPU ${data.gpus.length} 块`);
   return data;
 }
 
-module.exports = { id: 'health', run, buildHealthData, parseGpuCsv, PS_HEALTH, EVENT_PROVIDERS };
+module.exports = { id: 'health', run, buildHealthData, applyReliability, readReliabilityFile, parseGpuCsv, PS_HEALTH, EVENT_PROVIDERS };

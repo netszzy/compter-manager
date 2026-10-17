@@ -202,7 +202,7 @@ async function runFix(levelArg, o = {}) {
   const startedAt = U.nowIso();
   const preScan = ['devenv', 'agents', 'git'];
   log(`自动修复（${LEVEL_TITLE[level]}级）：先只读复扫 ${preScan.join('、')}，按现场重新判断。`);
-  const before = await scanner.runScan({ phases: preScan, onEvent: o.onEvent, signal: o.signal });
+  const before = await scanner.runScan({ phases: preScan, onEvent: o.onEvent, signal: o.signal, incremental: true, trigger: 'autofix-rescan' });
   if (o.signal && o.signal.aborted) throw new Error('已取消');
   const defs = await catalogMap();
   const sel = select(level, before.analysis, defs, before);
@@ -263,7 +263,7 @@ async function runFix(levelArg, o = {}) {
     else if (rescanAfterEach && x.rescan.length) {
       log(`  复扫 ${x.rescan.join('、')} 核验`);
       let after = null;
-      try { after = await scanner.runScan({ phases: x.rescan, onEvent: o.onEvent, signal: o.signal }); } catch (e) { after = null; log(`  复扫出错：${e.message}`); }
+      try { after = await scanner.runScan({ phases: x.rescan, onEvent: o.onEvent, signal: o.signal, incremental: true, trigger: 'autofix-rescan' }); } catch (e) { after = null; log(`  复扫出错：${e.message}`); }
       const okSecs = after && after.analysis && !after.analysis.error ? x.rescan.filter(id => after.sections[id] && after.sections[id].status === 'ok' && !after.sections[id].reusedFrom) : [];
       if (!after || okSecs.length < x.rescan.length) {
         healWhy = `复扫 ${x.rescan.filter(id => !okSecs.includes(id)).join('、')} 没有成功完成，无法确认没有副作用`;

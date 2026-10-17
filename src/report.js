@@ -85,6 +85,7 @@ function validAnalysis(a) {
 }
 
 function ensureAnalysis(scan, config) {
+  if (scan && scan.loadError) return scan.analysis || { error: scan.loadError };
   if (scan && validAnalysis(scan.analysis)) return scan.analysis;
   try { return AN.analyze(scan, config); } catch { return null; }
 }
@@ -895,6 +896,7 @@ function safeChapter(index, fn) {
 }
 
 function renderMarkdown(scan, config) {
+  if (scan && scan.loadError) return `# 巡检报告不可用\n\n无法安全读取巡检 ${scan.id || ''}：${scan.loadError}。请用支持该 scan schema 的版本打开原始记录。\n`;
   const cfg = config && typeof config === 'object' ? config : loadConfigSafe();
   const a = ensureAnalysis(scan, cfg);
   const parts = [];
@@ -941,6 +943,7 @@ function baseline(scan) {
 }
 
 function renderHandoff(scan, config) {
+  if (scan && scan.loadError) return `巡检交接不可用：无法安全读取巡检 ${scan.id || ''}：${scan.loadError}。原始 scan.json 未被修改。`;
   const cfg = config && typeof config === 'object' ? config : loadConfigSafe();
   const a = ensureAnalysis(scan, cfg);
   const s = scan || {};

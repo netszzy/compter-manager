@@ -30,10 +30,10 @@
 | 4 Agent 入口 | `agents` | 每个 CLI 的全部 PATH 命中、包装器目标、版本、各份安装；桌面应用；管理工具 | PATH 以注册表为准；版本优先实际 `--version`，失败退包元数据 |
 | 5 项目与 Git | `git` | 有界发现仓库，status/worktree list，冲突、领先落后、stash | `--no-optional-locks`，关闭 fsmonitor/untrackedCache/自动维护；不 fetch；核对索引前后不变 |
 | 6 缓存与空间 | `space` | 缓存目标、构建目录、旧 Codex 版本、会话目录体积 | 实际分配口径、`dev:ino` 去重、外部硬链接单列、不跟随 junction、超时如实标下界 |
-| 7 硬件健康（2.0） | `health` | 物理盘健康与可靠性计数（通电时间、温度、读写错误）、近 7 天 System 日志磁盘类错误/警告（disk、Ntfs、stornvme、storahci）、NVIDIA GPU（`nvidia-smi`） | 健康状态来自 Get-PhysicalDisk，不需要管理员；可靠性计数多数需要管理员。非管理员如实写进覆盖限制，建议用管理员跑一次 `node src/cli.js scan --phases health`。读不到计数不等于健康未知，没有健康状态时显示「未知」而不当成不健康；读不到记「读不到」不记 0；没有 nvidia-smi 只跳过 GPU |
+| 7 硬件健康（3.0） | `health` | 物理盘健康、可选可靠性计数（通电时间、温度、读写错误）、近 7 天 System 日志磁盘类错误/警告、NVIDIA GPU | 健康状态/事件/GPU 不提权；非管理员只有新巡检逐字确认 `采集磁盘可靠性计数` 后，才对仓库只读脚本做一次 UAC。已是管理员时用 `-File/-OutFile` 进程内读取。UAC 失败不更改 `isAdmin`；未知不记 0 |
 
-运行方式：窗口右上角「重新巡检」（可只选部分阶段，其余沿用上次结果），或 `node src/cli.js scan`。
-产物：`runs/<id>/scan.json`、`report.md`、`handoff.md`（保留最近 20 次）；每次巡检另向 `runs/history.jsonl` 追加一行关键指标（不参与轮换），`node src/cli.js trend` 查看趋势，总览页显示与上次相比的变化。
+运行方式：窗口右上角「重新巡检」和 CLI `node src/cli.js scan` 默认增量；`node src/cli.js scan --full` 完整重测。E: 静默、C: 活动时沿用 E: 长尾、重测 C: 快目标与 Codex 根，常见整次约 1 分钟；E: 不静默仍可能约 9–10 分钟，另有最多 30 秒占用检查。`--phases space` 未实采 system 时不跳过。`pc-audit` 工作流使用 `scan --full --trigger pc-audit`。
+产物：`runs/<id>/scan.json` schema 2、`report.md`、`handoff.md`（保留最近 20 次）；旧 schema 1 只在读取时迁移到内存，不回写。每次巡检另向 `runs/history.jsonl` 追加 schema 2 指标行，`node src/cli.js trend` 查看历史差值；达到阈值的变化同时成为 `trend-*` 发现。
 
 ## 第二段：分析分级（`src/analysis.js`）
 
@@ -68,19 +68,18 @@
 
 恢复能力的差异必须如实对待：缓存可重新下载但不能逐字节恢复；构建目录能重建的前提是源码、锁文件和工具链都在；同盘改名隔离不释放空间。
 
-## 第五段：落地优化（优化预案）
+## 第五段：落地优化（分级一键修复）
 
-巡检之后要真正动手时，先跑**安全优化预案**（详见 [PLAYBOOK.md](PLAYBOOK.md)）：复扫 → 只挑推荐建议里风险为无/低的隔离与导出动作 → 一次确认 → 逐个执行（各自的指纹复核、保护闸门、互斥锁照常生效）→ 复扫核验 → `reports/<时间>-optimize-safe.md` 优化记录。
-窗口「下一步建议 → 优化预案」、`node src/cli.js playbook safe` 两个入口共用同一实现。卸载、安装、清理缓存、永久删除永远不进预案，记录里列为「需要你决定」并附默认建议。
-
-2.0 起推荐用分级的**一键修复**（`src/autofix.js`，级别表见 [PLAYBOOK.md](PLAYBOOK.md)）：
+巡检之后要真正动手时，统一使用分级**一键修复**（`src/autofix.js`，级别表见 [PLAYBOOK.md](PLAYBOOK.md)）：
 
 1. `node src/cli.js fix --level safe --dry-run`（或 `--level standard`）只读预演：列出每项的级别、风险、对象和回滚方式。
-2. 窗口「下一步建议 → 一键修复」或命令行 `--confirm <级别短语> --expect '<预演清单>'` 执行；只执行预演里出现过的项目。
+2. 窗口「下一步建议 → 一键修复」或命令行 `--confirm <级别短语> --expect '<预演清单>'` 执行；只执行预演里出现过的项目。窗口不再有独立优化预案面板。
 3. 每项执行后自动复扫相关区块；动作核验失败、复扫失败或出现意外的新发现 → 自动回滚该项并记原因；自动回滚失败 → 停止本批。
 4. 修复报告 `reports/<时间>-fix-<级别>.md`。卸载、安装、清理缓存、永久删除、改 PATH/注册表/服务永远是「逐项确认」，不进任何级别的自动批次。
 
 Claude Code 工作流 `pc-optimize` 默认跑 `fix --level safe`，只有显式参数 `{ "level": "standard" }` 才跑标准级。
+
+兼容旧脚本，`node src/cli.js playbook safe` 与 `/api/playbooks/safe/run` 仅转发到 `runFix('safe')`，接受 `执行安全优化` 或 `执行安全修复`；不再生成 `*-optimize-safe.md`，JSON 采用 fix 形状。
 
 ## 第六段：交接
 

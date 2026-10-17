@@ -652,7 +652,7 @@ function healthFacts(h, th) {
       hot: r && isNum(r.temperatureC) && r.temperatureC >= (hdd ? th.hddTempWarnC : th.ssdTempWarnC),
     };
   });
-  return { raw: h, disks, events: h.events || null, gpus: objs(h.gpus), isAdmin: h.isAdmin };
+  return { raw: h, disks, events: h.events || null, gpus: objs(h.gpus), isAdmin: h.isAdmin, elevatedReliability: h.elevatedReliability || null };
 }
 
 function healthFindings(hf, th, add) {
@@ -689,12 +689,20 @@ function healthFindings(hf, th, add) {
     const withStatus = noRel.filter(x => str(x.d.healthStatus));
     const healthyN = withStatus.filter(x => /^healthy$/i.test(str(x.d.healthStatus))).length;
     const allHealthy = withStatus.length === noRel.length && healthyN === noRel.length;
+    const readErrors = uniq(noRel.map(x => str(x.d.reliabilityError)).filter(x => x && !/控制器没有提供可靠性计数|没有返回这块盘的可靠性计数/.test(x)));
     const title = allHealthy
       ? `${fmtInt(noRel.length)} 块盘健康状态为 Healthy，但读不到温度、通电时间与读写错误计数`
       : `${fmtInt(noRel.length)} 块盘读不到温度、通电时间与读写错误计数`;
-    let detail = hf.isAdmin === false
-      ? '健康状态来自 Get-PhysicalDisk，不需要管理员。温度、通电时间与读写错误计数需要管理员。请用管理员身份打开 PowerShell 7，在本目录运行一次 node src/cli.js scan --phases health（仍然只读）。'
-      : `读不到计数的盘：${noRel.map(x => x.name).join('、')}。控制器或驱动不提供这些计数时，可用厂商工具或 CrystalDiskInfo 只读查看 SMART。`;
+    const elev = hf.elevatedReliability;
+    let detail = hf.isAdmin === false && elev && elev.attempted && !elev.ok
+      ? `本次提权采集${elev.error === 'cancelled' ? '已取消' : '失败'}，计数仍未知。健康状态来自 Get-PhysicalDisk，不需要管理员。`
+      : hf.isAdmin === false
+        ? '健康状态来自 Get-PhysicalDisk，不需要管理员。温度、通电时间与读写错误计数通常需要管理员。可用硬件健康页的「采集可靠性计数」按钮，或运行 node src/cli.js scan --phases health --elevated-reliability --confirm 采集磁盘可靠性计数（只读）。'
+        : hf.isAdmin === true && readErrors.length
+          ? `管理员进程内采集可靠性计数失败（${readErrors.join('；')}），不能据此判断控制器不支持；可重试只读采集。`
+          : hf.isAdmin === true
+            ? `读不到计数的盘：${noRel.map(x => x.name).join('、')}。控制器或驱动不提供这些计数时，可用厂商工具或 CrystalDiskInfo 只读查看 SMART。`
+          : '管理员身份未能确认，可靠性计数没有尝试；健康状态与事件数据仍按各自结果报告。';
     if (!allHealthy && withStatus.length) {
       detail = `已读到的健康状态：${withStatus.map(x => `${x.name} ${x.d.healthStatus}`).join('、')}。` + detail;
     }
@@ -923,6 +931,30 @@ function spaceFindings(sp, cleanup, add) {
         title: cat(t.name, `统计不完整，只能报告至少 ${fmtGiB(ms.bytes)}`),
         detail: `${why.join('，')}。这是下界，不是实际总量。`,
         paths: [t.path, ...arr(t.deniedSamples).slice(0, 3)],
+      });
+    }
+  }
+  const occupancyObjects = [...objs(sp.targets), ...objs(sp.buildDirs)];
+  for (const obj of occupancyObjects) {
+    const occ = obj.occupancy;
+    if (!occ || obj.freshness !== 'measured') continue;
+    const key = obj.id || `build-${U.hash(String(obj.path || '')).slice(0, 12)}`;
+    const processes = [...new Map([...objs(occ.lockers), ...objs(occ.processes)]
+      .filter(p => Number.isInteger(p.pid)).map(p => [p.pid, p])).values()];
+    if (processes.length) {
+      add({
+        id: `occupancy-locked-${key}`, severity: 'info', category: 'coverage', section: 'space',
+        title: `${obj.name || obj.path} 有 ${processes.length} 个进程占用或引用`,
+        detail: `${processes.map(p => `${p.name || '未知进程'} (PID ${p.pid})`).join('、')}。这里只记录 PID 与进程名；占用检查不是删除许可。`,
+        paths: [obj.path].filter(Boolean),
+      });
+    }
+    if (!occ.ok) {
+      add({
+        id: `occupancy-unknown-${key}`, severity: 'info', category: 'coverage', section: 'space',
+        title: `${obj.name || obj.path} 的占用状态未知`,
+        detail: `本次只读占用检查未完整覆盖（${occ.error || '原因未知'}）；不能据此判断目录无人使用。`,
+        paths: [obj.path].filter(Boolean),
       });
     }
   }
@@ -1452,9 +1484,78 @@ function buildCoverage(S, facts, extra) {
   return out;
 }
 
+function buildBackupIdentity(health) {
+  const disks = health && health.raw && Array.isArray(health.raw.disks) ? health.raw.disks : [];
+  const groups = disks.map(d => ({
+    letters: uniq(arr(d.letters).map(x => String(x || '').trim().toUpperCase()).filter(x => /^[A-Z]:$/.test(x))).sort(),
+    diskNumber: isNum(d.number) ? d.number : null,
+    model: str(d.model) || null,
+  })).filter(g => g.letters.length);
+  return { groups, note: '同盘分区互相复制不能抵御物理盘故障' };
+}
+
+function trendFindings(scan, facts, thresholds, historyTail) {
+  const history = require('./history');
+  const previous = history.previousOf(Array.isArray(historyTail) ? historyTail : [], scan && scan.id);
+  if (!previous) return [];
+  const sec = id => scan && scan.sections && scan.sections[id];
+  const currentReuse = id => {
+    const s = sec(id);
+    return !!(s && (s.freshness === 'user-reuse' || s.reusedFrom));
+  };
+  const previousReuse = id => previous.freshness && previous.freshness[id]
+    ? previous.freshness[id] === 'user-reuse'
+    : (previous.reused || []).includes(id);
+  const suppress = id => currentReuse(id) && previousReuse(id);
+  const out = [];
+  const add = (id, severity, section, title, detail, category = 'hardware') => out.push({ id, severity, category, section, title, detail, paths: [] });
+
+  const system = sec('system');
+  if (!suppress('system') && system && system.status !== 'error' && system.status !== 'skipped' && system.data) {
+    const before = new Map((previous.volumes || []).filter(v => v && v.letter).map(v => [String(v.letter).toUpperCase(), v.freeBytes]));
+    const minGiB = Number.isFinite(Number(thresholds.trendVolumeDropGiB)) ? Number(thresholds.trendVolumeDropGiB) : 20;
+    for (const v of system.data.volumes || []) {
+      const letter = String(v.letter || '').toUpperCase();
+      const old = before.get(letter);
+      if (!/^[A-Z]:$/.test(letter) || !isNum(old) || !isNum(v.freeBytes)) continue;
+      const dropGiB = (old - v.freeBytes) / U.GiB;
+      if (dropGiB >= minGiB) add(`trend-volume-drop-${letter}`, 'medium', 'system',
+        `${letter} 可用空间较上次减少 ${fmtGiB(dropGiB)} GiB`,
+        `与巡检 ${previous.id} 相比，可用空间减少 ${fmtGiB(dropGiB)} GiB（阈值 ${minGiB} GiB）；这是历史变化提示，不等同于磁盘故障。`, 'space');
+    }
+  }
+
+  const health = sec('health');
+  if (!suppress('health') && health && health.status !== 'error' && health.status !== 'skipped' && health.data) {
+    const currentErrors = health.data.events && health.data.events.errors;
+    const beforeErrors = previous.health && previous.health.diskEventErrors;
+    if (isNum(currentErrors) && isNum(beforeErrors) && currentErrors - beforeErrors >= 1) {
+      add('trend-disk-errors', 'high', 'health', '磁盘类错误较上次增加',
+        `System 日志磁盘类错误从 ${beforeErrors} 条增至 ${currentErrors} 条（巡检 ${previous.id}）；先复核事件与备份状态。`);
+    }
+    const currentUnhealthy = (health.data.disks || []).filter(d => d.healthStatus && !/^healthy$/i.test(String(d.healthStatus))).length;
+    const beforeUnhealthy = previous.health && previous.health.unhealthyDisks;
+    if (isNum(beforeUnhealthy) && currentUnhealthy - beforeUnhealthy >= 1) {
+      add('trend-unhealthy-disks', 'high', 'health', '健康异常物理盘较上次增加',
+        `健康异常物理盘从 ${beforeUnhealthy} 块增至 ${currentUnhealthy} 块（巡检 ${previous.id}）；先复核对应设备状态与备份。`);
+    }
+  }
+
+  const git = sec('git');
+  const currentDirty = facts.git && facts.git.dirty;
+  const beforeDirty = previous.dirtyRepos;
+  const dirtyJump = Number.isFinite(Number(thresholds.trendDirtyRepoJump)) ? Number(thresholds.trendDirtyRepoJump) : 10;
+  if (!suppress('git') && git && git.status !== 'error' && git.status !== 'skipped' && isNum(currentDirty) && isNum(beforeDirty)
+    && currentDirty - beforeDirty >= dirtyJump) {
+    add('trend-dirty-repos', 'info', 'git', `有改动的仓库较上次增加 ${currentDirty - beforeDirty} 个`,
+      `有改动的仓库从 ${beforeDirty} 个增至 ${currentDirty} 个（巡检 ${previous.id}）；这表示工作树状态变化，不是清理建议。`, 'data-risk');
+  }
+  return out;
+}
+
 // ---------- 入口 ----------
 
-function analyze(scan, config) {
+function analyze(scan, config, historyTail = null) {
   const cfg = config && typeof config === 'object' ? config : {};
   const th = Object.assign({}, DEFAULT_THRESHOLDS, cfg.thresholds && typeof cfg.thresholds === 'object' ? cfg.thresholds : {});
   const S = {};
@@ -1493,6 +1594,8 @@ function analyze(scan, config) {
   safe('工具发现', () => toolFindings(facts.entry, add));
   safe('用户级 PATH 发现', () => userPathFindings(facts.userPath, add));
   safe('硬件健康发现', () => healthFindings(facts.health, th, add));
+  const trend = safe('历史趋势发现', () => trendFindings(scan, facts, th, historyTail), []);
+  for (const f of trend) add(f);
   findings.sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
 
   const sug = safe('下一步建议', () => buildSuggestions(facts, cleanup, scan, cfg), null) || { list: [], ctx: { pressure: false } };
@@ -1500,10 +1603,14 @@ function analyze(scan, config) {
     || ['本次分析未能生成结论，请查看覆盖范围中的错误说明。', '本轮为只读盘点；实际清理、入口修复、安装工具和设置修改均尚未执行。', '下一步每次只推进一种明确范围。'];
   const headline = safe('核心建议', () => buildHeadline(facts, sug.list, sug.ctx), null) || '先保护未提交工作，不要先做全局清理。';
   const keep = safe('勿动清单', () => buildKeep(facts, cfg), null) || [];
+  const backupIdentity = safe('备份身份', () => buildBackupIdentity(facts.health), { groups: [], note: '同盘分区互相复制不能抵御物理盘故障' });
   const [A, B] = cleanup.tiers;
   let coverage;
   try { coverage = buildCoverage(S, facts, extra); } catch (e) {
     coverage = [...extra, `覆盖范围汇总出错，以下结论可能不完整：${e && e.message ? e.message : e}`];
+  }
+  if (!backupIdentity.groups.length && !coverage.some(x => x.includes('partitions-fallback'))) {
+    coverage.push('partitions-fallback：本次未能确认盘符到物理盘的映射；请勿假设不同盘符就是不同物理盘。');
   }
 
   return {
@@ -1524,6 +1631,8 @@ function analyze(scan, config) {
     cleanup,
     suggestions: sug.list,
     keep,
+    backupIdentity,
+    trend,
     coverage,
   };
 }
@@ -1531,5 +1640,5 @@ function analyze(scan, config) {
 module.exports = {
   analyze, classifyDirty, taskStateLabel, measureState, preferredInstall, sectionInfo,
   fmtNum, fmtInt, fmtGiB, fmtMiB,
-  SECTION_IDS, SECTION_TITLES, ACTION_RISK, MANAGER_LABEL, BUILD_KIND_LABEL,
+  SECTION_IDS, SECTION_TITLES, ACTION_RISK, MANAGER_LABEL, BUILD_KIND_LABEL, buildBackupIdentity, trendFindings,
 };

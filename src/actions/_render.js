@@ -17,6 +17,9 @@ function renderProtectList(scan, config, generatedAt) {
   const git = H.sec(scan, 'git');
   const space = H.sec(scan, 'space');
   const procs = H.sec(scan, 'processes');
+  const analysis = scan.analysis && scan.analysis.backupIdentity ? scan.analysis
+    : scan.loadError ? (scan.analysis || null) : require('../analysis').analyze(scan, config || {});
+  const backupIdentity = analysis && analysis.backupIdentity;
   const out = [];
   out.push(`# 必须保留清单（巡检 ${scan.id}）`, '');
   out.push(`> 生成时间 ${generatedAt}。数据来自巡检快照（${scan.startedAt || '时间未知'}），不是实时状态；任何清理、迁移或 Worktree 操作前都要以现场复核为准。`, '');
@@ -61,7 +64,7 @@ function renderProtectList(scan, config, generatedAt) {
   else out.push(procs ? '本次未命中配置中的勿动名称。' : '本次巡检未采集进程与启动项。', '');
 
   out.push('## 七、C 级：默认不动', '');
-  const keep = H.arr(scan.analysis && scan.analysis.keep);
+  const keep = H.arr(analysis && analysis.keep);
   if (keep.length) {
     for (const k of keep) out.push(`**${k.title}**`, '', ...H.arr(k.items).map(i => `- ${i}`), '');
   } else {
@@ -71,7 +74,14 @@ function renderProtectList(scan, config, generatedAt) {
       '- WSL 虚拟磁盘',
       '- 代理、远控、沙箱和业务服务', '');
   }
-  out.push('---', '', '同卷改名隔离不会释放该盘空间；E:/F: 与 D:/K: 各在同一块物理盘上，互相复制不能当作防物理盘故障的备份。', '');
+  out.push('## 八、盘符与物理盘身份', '');
+  if (backupIdentity && H.arr(backupIdentity.groups).length) {
+    out.push(...backupIdentity.groups.map(g => `- ${g.diskNumber == null ? '物理盘编号未知' : `${g.diskNumber} 号盘`}${g.model ? `（${g.model}）` : ''}：${H.arr(g.letters).join('、')}`), '');
+  } else {
+    out.push('本次未能确认盘符到物理盘的映射；请勿假设不同盘符就是不同物理盘。', '');
+  }
+  out.push(`> ${backupIdentity && backupIdentity.note || '同盘分区互相复制不能抵御物理盘故障'}。`, '');
+  out.push('---', '', '同卷改名隔离不会释放该盘空间；备份应落在不同物理盘上。', '');
   return out.join('\n');
 }
 

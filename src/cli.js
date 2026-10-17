@@ -2,7 +2,8 @@
 // 机械盘冷缓存下扩大 libuv 线程池可让空间测量快 1.3-1.5 倍（只影响本进程）。
 process.env.UV_THREADPOOL_SIZE = process.env.UV_THREADPOOL_SIZE || '16';
 // 命令行入口（无界面时使用，也供 Claude Code 工作流调用）：
-//   node src/cli.js scan [--phases system,agents]   运行只读巡检，打印摘要与产物路径
+//   node src/cli.js scan [--phases system,agents] [--incremental|--full] [--elevated-reliability --confirm 采集磁盘可靠性计数]
+//                                                   运行只读巡检，打印摘要与产物路径
 //   node src/cli.js list                            列出巡检记录
 //   node src/cli.js report [scanId]                 输出报告 Markdown（默认最新）
 //   node src/cli.js handoff [scanId]                输出交接说明
@@ -12,8 +13,8 @@ process.env.UV_THREADPOOL_SIZE = process.env.UV_THREADPOOL_SIZE || '16';
 //   node src/cli.js do <动作> [--params JSON] --confirm <短语>   生成计划并在同一进程执行（短语必须与计划一致）
 //   node src/cli.js history                         执行记录
 //   node src/cli.js rollback <执行ID> --confirm "回滚 <ID前6位>"
-//   node src/cli.js playbook [safe] [--dry-run] [--confirm 执行安全优化] [--expect '[{"actionId":...,"params":{...}}]']
-//                                                   优化预案：复扫 → 低风险可回滚动作 → 复扫核验 → 优化记录；--expect 限定只执行预演展示过的动作
+//   node src/cli.js playbook [safe] [--dry-run] [--confirm 执行安全优化|执行安全修复] [--expect JSON]
+//                                                   3.0 兼容别名：等价于 fix --level safe；JSON 为 fix 形状
 //   node src/cli.js fix [--level safe|standard|aggressive] [--dry-run] [--confirm 执行标准修复] [--expect JSON]
 //                                                   自动修复（2.0）：按级别一次确认，逐个执行后复扫核验，失败或意外新发现自动回滚，写修复报告
 //   node src/cli.js fix --policy                    打印自动修复分级表（动作 → 级别 → 回滚方式）
@@ -109,23 +110,49 @@ async function main() {
     }
     if (cmd === 'playbook') {
       const pb = require('./playbook');
+      const F = require('./autofix');
       const id = arg && !arg.startsWith('--') ? arg : 'safe';
       if (!pb.get(id)) throw new Error(`没有这个预案：${id}；可用：${pb.list().map(p => p.id).join(', ')}`);
       const expect = opt('--expect') ? JSON.parse(opt('--expect')) : undefined;
+      process.stderr.write('3.0：playbook safe 即 fix --level safe。\n');
       const res = await pb.runPlaybook(id, { dryRun: has('--dry-run'), confirmText: opt('--confirm') || '', expect, io,
         onEvent: ev => { if (ev.type === 'phase') process.stderr.write(`  [复扫] ${ev.title}\n`); } });
       out({
-        playbook: res.playbook, dryRun: res.dryRun, beforeScanId: res.beforeScanId, afterScanId: res.afterScanId,
-        items: res.items.map(x => ({ actionId: x.actionId, params: x.params, status: x.status, blocked: x.blocked, execId: x.execId, failedChecks: x.failedChecks, result: x.resultSummary, targets: x.targets })),
-        resolved: res.resolved, appeared: res.appeared, deferred: res.deferred.map(d => `${d.label || d.actionId}：${d.why}`), reportPath: res.reportPath,
+        playbook: 'safe', kind: 'fix', level: 'safe', dryRun: res.dryRun, confirmPhrase: F.CONFIRM.safe,
+        beforeScanId: res.beforeScanId, afterScanId: res.afterScanId, aborted: res.aborted,
+        items: res.items.map(x => ({ actionId: x.actionId, params: x.params, level: x.level, risk: x.risk, rollback: x.rollbackHow,
+          status: x.status, blocked: x.blocked, failedChecks: x.failedChecks, execId: x.execId, result: x.resultSummary,
+          rescan: x.rescan, healed: x.healed, targets: x.targets })),
+        deferred: res.deferred.map(d => `${d.label || d.actionId}：${d.why}`), reportPath: res.reportPath,
       });
-      process.exit(res.items.some(x => ['failed', 'verify-failed', 'rejected'].includes(x.status)) ? 4 : 0);
+      process.exit(res.aborted || res.items.some(x => ['failed', 'verify-failed', 'rejected', 'heal-failed'].includes(x.status)) ? 4 : 0);
     }
   }
   if (cmd === 'scan') {
     const phases = pi > 0 ? String(process.argv[pi + 1] || '').split(',').filter(Boolean) : [];
+    const elevatedReliability = has('--elevated-reliability');
+    if (has('--full') && has('--incremental')) {
+      process.stderr.write('不能同时指定 --full 与 --incremental。\n');
+      process.exit(2);
+    }
+    if (elevatedReliability && opt('--confirm') !== '采集磁盘可靠性计数') {
+      process.stderr.write('--elevated-reliability 必须与 --confirm 采集磁盘可靠性计数 一起使用。\n');
+      process.exit(2);
+    }
+    if (elevatedReliability && phases.length && !phases.includes('health')) {
+      process.stderr.write('--elevated-reliability 需要在 --phases 中包含 health。\n');
+      process.exit(2);
+    }
+    const trigger = opt('--trigger') || 'cli';
+    if (!['cli', 'schedule', 'autofix-rescan', 'pc-audit'].includes(trigger)) {
+      process.stderr.write(`不支持的巡检 trigger：${trigger}\n`);
+      process.exit(2);
+    }
     const scan = await scanner.runScan({
       phases,
+      incremental: !has('--full'),
+      elevatedReliability,
+      trigger,
       onEvent: ev => {
         if (ev.type === 'phase') process.stderr.write(`[${ev.index + 1}/${ev.total}] ${ev.title}\n`);
         else if (ev.type === 'phase-done') process.stderr.write(`    ${ev.phase}: ${ev.status} ${Math.round(ev.durationMs / 1000)}s\n`);
@@ -158,7 +185,7 @@ async function main() {
     process.stdout.write(JSON.stringify({ id: scan.id, headline: a.headline, counts: a.counts, conclusions: a.conclusions, findings: a.findings, suggestions: a.suggestions, coverage: a.coverage }, null, 2) + '\n');
     return;
   }
-  process.stderr.write('用法：node src/cli.js scan [--phases a,b] | list | report [id] | handoff [id] | summary [id] | actions | plan <动作> | do <动作> --confirm <短语> | history | rollback <执行ID> --confirm <短语> | playbook [safe] [--dry-run|--confirm 执行安全优化] | fix [--level safe|standard|aggressive] [--dry-run|--confirm <短语>] [--policy] | trend [--limit N]\n');
+  process.stderr.write('用法：node src/cli.js scan [--phases a,b] [--incremental|--full] [--elevated-reliability --confirm 采集磁盘可靠性计数] [--trigger cli|pc-audit] | list | report [id] | handoff [id] | summary [id] | actions | plan <动作> | do <动作> --confirm <短语> | history | rollback <执行ID> --confirm <短语> | playbook [safe] [--dry-run|--confirm 执行安全优化|执行安全修复] | fix [--level safe|standard|aggressive] [--dry-run|--confirm <短语>] [--policy] | trend [--limit N]\n');
   process.exit(2);
 }
 

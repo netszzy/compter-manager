@@ -4,7 +4,7 @@
 你在窗口里确认计划后才执行变更，并且隔离优先、可回滚、全程留痕。
 
 - 技术栈：Node 24 标准库 + PowerShell 7 + 系统自带 Edge（应用窗口模式）。零第三方依赖。
-- 版本 2.0.8（变更见 [CHANGELOG.md](CHANGELOG.md)）。
+- 版本 3.0.0（契约 schema 2；变更见 [CHANGELOG.md](CHANGELOG.md)）。
 - 流程说明：[docs/WORKFLOW.md](docs/WORKFLOW.md)；模块契约：[docs/CONTRACT.md](docs/CONTRACT.md)；源规格：[docs/source-report-2026-10-15.md](docs/source-report-2026-10-15.md)。
 
 ## 启动
@@ -21,11 +21,25 @@
 node src/cli.js scan
 ```
 
+CLI 与窗口默认增量巡检。`--full` 强制完整测量（空间阶段可能需约 9–10 分钟，另有最多 30 秒占用检查）；当 E: 卷静默、C: 仍活动时，默认会沿用 E: 长尾结果、重测 C: 快目标并重新发现 C: Codex 根，整次约 1 分钟。C: 日常活动不会单独触发 E: 上长尾重测。只选 `--phases space` 而未实采 `system` 时不允许跳过，并会明确提示按完整测量执行。
+
+```bash
+node src/cli.js scan --full
+```
+
 ```bash
 node src/cli.js report
 ```
 
-`scan` 支持 `--phases system,agents` 只跑部分阶段（`--phases health` 只看硬件健康；可靠性计数多数需要管理员终端）；另有 `list`、`handoff`、`summary`、`trend`（历史趋势，`--limit N`）。
+`scan` 支持 `--phases system,agents` 只跑部分阶段，`--trigger pc-audit` 标记审计工作流来源；另有 `list`、`handoff`、`summary`、`trend`（历史趋势，`--limit N`）。
+
+硬件健康的物理盘状态、事件与 GPU 查询不提权。非管理员如需额外读取可靠性计数，必须对**新巡检**逐字确认：
+
+```bash
+node src/cli.js scan --phases health --elevated-reliability --confirm 采集磁盘可靠性计数
+```
+
+窗口硬件健康页有同一确认入口。UAC 取消或失败不会改变系统设置；已是管理员时工具直接运行受版本控制的 `-File/-OutFile` 只读脚本，不弹 UAC。
 
 一键修复（2.0，分级 + 每项执行后复扫自愈，详见 [docs/PLAYBOOK.md](docs/PLAYBOOK.md)）：
 
@@ -39,7 +53,7 @@ node src/cli.js fix --level standard --dry-run
 
 预演输出的 `next` 字段就是确认后执行的命令（`--confirm 执行安全修复|执行标准修复 --expect '<预演清单>'`）；`fix --policy` 打印动作→级别→回滚的分级表。默认级别见 `config/audit.config.json` 的 `autoFix.level`（`safe`）。
 
-落地优化（1.x 的安全预案，仍可用）：
+兼容入口（3.0，单一执行链为 `fix --level safe`）：
 
 ```bash
 node src/cli.js playbook safe --dry-run
@@ -48,6 +62,8 @@ node src/cli.js playbook safe --dry-run
 ```bash
 node src/cli.js playbook safe --confirm 执行安全优化
 ```
+
+也接受 `--confirm 执行安全修复`。这个别名采用 `fix` JSON 形状，不再返回 `resolved/appeared/remaining`，新报告统一是 `*-fix-safe.md`；历史 `*-optimize-safe.md` 保留。
 
 单个动作：`actions` 列出可用动作，`plan <动作> --params <JSON>` 只生成计划，`do <动作> --params <JSON> --confirm <短语>` 生成并执行，`history` 看执行记录，`rollback <执行ID> --confirm "回滚 <ID前6位>"` 回滚。
 
@@ -61,14 +77,14 @@ node src/cli.js playbook safe --confirm 执行安全优化
 | 页 | 内容 |
 |---|---|
 | 总览 | 一句话建议、关键指标、与上次相比的变化、先做的动作、高/中风险发现。低风险、提示和采集状态收在折叠里。完整结论仍在报告第一节 |
-| 下一步建议 | 先做的建议展开；暂缓项和勿动清单折叠。一键修复仍在本页，每个动作可生成计划 |
+| 下一步建议 | 先做的建议展开；暂缓项和勿动清单折叠。仅保留统一的一键修复入口 |
 | 系统与磁盘 … 硬件健康 | 页首是本节发现（高、中风险展开，其余折叠），下面才是明细、证据与覆盖限制 |
 | 执行记录 | 每次动作的计划快照、日志、核验结果，回滚与「观察后永久删除」入口 |
 | 报告与交接 | 中文巡检报告与可直接转交的交接说明，复制或导出到 `reports/` |
 
 ## 安全边界
 
-- 巡检严格只读：不安装、不删除、不停止进程、不改注册表/计划任务/服务/PATH、不改 Git 状态；Git 只允许白名单查询子命令并带 `--no-optional-locks`；不读凭据与会话数据库内容；进程命令行不落盘。
+- 巡检严格只读：不安装、不删除、不停止进程、不改注册表/计划任务/服务/PATH、不改 Git 状态；Git 只允许白名单查询子命令并带 `--no-optional-locks`；不读凭据与会话数据库内容；进程命令行不落盘。可选可靠性计数必须通过新巡检的独立确认，使用仓库脚本和临时 JSON 文件。
 - 变更只能经「生成计划 → 逐字确认 → 服务端复核指纹 → 保护闸门 → 执行 → 核验」，文件与目录先同卷改名隔离，永久删除需单独确认。
 - 一键修复只批量执行可回滚的隔离与导出；卸载、安装、清理缓存、永久删除、改 PATH/注册表/服务在代码层固定为逐项确认，任何级别都不会自动执行。
 - 本地服务：仅 127.0.0.1，随机 token、Host 校验、同源与 JSON 校验、CSP。
@@ -77,7 +93,10 @@ node src/cli.js playbook safe --confirm 执行安全优化
 
 ```
 config/audit.config.json   可调配置（Agent 列表、项目根、缓存目标、保护路径、阈值）
+src/schema.js              schema 1 内存迁移；不回写旧 runs
+src/incremental.js         卷静默 / TTL / configHash 复用谓词
 src/collectors/            七个只读采集器（含 health 硬件健康）+ fsmeasure（实际占用测量）
+src/elevated.js            单一只读 UAC 路径（仅 reliability.ps1）
 src/analysis.js            发现、分级、下一步建议
 src/report.js              报告与交接说明
 src/actions/               动作目录、计划/执行/回滚生命周期、保护闸门、隔离

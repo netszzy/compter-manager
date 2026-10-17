@@ -121,6 +121,16 @@ test('scan.analysis 为空时内部先分析；已有分析时直接使用', () 
   assert.doesNotThrow(() => R.renderMarkdown(sample()));
 });
 
+test('未知 scan schema 的报告只返回读取错误，不解释未知结构中的指标', () => {
+  const s = sample();
+  s.loadError = '不支持的 scan schema：9';
+  s.analysis = { error: s.loadError };
+  const md = R.renderMarkdown(s, config);
+  assert.match(md, /不支持的 scan schema：9/);
+  assert.doesNotMatch(md, /SAMPLE-PC|核心建议：/);
+  assert.match(R.renderHandoff(s, config), /原始 scan\.json 未被修改/);
+});
+
 test('缺失或失败的区块写「本次未采集」，不抛异常', () => {
   const s = sample();
   delete s.sections.git;

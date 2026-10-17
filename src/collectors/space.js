@@ -6,10 +6,14 @@ const fsp = require('fs').promises;
 const path = require('path');
 const U = require('../util');
 const { measure, emptyMeasure } = require('./fsmeasure');
+const I = require('../incremental');
+const guard = require('../actions/guard');
+const { walk } = require('../actions/_measure');
 
 const BUILD_DISCOVERY_CONCURRENCY = 16;
 const BUILD_MEASURE_PARALLEL = 3;
 const CHILDREN_TOP = 12;
+const OCCUPANCY_BUDGET_MS = 30_000;
 
 const gib = b => U.toGiB(b, 2);
 
@@ -71,6 +75,8 @@ async function measureTarget(t, ctx, defaults, pct = null) {
   const out = {
     ...base,
     ...asMeasure(m),
+    measuredAt: U.nowIso(),
+    freshness: 'measured',
     exists: m.exists,
     parts: partsOut,
     children: t.breakdown ? kids.slice(0, CHILDREN_TOP).map(k => ({ name: k.name, allocatedBytes: k.allocatedBytes })) : [],
@@ -133,9 +139,13 @@ async function discoverBuildDirs(cfg, skipDirs, { deadline, signal }) {
   let dirsVisited = 0, denied = 0, truncated = false;
   for (const r of cfg.roots || []) {
     const p = U.expandPath(r);
-    let ok = false;
-    try { ok = (await fsp.stat(p)).isDirectory(); } catch { ok = false; }
-    roots.push({ path: p, exists: ok });
+    let ok = false, isReparse = false;
+    try {
+      const st = await fsp.lstat(p);
+      isReparse = st.isSymbolicLink();
+      ok = st.isDirectory() && !isReparse;
+    } catch { /* 不存在或无权限 */ }
+    roots.push({ path: p, exists: ok, isReparse });
     if (ok) queue.push({ dir: p, level: 0 });
   }
 
@@ -204,61 +214,121 @@ async function buildScan(config, ctx, defaults, pct = null) {
   const deadline = t0 + budgetSec * 1000;
   const minBytes = (config.thresholds && config.thresholds.buildDirMinBytes) || 0;
   const kinds = cfg.kinds || [];
-
-  const disc = await discoverBuildDirs(cfg, config.discoverySkipDirs, { deadline, signal: ctx.signal });
-  for (const r of disc.roots) if (!r.exists) ctx.addLimit(`构建目录扫描根不存在：${r.path}`);
-  if (disc.truncated) ctx.addLimit(`构建目录发现达到时间预算（${budgetSec} 秒），候选可能不全`);
-  if (disc.denied) ctx.addLimit(`构建目录发现中有 ${disc.denied} 个目录拒绝访问，其中的构建目录未纳入`);
-
-  // 先测会进入 B 级候选的构建目录，再测只做汇总的 node_modules / venv。
-  const order = [...disc.candidates].sort((a, b) => Number(a.summaryOnly) - Number(b.summaryOnly));
-  const results = new Map();
-  const limit = U.pLimit(BUILD_MEASURE_PARALLEL);
-  const concurrency = Math.max(4, Math.floor((defaults.concurrency || 48) / BUILD_MEASURE_PARALLEL));
-  await Promise.all(order.map(c => limit(async () => {
-    const left = deadline - Date.now();
-    if (left <= 0 || (ctx.signal && ctx.signal.aborted)) return;
-    results.set(c.path, await measure(c.path, { timeBudgetMs: left, concurrency, signal: ctx.signal }));
-    if (results.size % 10 === 0) ctx.progress(pct, `构建目录：已测 ${results.size}/${order.length}`);
-  })));
-
+  const roots = [];
   const buildDirs = [];
   let unmeasured = 0, undecided = 0;
-  for (const c of order.filter(x => !x.summaryOnly)) {
-    const m = results.get(c.path);
-    if (!m) { unmeasured++; continue; }
-    if (m.allocatedBytes < minBytes) { if (!m.complete) undecided++; continue; }
-    const g = await gitCheck(c.path, ctx.signal);
-    buildDirs.push({ path: c.path, kind: c.kind, ...g, ...asMeasure(m) });
-  }
-  buildDirs.sort((a, b) => b.allocatedBytes - a.allocatedBytes);
+  let dirsVisited = 0, denied = 0, candidateCount = 0, truncated = false;
+  const uniqueDirs = new Set();
+  const discoveryCfg = { ...cfg, roots: [] };
+  const reuseOptions = {
+    incremental: ctx.incremental,
+    previousScan: ctx.previousScan, config, currentVolumes: ctx.currentVolumes,
+    systemMeasuredThisTick: ctx.systemMeasuredThisTick, now: Date.now(),
+  };
 
-  const buildSummary = kinds.filter(k => k.summaryOnly).map(k => {
-    const list = order.filter(c => c.kind === k.kind);
-    let logicalBytes = 0, allocatedBytes = 0, complete = !disc.truncated;
-    for (const c of list) {
-      const m = results.get(c.path);
-      if (!m) { complete = false; continue; }
-      logicalBytes += m.logicalBytes;
-      allocatedBytes += m.allocatedBytes;
-      if (!m.complete) complete = false;
+  for (const configRoot of cfg.roots || []) {
+    if (ctx.aborted()) break;
+    const reusable = ctx.incremental ? I.shouldReuseBuildRoot(configRoot, reuseOptions) : { ok: false };
+    if (reusable.ok) {
+      const root = { ...reusable.previous, freshness: 'volume-stable-reuse' };
+      roots.push(root);
+      candidateCount += root.candidateCount || 0;
+      truncated ||= root.truncated === true;
+      const delta = reusable.deltaGiB.toFixed(3);
+      ctx.addLimit(`${configRoot} 发现沿用巡检 ${ctx.previousScan.id}；该根可用空间变化 ${delta} GiB < ${reusable.limit} GiB；该根上新出现的 target/.next 在卷静默期间可能未纳入`);
+      const expanded = U.expandPath(configRoot);
+      for (const item of (ctx.previousScan.sections.space.data.buildDirs || [])) {
+        if (!U.isInside(expanded, item.path)) continue;
+        const key = U.norm(item.path);
+        if (uniqueDirs.has(key)) continue;
+        uniqueDirs.add(key);
+        buildDirs.push({ ...item, freshness: 'volume-stable-reuse' });
+      }
+      continue;
     }
-    return { kind: k.kind, count: list.length, logicalBytes, allocatedBytes, complete };
+
+    const disc = await discoverBuildDirs({ ...discoveryCfg, roots: [configRoot] }, config.discoverySkipDirs, { deadline, signal: ctx.signal });
+    const foundRoot = disc.roots[0] || { path: U.expandPath(configRoot), exists: false };
+    if (foundRoot.isReparse) ctx.addLimit(`构建目录扫描根是链接/重解析点，按口径不跟随：${foundRoot.path}`);
+    else if (!foundRoot.exists) ctx.addLimit(`构建目录扫描根不存在：${foundRoot.path}`);
+    if (disc.truncated) ctx.addLimit(`构建目录发现达到时间预算（${budgetSec} 秒），候选可能不全`);
+    if (disc.denied) ctx.addLimit(`构建目录发现中有 ${disc.denied} 个目录拒绝访问，其中的构建目录未纳入`);
+    dirsVisited += disc.dirsVisited;
+    denied += disc.denied;
+    candidateCount += disc.candidates.length;
+    truncated ||= disc.truncated;
+
+    // 先测会进入 B 级候选的构建目录，再测只做汇总的 node_modules / venv。
+    const order = [...disc.candidates].sort((a, b) => Number(a.summaryOnly) - Number(b.summaryOnly));
+    const results = new Map();
+    const limit = U.pLimit(BUILD_MEASURE_PARALLEL);
+    const concurrency = Math.max(4, Math.floor((defaults.concurrency || 48) / BUILD_MEASURE_PARALLEL));
+    await Promise.all(order.map(c => limit(async () => {
+      const left = deadline - Date.now();
+      if (left <= 0 || (ctx.signal && ctx.signal.aborted)) return;
+      results.set(c.path, await measure(c.path, { timeBudgetMs: left, concurrency, signal: ctx.signal }));
+      if (results.size % 10 === 0) ctx.progress(pct, `构建目录：已测 ${results.size}/${order.length}`);
+    })));
+
+    const rootBuildDirs = [];
+    for (const c of order.filter(x => !x.summaryOnly)) {
+      const m = results.get(c.path);
+      if (!m) { unmeasured++; continue; }
+      if (m.allocatedBytes < minBytes) { if (!m.complete) undecided++; continue; }
+      const g = await gitCheck(c.path, ctx.signal);
+      rootBuildDirs.push({ path: c.path, kind: c.kind, ...g, ...asMeasure(m), measuredAt: U.nowIso(), freshness: 'measured' });
+    }
+    for (const d of rootBuildDirs) {
+      const key = U.norm(d.path);
+      if (!uniqueDirs.has(key)) { uniqueDirs.add(key); buildDirs.push(d); }
+    }
+    const summaries = kinds.filter(k => k.summaryOnly).map(k => {
+      const list = order.filter(c => c.kind === k.kind);
+      let logicalBytes = 0, allocatedBytes = 0, complete = foundRoot.exists && !disc.truncated && !disc.denied;
+      for (const c of list) {
+        const m = results.get(c.path);
+        if (!m) { complete = false; continue; }
+        logicalBytes += m.logicalBytes;
+        allocatedBytes += m.allocatedBytes;
+        if (!m.complete) complete = false;
+      }
+      return { kind: k.kind, count: list.length, logicalBytes, allocatedBytes, complete };
+    });
+    roots.push({
+      configRoot, path: foundRoot.path, letter: I.volumeLetterOf(configRoot), exists: foundRoot.exists,
+      truncated: disc.truncated, dirsVisited: disc.dirsVisited, denied: disc.denied,
+      candidateCount: disc.candidates.length, measuredAt: U.nowIso(), freshness: 'measured',
+      candidates: order.map(c => ({ kind: c.kind, summaryOnly: !!c.summaryOnly, path: c.path })), summaries,
+    });
+  }
+
+  buildDirs.sort((a, b) => b.allocatedBytes - a.allocatedBytes);
+  const buildSummary = kinds.filter(k => k.summaryOnly).map(k => {
+    const matches = roots.map(r => (r.summaries || []).find(s => s.kind === k.kind)).filter(Boolean);
+    return {
+      kind: k.kind,
+      count: matches.reduce((n, s) => n + s.count, 0),
+      logicalBytes: matches.reduce((n, s) => n + s.logicalBytes, 0),
+      allocatedBytes: matches.reduce((n, s) => n + s.allocatedBytes, 0),
+      complete: roots.length === (cfg.roots || []).length && roots.every(r => {
+        const summary = (r.summaries || []).find(s => s.kind === k.kind);
+        return summary && summary.complete;
+      }),
+    };
   });
 
-  if (unmeasured || undecided) {
-    ctx.addLimit(`构建目录：${unmeasured} 个候选因时间预算未测量，${undecided} 个未测完且未达阈值，无法判定是否进入候选`);
-  }
-  for (const s of buildSummary) {
-    if (!s.complete) ctx.addLimit(`${s.kind} 汇总未完成（共享 ${budgetSec} 秒预算），数字是下界`);
-  }
+  if (unmeasured || undecided) ctx.addLimit(`构建目录：${unmeasured} 个候选因时间预算未测量，${undecided} 个未测完且未达阈值，无法判定是否进入候选`);
+  for (const s of buildSummary) if (!s.complete) ctx.addLimit(`${s.kind} 汇总未完成（共享 ${budgetSec} 秒预算），数字是下界`);
   const big = buildDirs.filter(b => b.trackedFiles == null || b.ignored == null);
   if (big.length) ctx.addLimit(`${big.length} 个构建目录不在 Git 仓库内或 Git 检查失败，无法确认是否被忽略`);
-  ctx.addEvidence('构建目录发现与测量', { code: disc.truncated || unmeasured ? 1 : 0, ms: Date.now() - t0 }, {
-    command: 'readdir 有界 BFS + fsmeasure；git rev-parse --show-toplevel / ls-files -z -- <dir> / check-ignore -q <dir>',
-    note: `${disc.roots.length} 个根，访问 ${disc.dirsVisited} 个目录，${disc.candidates.length} 个候选，${buildDirs.length} 个达到阈值`,
+  const buildDiscovery = {
+    truncated, dirsVisited, denied, candidateCount, ms: Date.now() - t0, roots,
+  };
+  ctx.addEvidence('构建目录发现与测量', { code: truncated || denied || unmeasured ? 1 : 0, ms: buildDiscovery.ms }, {
+    command: 'readdir 按根有界 BFS + fsmeasure；git rev-parse --show-toplevel / ls-files -z -- <dir> / check-ignore -q <dir>',
+    note: `${roots.length} 个根，访问 ${dirsVisited} 个目录，${candidateCount} 个候选，${buildDirs.length} 个达到阈值`,
   });
-  return { buildDirs, buildSummary };
+  return { buildDirs, buildSummary, buildDiscovery };
 }
 
 // ---------- Codex 独立版历史版本 ----------
@@ -359,12 +429,63 @@ async function codexStandalone(config, ctx, defaults) {
   return { root, current, versions };
 }
 
+async function collectOccupancy(objects, ctx, { walkFn = walk, guardApi = guard, now = Date.now } = {}) {
+  const occupancyStarted = now();
+  const remaining = () => Math.max(0, OCCUPANCY_BUDGET_MS - (now() - occupancyStarted));
+  for (const obj of objects) {
+    if (remaining() < 1000) {
+      obj.occupancy = { ok: false, lockers: [], processes: [], error: 'occupancy-budget' };
+      continue;
+    }
+    const walkMs = Math.min(15000, remaining());
+    let w;
+    try { w = await walkFn(obj.path, { budgetMs: walkMs, sampleLimit: 500, signal: ctx.signal }); }
+    catch (e) {
+      obj.occupancy = { ok: false, lockers: [], processes: [], error: e.message || 'walk-failed' };
+      continue;
+    }
+    if (remaining() < 1000) {
+      obj.occupancy = { ok: false, lockers: [], processes: [], error: 'occupancy-budget',
+        walk: { complete: w.complete, denied: w.denied, files: w.files, dirs: w.dirs } };
+      continue;
+    }
+    let occ;
+    try { occ = await guardApi.findLockers(w.samples || [], { pwshJson: U.pwshJson, timeoutMs: remaining() }); }
+    catch (e) { occ = { ok: false, lockers: [], error: e.message || 'lock-query-failed' }; }
+    let refs = { ok: true, processes: [], error: null };
+    if (obj.kind === 'next-build') {
+      if (remaining() < 1000) refs = { ok: false, processes: [], error: 'occupancy-budget' };
+      else {
+        try { refs = await guardApi.processesReferencing([obj.repo, obj.path], { timeoutMs: remaining() }); }
+        catch (e) { refs = { ok: false, processes: [], error: e.message || 'process-reference-query-failed' }; }
+      }
+    }
+    const lockers = Array.isArray(occ.lockers) ? occ.lockers.map(x => ({ pid: x.pid, name: x.name || null })) : [];
+    const processes = Array.isArray(refs.processes) ? refs.processes.map(x => ({ pid: x.pid, name: x.name || null })) : [];
+    const processMap = new Map([...lockers, ...processes].filter(p => Number.isInteger(p.pid)).map(p => [p.pid, p]));
+    const sampled = !!occ.sampled || (w.files > (w.samples || []).length);
+    const sampleComplete = w.exists === true && w.complete === true && !w.denied && !sampled;
+    const ok = !!occ.ok && !!refs.ok && sampleComplete;
+    const error = !occ.ok ? occ.error || 'lock-query-failed'
+      : !refs.ok ? refs.error || 'process-reference-query-failed'
+        : !sampleComplete ? (w.truncatedReason || (w.denied ? 'walk-denied' : 'sampled'))
+          : null;
+    obj.occupancy = {
+      ok, lockers, processes: [...processMap.values()], checked: occ.checked || 0, total: occ.total || w.files || 0,
+      sampled, error,
+      walk: { complete: !!w.complete, denied: w.denied || 0, files: w.files || 0, dirs: w.dirs || 0 },
+    };
+  }
+  return remaining();
+}
+
 // ---------- 采集器 ----------
 
 async function run(ctx) {
   const config = ctx.config || {};
   const defaults = config.spaceDefaults || {};
   const targetsCfg = config.spaceTargets || [];
+  if (!ctx.systemMeasuredThisTick) ctx.addLimit('未实采 system，已按完整测量跑 space');
 
   // 逐项串行：fs 异步操作共用 libuv 线程池（默认 4 线程），机械盘上的慢操作会占满线程池，
   // 并行测不同盘反而拖慢 NVMe 上的目标（实测 npm 缓存从 5 秒变成分钟级）。
@@ -373,14 +494,27 @@ async function run(ctx) {
   if (config.codexStandalone) units.push({ kind: 'codex', title: 'Codex 独立版' });
 
   const targets = new Array(targetsCfg.length);
-  let build = { buildDirs: [], buildSummary: [] };
+  let build = { buildDirs: [], buildSummary: [], buildDiscovery: null };
   let standalone = null;
+  const reuseOptions = {
+    incremental: ctx.incremental,
+    previousScan: ctx.previousScan, config, currentVolumes: ctx.currentVolumes,
+    systemMeasuredThisTick: ctx.systemMeasuredThisTick, now: Date.now(),
+  };
   for (const [n, u] of units.entries()) {
     if (ctx.aborted()) { ctx.addLimit(`空间测量被取消，${u.title} 及之后的项目未测量`); break; }
     const pct = Math.round((n / units.length) * 100);
     ctx.progress(pct, `测量：${u.title}`);
     try {
-      if (u.kind === 'target') targets[u.i] = await measureTarget(targetsCfg[u.i], ctx, defaults, pct);
+      if (u.kind === 'target') {
+        const target = targetsCfg[u.i];
+        const reusable = ctx.incremental ? I.shouldReuseSpaceTarget(target, reuseOptions) : { ok: false };
+        if (reusable.ok) {
+          targets[u.i] = { ...reusable.previous, freshness: 'volume-stable-reuse' };
+          const note = reusable.lowerBound ? '；这是下界，未重测；完整重测用 --full' : '';
+          ctx.addLimit(`${target.name} 沿用巡检 ${ctx.previousScan.id}：${reusable.letter} 可用空间变化 ${reusable.deltaGiB.toFixed(3)} GiB < ${reusable.limit} GiB；测量于 ${reusable.previous.measuredAt}${note}`);
+        } else targets[u.i] = await measureTarget(target, ctx, defaults, pct);
+      }
       else if (u.kind === 'build') build = await buildScan(config, ctx, defaults, pct);
       else standalone = await codexStandalone(config, ctx, defaults);
     } catch (e) {
@@ -401,11 +535,45 @@ async function run(ctx) {
   ctx.addLimit('uv、pnpm、Temp、运行时缓存不计入 A/B 级账面候选，避免把硬链接引用、未确认安全性或不完整扫描当成收益');
   ctx.progress(100, `完成：A 级 ${gib(tierABytes)} GiB，B 级 ${gib(tierBBytes)} GiB`);
 
+  const eligible = [...okTargets, ...(build.buildDiscovery && build.buildDiscovery.roots || [])];
+  const expectedEligible = targetsCfg.length + ((config.buildScan && config.buildScan.roots) || []).length;
+  const reused = eligible.filter(x => x.freshness === 'volume-stable-reuse').length;
+  const measured = eligible.filter(x => x.freshness === 'measured').length;
+  if (expectedEligible > 0 && eligible.length === expectedEligible && reused === expectedEligible) ctx.freshness = 'volume-stable-reuse';
+  else if (reused && (measured || eligible.length < expectedEligible)) ctx.freshness = 'mixed';
+  else ctx.freshness = 'measured';
+  if (ctx.freshness === 'mixed') {
+    const ids = [
+      ...okTargets.filter(x => x.freshness === 'volume-stable-reuse').map(x => x.id),
+      ...(build.buildDiscovery && build.buildDiscovery.roots || []).filter(x => x.freshness === 'volume-stable-reuse').map(x => `buildScan:${x.configRoot}`),
+    ];
+    ctx.addLimit(`空间部分沿用，未重测：${ids.join('、')}`);
+  }
+
+  const configHash = U.hash(U.stableStringify(I.spaceConfigSubset(config)));
+
+  // 只查本 tick 实测的 A/B target 与 buildDirs；复用对象上的占用快照可能已经过期。
+  const measuredObjects = [
+    ...okTargets.filter(t => ['A', 'B'].includes(t.tier) && t.freshness === 'measured')
+      .map(t => ({ ...t, kind: 'target' })),
+    ...build.buildDirs.filter(d => d.freshness === 'measured'),
+  ];
+  const occupancyLeft = await collectOccupancy(measuredObjects, ctx);
+  const occupancyByPath = new Map(measuredObjects.map(x => [U.norm(x.path), x.occupancy]));
+  for (const t of okTargets) if (occupancyByPath.has(U.norm(t.path))) t.occupancy = occupancyByPath.get(U.norm(t.path));
+  for (const d of build.buildDirs) if (occupancyByPath.has(U.norm(d.path))) d.occupancy = occupancyByPath.get(U.norm(d.path));
+  for (const obj of measuredObjects) {
+    if (obj.occupancy && !obj.occupancy.ok) ctx.addLimit(`占用检查不完整：${obj.path}（${obj.occupancy.error || 'unknown'}）`);
+  }
+  if (occupancyLeft === 0 && measuredObjects.length) ctx.addLimit('占用检查达到本 tick 30 秒预算；剩余对象未检查');
+
   return {
     method: { allocated: 'lstat.blocks*512', dedup: 'dev:ino', followReparse: false },
     targets: okTargets,
     buildDirs: build.buildDirs,
     buildSummary: build.buildSummary,
+    buildDiscovery: build.buildDiscovery,
+    configHash,
     codexStandalone: standalone,
     summary: { tierABytes, tierBBytes },
   };
@@ -413,6 +581,6 @@ async function run(ctx) {
 
 module.exports = {
   id: 'space', run,
-  measureTarget, discoverBuildDirs, buildScan, gitCheck, codexStandalone,
+  measureTarget, discoverBuildDirs, buildScan, gitCheck, codexStandalone, collectOccupancy, OCCUPANCY_BUDGET_MS,
   parseVersionName, compareVersionNames, planKeep,
 };

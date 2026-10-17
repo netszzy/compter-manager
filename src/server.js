@@ -9,10 +9,10 @@ process.env.UV_THREADPOOL_SIZE = process.env.UV_THREADPOOL_SIZE || '16';
  *
  * API：
  *   GET  /api/ping                          -> { app, version }（无需 token，供启动脚本探测）
- *   GET  /api/state                         -> 运行概况、巡检列表、运行中任务
+ *   GET  /api/state                         -> apiVersion/scanSchema、运行概况、巡检列表与任务
  *   GET  /api/scans/latest | /api/scans/:id -> scan.json
  *   GET  /api/scans/:id/report.md|handoff.md
- *   POST /api/scans {phases?}               -> { jobId }
+ *   POST /api/scans {phases?, incremental?, elevatedReliability?, confirmText?} -> { jobId }
  *   GET  /api/jobs/:id?since=N              -> 任务进度与日志
  *   POST /api/jobs/:id/cancel
  *   GET  /api/actions                       -> 动作目录（含对最新巡检的可用性）
@@ -21,8 +21,8 @@ process.env.UV_THREADPOOL_SIZE = process.env.UV_THREADPOOL_SIZE || '16';
  *   GET  /api/executions | /api/executions/:id
  *   POST /api/executions/:id/rollback {confirmText} -> { jobId }
  *   POST /api/heartbeat
- *   GET  /api/playbooks                     -> 优化预案列表
- *   POST /api/playbooks/:id/run {dryRun, confirmText} -> { jobId }（预演只复扫和生成计划；执行需预案确认短语）
+ *   GET  /api/playbooks                     -> 兼容别名元数据
+ *   POST /api/playbooks/:id/run {dryRun, confirmText, expect?} -> { jobId }（只委派 runFix('safe')）
  *   GET  /api/fix                           -> 自动修复级别、默认级别与分级表（2.0）
  *   POST /api/fix/run {level, dryRun, confirmText, expect} -> { jobId }（执行需该级别的确认短语；只做预演展示过的动作）
  *   GET  /api/history?limit=N               -> 历史趋势指标（runs/history.jsonl）
@@ -177,6 +177,7 @@ async function handleApi(req, res, url) {
     const runs = await scanner.listRuns();
     return ok(res, {
       app: APP_ID, name: config.app.name, version: U.TOOL_VERSION, pid: process.pid, port: PORT,
+      apiVersion: 2, scanSchema: 2,
       latestScanId: runs.length ? runs[0].id : null, runs,
       jobs: runningJobs().map(j => jobView(j, Number.MAX_SAFE_INTEGER)),
       phases: scanner.PHASES.map(({ id, title }) => ({ id, title })),
@@ -193,10 +194,11 @@ async function handleApi(req, res, url) {
     return scan ? ok(res, scan) : fail(res, 404, '找不到该巡检');
   }
   if (req.method === 'GET' && (r = m(/^\/api\/scans\/(\d{8}-\d{6})\/(report|handoff)\.md$/))) {
+    const scan = await scanner.loadScan(r[1]);
+    if (scan && scan.loadError) return fail(res, 422, scan.loadError);
     const file = path.join(U.DIRS.runs, r[1], `${r[2]}.md`);
     let text = null;
     try { text = await fsp.readFile(file, 'utf8'); } catch {
-      const scan = await scanner.loadScan(r[1]);
       if (scan) {
         const report = require('./report');
         const cfg = U.loadConfig();
@@ -208,15 +210,25 @@ async function handleApi(req, res, url) {
 
   if (req.method === 'POST' && p === '/api/scans') {
     const body = await readBody(req);
+    const elevatedReliability = body.elevatedReliability === true;
+    if (elevatedReliability && String(body.confirmText || '') !== '采集磁盘可靠性计数') {
+      return fail(res, 400, '确认短语不符，应为「采集磁盘可靠性计数」');
+    }
     const conflict = busyConflict(true);
     if (conflict) return fail(res, 409, conflict);
     const valid = new Set(scanner.PHASES.map(x => x.id));
     const phases = Array.isArray(body.phases) ? body.phases.filter(x => valid.has(x)) : [];
+    if (elevatedReliability && Array.isArray(body.phases) && body.phases.length && !phases.includes('health')) {
+      return fail(res, 400, '一次性可靠性采集需要把 health 包含在本次巡检阶段中');
+    }
     const job = createJob('scan', phases.length && phases.length < valid.size ? `局部巡检（${phases.length} 个阶段）` : '完整只读巡检');
     job.phaseTotal = scanner.PHASES.length;
     pushLine(job, '开始只读巡检：不安装、不删除、不停止进程、不改 Git 状态。');
     scanner.runScan({
       phases,
+      incremental: body.incremental !== false,
+      elevatedReliability,
+      trigger: 'ui',
       signal: job.controller.signal,
       onEvent: ev => {
         if (ev.type === 'phase') {
@@ -309,18 +321,18 @@ async function handleApi(req, res, url) {
     if (!pb) return fail(res, 404, '没有这个优化预案');
     const body = await readBody(req);
     const dryRun = body.dryRun !== false;
-    if (!dryRun && String(body.confirmText || '') !== pb.confirmPhrase) return fail(res, 400, `确认短语不符，应为「${pb.confirmPhrase}」`);
+    if (!dryRun && !pbm.confirmAccepted(body.confirmText)) return fail(res, 400, `确认短语不符，应为「${pbm.ACCEPT.join('」或「')}」`);
     // 预演也会复扫（写 runs/），与变更动作互斥
     const conflict = busyConflict(true);
     if (conflict) return fail(res, 409, conflict);
-    const job = createJob('playbook', `${dryRun ? '预演' : '执行'}优化预案「${pb.title}」`);
+    const job = createJob('fix', `${dryRun ? '预演' : '执行'}安全级修复（playbook ${pb.id} 兼容入口）`);
     job.phaseTotal = 0;
     const io = { log: line => pushLine(job, line) };
     pbm.runPlaybook(pb.id, {
       dryRun, confirmText: String(body.confirmText || ''), io, signal: job.controller.signal,
       expect: Array.isArray(body.expect) ? body.expect.filter(x => x && typeof x.actionId === 'string').map(x => ({ actionId: x.actionId, params: x.params && typeof x.params === 'object' ? x.params : {} })) : undefined,
       onEvent: ev => { if (ev.type === 'phase') { job.phaseTitle = `复扫：${ev.title}`; pushLine(job, `复扫 ${ev.title}`); } },
-    }).then(out => finishJob(job, out.items.some(x => ['failed', 'verify-failed', 'rejected'].includes(x.status)) ? 'failed' : 'succeeded', out))
+    }).then(out => finishJob(job, out.aborted || out.items.some(x => ['failed', 'verify-failed', 'rejected', 'heal-failed'].includes(x.status)) ? 'failed' : 'succeeded', out))
       .catch(e => finishJob(job, 'failed', null, e));
     return ok(res, { jobId: job.id });
   }

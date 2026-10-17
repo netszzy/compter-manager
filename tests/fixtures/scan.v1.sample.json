@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "id": "20261018-120000",
+  "toolVersion": "2.0.8",
+  "startedAt": "2026-10-18T04:00:00.000Z",
+  "finishedAt": "2026-10-18T04:01:00.000Z",
+  "durationMs": 60000,
+  "host": { "computerName": "SAMPLE-PC", "user": "sample" },
+  "options": { "phases": ["system", "space"] },
+  "sections": {
+    "system": { "status": "ok", "data": { "volumes": [] }, "evidence": [], "limits": [], "errors": [] },
+    "space": { "status": "ok", "data": { "targets": [{ "id": "sample", "allocatedBytes": 0 }], "buildDirs": [] }, "evidence": [], "limits": [], "errors": [] },
+    "git": { "status": "ok", "data": null, "evidence": [], "limits": [], "errors": [], "reusedFrom": "20261018-115000" }
+  },
+  "analysis": null
+}

@@ -26,7 +26,7 @@ module.exports = {
 };
 ```
 
-`ctx`（见 `src/util.js createContext`）：`config`、`log(msg)`、`progress(pct, msg)`、`signal`（AbortSignal，可能为 undefined）、`aborted()`、`addEvidence(label, runResult, {command, note})`、`addLimit(text)`、`addError(step, err)`、`previousScan`。
+`ctx`（见 `src/util.js createContext`）：`config`、`log(msg)`、`progress(pct, msg)`、`signal`（AbortSignal，可能为 undefined）、`aborted()`、`addEvidence(label, runResult, {command, note})`、`addLimit(text)`、`addError(step, err)`、`previousScan`、`incremental`、`currentVolumes`、`systemMeasuredThisTick`、`elevatedReliability`、`scanId`。
 
 编排器 `src/scan.js` 把返回值包成 Section：
 
@@ -38,7 +38,8 @@ Section<T> = {
   evidence: { label: string, command: string|null, exitCode: number|null, ms: number|null, note: string|null }[],
   limits: string[],          // 覆盖限制/未验证项（中文）
   errors: { step: string, message: string }[],
-  reusedFrom?: string        // 局部重扫时沿用的旧巡检 id
+  reusedFrom?: string,       // 用户未选阶段时沿用的旧巡检 id
+  freshness?: 'measured'|'user-reuse'|'volume-stable-reuse'|'mixed'
 }
 ```
 
@@ -48,14 +49,20 @@ Section<T> = {
 
 ```ts
 Scan = {
-  schema: 1, id: 'YYYYMMDD-HHmmss', toolVersion: string,
+  schema: 2, id: 'YYYYMMDD-HHmmss', toolVersion: string,
   startedAt, finishedAt, durationMs,
   host: { computerName, user },
-  options: { phases: string[] },
+  options: { phases: string[], incremental: boolean, elevatedReliability: boolean,
+             trigger: 'ui'|'cli'|'schedule'|'autofix-rescan'|'pc-audit' },
+  schemaMigratedFrom?: 1, loadError?: string,
   sections: { system, processes, devenv, agents, git, space, health },   // 各为 Section<...>；health 自 2.0 起
   analysis: Analysis
 }
 ```
+
+`loadScan` 只在内存中把 schema 1（或能识别的无 schema 旧 scan）迁移为 schema 2，永不回写旧 `runs/<id>/scan.json`。迁移结果标 `schemaMigratedFrom: 1`、`options.incremental: false`；旧空间数据的 `configHash` / `buildDiscovery` 为 `null`，且不补 `measuredAt`，所以不能增量复用。缺失的 health 标为 skipped 并说明 `schema 1 无 health`。schema 2 原样读取；不得根据 `toolVersion` 推断契约。未知 schema 返回 `loadError`，不得填造 freshness 或指标。
+
+每个 Section 可带 `freshness: 'measured'|'user-reuse'|'volume-stable-reuse'|'mixed'`。未选阶段整体沿用旧结果时为 `user-reuse` 并保留 `reusedFrom`；卷静默复用不设置 `reusedFrom`。schema 2 读取不为缺少 freshness 的旧区块补造状态。
 
 ### 2.1 system → SystemData
 
@@ -197,27 +204,43 @@ Measure = {
     id, name, path: string, exists: boolean, category: 'cache'|'temp'|'runtime'|'wsl'|'session',
     tier: 'A'|'B'|'C', protected: boolean, manager: string|null, doc: string|null,
     parts: (Measure & { id, name, path, tier })[],          // config.parts
-    children: { name: string, allocatedBytes: number }[]    // breakdown:true 时的一级子目录 Top 12
+    children: { name: string, allocatedBytes: number }[],   // breakdown:true 时的一级子目录 Top 12
+    freshness?: 'measured'|'volume-stable-reuse', measuredAt?: string,
+    occupancy?: { ok: boolean, lockers: {pid:number,name:string|null}[], processes: {pid:number,name:string|null}[], error: string|null }
   })[],
   buildDirs: (Measure & {
     path: string, kind: 'cargo-target'|'next-build', repo: string|null,
-    trackedFiles: number|null, ignored: boolean|null
+    trackedFiles: number|null, ignored: boolean|null,
+    freshness?: 'measured'|'volume-stable-reuse', measuredAt?: string,
+    occupancy?: { ok: boolean, lockers: {pid:number,name:string|null}[], processes: {pid:number,name:string|null}[], error: string|null }
   })[],                                       // 仅 >= thresholds.buildDirMinBytes
   buildSummary: { kind: 'node-modules'|'python-venv', count: number, logicalBytes: number, allocatedBytes: number, complete: boolean }[],
+  configHash: string|null,
+  buildDiscovery: { truncated: boolean, dirsVisited: number, denied: number, candidateCount: number, ms: number,
+    roots: { configRoot: string, path: string, letter: string|null, exists: boolean, isReparse?: boolean, truncated: boolean,
+      dirsVisited: number, denied: number, candidateCount: number, measuredAt: string,
+      freshness: 'measured'|'volume-stable-reuse', candidates: {kind: string, summaryOnly: boolean, path: string}[],
+      summaries: {kind: string, count: number, logicalBytes: number, allocatedBytes: number, complete: boolean}[] }[] } | null,
   codexStandalone: { root: string, current: string|null,
     versions: { name: string, path: string, allocatedBytes: number, isCurrent: boolean, keep: boolean }[] } | null,
   summary: { tierABytes: number, tierBBytes: number }
 }
 ```
 
-### 2.7 health → HealthData（2.0 新增，只读）
+3.0 space 增量复用只可由 `src/incremental.js` 的纯谓词决定。公共前置：`options.incremental === true`、本 tick system 实测且 `currentVolumes` 是数组、上次 space 有效、该单元 `measuredAt` 在 `incrementalMaxAgeHours` 内、上次 `configHash` 与本次 `SHA-256(stableStringify(spaceConfigSubset(config)))` 相同、该单元所在卷前后 `freeBytes` 都为有限数字且差值严格小于阈值。系统卷阈值默认 2 GiB，其他卷默认 0.5 GiB；TTL 默认 6 小时。`spaceConfigSubset` 包含 `spaceTargets`、`spaceDefaults`、`buildScan`、`codexStandalone`、`discoverySkipDirs` 与 `buildDirMinBytes`/三个 `incremental*` 阈值。
 
-采集：`Get-PhysicalDisk`、`Get-Partition`（盘符映射）、逐盘 `Get-StorageReliabilityCounter`（多数机器需要管理员）、`Get-WinEvent` System 日志近 `events.days` 天 Level 1-3 且提供程序为 disk / Ntfs / Microsoft-Windows-Ntfs / stornvme / storahci、`nvidia-smi --query-gpu=...`（找不到就跳过）。
-非管理员读不到可靠性计数时如实写进 `limits` 并提示「用管理员身份运行一次 `node src/cli.js scan --phases health`」；计数字段全部为空的盘记 `reliability: null` + `reliabilityError`，绝不记成 0。
+完整目标（`complete===true && denied===0`）可复用；`truncatedReason==='time-budget' && denied===0 && allocatedBytes` 有限时可复用其下界，但必须保留 `complete:false` 并说明 `--full`；权限未知、aborted、deny、缺 `measuredAt`、路径变化或无效 hash 均重测。buildScan 按 `configRoot` 独立处理：缺记录、根不存在、TTL 过期、发现截断或有拒绝访问的根都重做 BFS 与候选测量；沿用根保留 candidates/summaries/measuredAt，并把该根内的 `buildDirs` freshness 设为 `volume-stable-reuse`。`codexStandalone` 不跳过，Git status 与 linked-worktree 测量也不跳过。未选 space 整段沿用仍用 `reusedFrom`/`user-reuse`，不能伪装为卷稳定复用。
+
+占用查询只针对本 tick 重测的 A/B target 与达阈值 buildDirs。`walk` 上限 15 秒、样本最多 500；walk 与 Restart Manager / `.next` 引用进程查询共用 30 秒墙钟预算，`guard.findLockers` / `processesReferencing` 可接收 `opts.timeoutMs`（不传仍为 120/60 秒）。只保存 PID 与进程名，不保存 CommandLine；沿用对象上的占用快照不生成 `occupancy-locked-*`。
+
+### 2.7 health → HealthData（2.0/3.0，只读）
+
+普通采集：`Get-PhysicalDisk`、`Get-Partition`（盘符映射）、`Get-WinEvent` System 日志近 `events.days` 天 Level 1-3 且提供程序为 disk / Ntfs / Microsoft-Windows-Ntfs / stornvme / storahci、`nvidia-smi --query-gpu=...`（找不到就跳过）。可靠性计数只由仓库内 `src/collectors/reliability.ps1` 单独通过 `-File <script> -OutFile <tmp-json>` 读取；已是管理员时直接进程内运行，不弹 UAC。非管理员只有在新巡检明确提供确认短语 `采集磁盘可靠性计数` 时才经一次性 `Start-Process -Verb RunAs` 运行该只读脚本。UAC 不会改变 `isAdmin`。未运行可靠性步骤前，`buildHealthData` 不写失败；最终仍无计数时记 `reliability: null` + `reliabilityError`，绝不记成 0。
 
 ```ts
 {
-  isAdmin: boolean,
+  isAdmin: boolean|null,
+  elevatedReliability: { attempted: boolean, ok: boolean, at: string|null, error: string|null }|null,
   disks: { number: number, model: string|null, mediaType: 'HDD'|'SSD'|'SCM'|'Unspecified'|string|null, busType: string|null,
            sizeBytes: number|null, healthStatus: string|null, operationalStatus: string|null, letters: string[],   // 'E:'
            reliability: { temperatureC, temperatureMaxC, powerOnHours, readErrorsTotal, readErrorsUncorrected,
@@ -235,7 +258,7 @@ Measure = {
 
 ## 3. 分析层 `src/analysis.js`
 
-`analyze(scan, config) → Analysis`，纯函数、同步、不访问磁盘（便于测试）。必须容忍任一 Section 为 error/skipped/data=null。
+`analyze(scan, config, historyTail?) → Analysis`，纯函数、同步、不访问磁盘（便于测试）。必须容忍任一 Section 为 error/skipped/data=null。分析增加 `backupIdentity` 与 `trend`；趋势发现并入 `findings`，历史计数不得把 `trend-*` 算作当前态高/中/低风险。
 
 ```ts
 Analysis = {
@@ -246,6 +269,7 @@ Analysis = {
   findings: { id: string, severity: 'high'|'medium'|'low'|'info',
               category: 'data-risk'|'entry'|'space'|'process'|'tooling'|'environment'|'coverage'|'hardware',
               title: string, detail: string, paths: string[], section: string }[],
+  trend: { id: `trend-${string}`, severity: 'high'|'medium'|'info', title: string, detail: string }[],
   cleanup: {
     tiers: { tier: 'A'|'B'|'C', title: string, items: { id, name, path, bytes: number|null, note: string,
              actionId: string|null, lowerBound: boolean, unknown: boolean }[],
@@ -256,6 +280,7 @@ Analysis = {
   },
   suggestions: Suggestion[],            // 下一步建议（界面「下一步」页的数据源）
   keep: { title: string, items: string[] }[],   // C 级/勿动清单
+  backupIdentity: { groups: { letters: string[], diskNumber: number|null, model: string|null }[], note: string },
   coverage: string[]                    // 汇总所有 section.limits + 分析层补充
 }
 Suggestion = {
@@ -267,7 +292,7 @@ Suggestion = {
 }
 ```
 
-2.0 新增发现：`disk-unhealthy-<n>`（high：健康状态非 Healthy 或有不可纠正读写错误）、`disk-old-hdd-<n>`（medium：机械盘通电时间 ≥ 阈值，建议备份）、`disk-hot-<n>`（medium）、`disk-reliability-unknown`（info：读不到计数。这些盘的健康状态都是 Healthy 时，标题写明 Healthy，不把计数缺失说成健康未知；非管理员提示用管理员再跑一次 health）、`disk-event-errors`（high）/ `disk-event-warnings`（low，仅在没有错误时出现）、`gpu-hot-<i>`（medium）、`user-path-stale`（low：用户级 PATH 的失效与重复条目，文案点名；盘符根不算失效）、`user-path-drive-root`（info：用户级 PATH 含盘符根，清理动作不会删除仍然存在的目录）。
+2.0/3.0 新增发现：`disk-unhealthy-<n>`（high）、`disk-old-hdd-<n>`（medium）、`disk-hot-<n>`（medium）、`disk-reliability-unknown`（info；非管理员提示硬件健康页或显式 `--elevated-reliability --confirm 采集磁盘可靠性计数`；UAC 取消/失败会单独说明）、`disk-event-errors`（high）/ `disk-event-warnings`（low，仅在没有错误时出现）、`gpu-hot-<i>`（medium）、`user-path-stale`（low）、`user-path-drive-root`（info）、`occupancy-locked-*` / `occupancy-unknown-*`（info，仅反映本 tick 实测对象）、`trend-*`（历史变化达到阈值）。
 
 ## 4. 报告 `src/report.js`
 
@@ -336,10 +361,11 @@ Plan = PlanBody & { planId, actionId, params, createdAt, expiresAt, fingerprint,
 
 ## 6. 优化预案 `src/playbook.js`
 
-- `list()`：预案列表 `{ id, title, summary, confirmPhrase, risks, kinds }`。目前只有 `safe`（risks: none/low；kinds: quarantine/export）。
+- 3.0 `playbook safe` 是 `fix --level safe` 的兼容别名，窗口不再显示独立「优化预案」面板。
+- `list()`：目前 `{ id:'safe', title, summary, confirmPhrase:'执行安全优化', acceptPhrases:['执行安全优化','执行安全修复'], aliasOf:'fix:safe', risks, kinds }`。`risks`/`kinds` 仅供界面展示，不作为执行授权规则。
 - `select(pb, analysis, defs) → { picks, deferred }`：纯函数。只挑 `recommended` 建议里风险与类型都在白名单内、`available !== false` 的动作；launch 类忽略；其余进 `deferred`，带 `why`（没有自动执行的原因）与 `advice`（默认建议）。
-- `runPlaybook(id, { dryRun, confirmText, io, onEvent, signal, deps })`：复扫 `preScan` → `select` → 逐个 `createPlan` →（dryRun 到此返回）→ 校验预案确认短语 → 逐个 `executePlan`（用各计划自己的确认短语；指纹、闸门、互斥照常）→ 复扫 `postScan` → 对比发现（`resolved` / `appeared`（`expected` 标出隔离带来的停用提示）/ `remaining`）→ 写 `reports/<stamp>-optimize-<id>.md` 与同名 `.json`。
-- 中/高风险、install/uninstall/cleanup/purge 类动作永远不进预案。
+- `confirmAccepted(text)` 接受两句确认；`runPlaybook(id, o)` 仅调用 `runFix('safe')`，把确认短语规范为 `执行安全修复`。筛选须与 `autofix.select('safe')` 一致。
+- CLI/API JSON 使用 `kind:'fix'` 结果，不返回 `resolved` / `appeared` / `remaining`；所有新修复报告统一写 `*-fix-safe.md`，旧 `*-optimize-safe.md` 留作历史。
 
 ## 6.1 自动修复 `src/autofix.js`（2.0）
 
@@ -352,14 +378,16 @@ Plan = PlanBody & { planId, actionId, params, createdAt, expiresAt, fingerprint,
 - 结果 `{ kind:'fix', level, dryRun, confirmPhrase, beforeScanId, afterScanId, aborted, items[{actionId, params, label, risk, kind, level, levelWhy, rollbackHow, planId, blocked, targets, failedChecks, status, execId, verify, resultSummary, rescan{scanId, ok, regressions}, healed{reason, rolledBack, summary}}], deferred, reportPath }`；`status ∈ planned/succeeded/failed/verify-failed/healed/heal-failed/skipped-blocked/skipped-error/skipped-aborted/rejected`。非预演写 `reports/<stamp>-fix-<level>.md` 与同名 `.json`。
 - CLI：`node src/cli.js fix --level safe|standard [--dry-run] [--confirm 短语 --expect JSON] [--policy]`；有 failed/heal-failed/aborted 时退出码 4。
 
-## 6.2 历史趋势 `src/history.js`（2.0）
+## 6.2 历史趋势 `src/history.js`（3.0 扩展）
 
 - 文件 `runs/history.jsonl`：每次完整或局部巡检写完 scan.json 后追加一行，不参与 `runs/<id>` 的 20 次轮换；损坏行读取时跳过。
-- 行格式 `{ id, at, phases, findings{high,medium,low}, dirtyRepos, brokenEntries, tierABytes, tierBBytes, volumes[{letter, freeBytes, sizeBytes}], health{maxHddPowerOnHours, unhealthyDisks, diskEventErrors, diskEventWarnings, maxGpuTempC} }`（缺失为 null）。
+- 行格式以 `schema: 2` 起始：`{ schema, id, at, phases, freshness:{sectionId: freshness}, spaceReusedIds:string[], findings{high,medium,low,total}, dirtyRepos, brokenEntries, tierABytes, tierBBytes, volumes[{letter, freeBytes, sizeBytes}], health{maxHddPowerOnHours, unhealthyDisks, diskEventErrors, diskEventWarnings, maxGpuTempC} }`（缺失为 null；旧行缺少 `sizeBytes` 时读作 null；`findings.high/medium/low` 排除 `trend-*`，`total` 是全部发现数）。
 - `metricsOf(scan)`、`append(scan, file?)`、`read({limit, file})`、`compare(a, b)`、`previousOf(list, id)`、`seedIfMissing(scanner, file?)`（文件不存在时用现有巡检补齐）、`renderTrend(list)`。CLI `node src/cli.js trend [--limit N]`。
 
 ## 7. 服务与界面
 
-- `src/server.js`：仅监听 `127.0.0.1`；启动时生成随机 token 注入 `index.html` 的 `<meta name="cm-token">`；所有 `/api/*` 需请求头 `X-CM-Token`；校验 `Host` 为 `127.0.0.1:<port>`/`localhost:<port>`；POST 若带 `Origin` 必须同源；静态文件防目录穿越。
-- API 见 `src/server.js` 顶部注释。2.0 新增：`GET /api/fix`（级别、默认级别、分级表）、`POST /api/fix/run`（`{level, dryRun, confirmText, expect}`；执行必须带与级别一致的短语和预演清单，否则 400）、`GET /api/history?limit=N`。
+- `src/server.js`：仅监听 `127.0.0.1`；启动时生成随机 token 注入 `index.html` 的 `<meta name="cm-token">`；除 `GET /api/ping` 外，所有 `/api/*` 需请求头 `X-CM-Token`；ping 只返回存活与 app 标识，不回传私密内容；校验 `Host` 为 `127.0.0.1:<port>`/`localhost:<port>`；POST 若带 `Origin` 必须同源；静态文件防目录穿越。`GET /api/state` 返回 `apiVersion: 2`、`scanSchema: 2`。
+- `GET /api/ping` 不需 token。`GET /api/state` 返回 `apiVersion: 2`、`scanSchema: 2`。`POST /api/scans` 接受 `{phases?, incremental?, elevatedReliability?, confirmText?}`；提权字段为 true 时必须精确确认 `采集磁盘可靠性计数`，且本次选择 health 阶段，否则 400。
+- `GET /api/playbooks` 暴露 `acceptPhrases` / `aliasOf`；`POST /api/playbooks/safe/run` 走 `runPlaybook` 适配器，执行可接受两句安全确认，`expect` 可选。
+- 其他 API：`GET /api/fix`（级别、默认级别、分级表）、`POST /api/fix/run`（`{level, dryRun, confirmText, expect}`；执行必须带与级别一致的短语和预演清单，否则 400）、`GET /api/history?limit=N`。
 - 界面：`web/index.html` + `web/app.js` + `web/styles.css`，原生 JS，无框架、无 CDN。

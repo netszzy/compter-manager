@@ -3,7 +3,7 @@ export const meta = {
   description: 'Run the read-only Windows multi-agent audit via the compter_manager CLI, adversarially re-check key findings, and write a Chinese chat report',
   whenToUse: '用户要求重新做一次本机多 Agent 只读巡检、复核巡检结论或生成交接说明时',
   phases: [
-    { title: 'Scan', detail: 'node src/cli.js scan（严格只读）' },
+    { title: 'Scan', detail: 'node src/cli.js scan --full --trigger pc-audit（严格只读全量审计）' },
     { title: 'Verify', detail: '三个独立视角反驳式复核：入口、数据风险、空间口径' },
     { title: 'Report', detail: '合成中文报告与交接说明' },
   ],
@@ -32,7 +32,7 @@ const VERDICTS = {
 phase('Scan')
 const scan = await agent(`${READONLY}
 
-在 ${ROOT} 用 Bash 运行 \`node src/cli.js scan\`（超时设 900000 毫秒；巡检需要几分钟）。若用户通过 args 指定了阶段（args.phases，逗号分隔），追加 --phases 参数：${JSON.stringify((args && args.phases) || '')}
+在 ${ROOT} 用 Bash 运行 \`node src/cli.js scan --full --trigger pc-audit\`（超时设 900000 毫秒；审计工作流必须全量，不复用空间测量）。若用户通过 args 指定了阶段（args.phases，逗号分隔），追加 --phases 参数：${JSON.stringify((args && args.phases) || '')}
 返回 stdout JSON 里的 id 作为 scanId、退出码、各阶段状态和 headline。失败时 scanId 填空串并在 error 写明 stderr 末尾。`, { label: 'scan', phase: 'Scan', schema: SCAN })
 
 if (!scan || !scan.scanId) return { error: (scan && scan.error) || '巡检失败' }

@@ -16,7 +16,7 @@ const acts = (a, id) => sug(a, id).actions.map(x => [x.actionId, x.params]);
 
 test('样例巡检符合 scan.json schema 的基本形状', () => {
   const s = sample();
-  assert.equal(s.schema, 1);
+  assert.equal(s.schema, 2);
   assert.equal(s.analysis, null);
   for (const id of A.SECTION_IDS) {
     const sec = s.sections[id];
@@ -29,6 +29,56 @@ test('样例巡检符合 scan.json schema 的基本形状', () => {
   assert.equal(s.sections.git.data.summary.dirty, 44);
   assert.equal(s.sections.space.data.codexStandalone.versions.length, 8);
   assert.equal(s.sections.space.data.buildDirs.length, 3);
+});
+
+test('backupIdentity 按硬件采集的物理盘映射盘符；映射缺失时明确回退', () => {
+  const s = sample();
+  const a = A.analyze(s, config);
+  assert.deepEqual(a.backupIdentity.groups.find(g => g.diskNumber === 2).letters, ['E:', 'F:']);
+  assert.deepEqual(a.backupIdentity.groups.find(g => g.diskNumber === 3).letters, ['D:', 'K:']);
+  s.sections.health = { status: 'skipped', data: null, evidence: [], limits: [], errors: [] };
+  const fallback = A.analyze(s, config);
+  assert.deepEqual(fallback.backupIdentity.groups, []);
+  assert.ok(fallback.coverage.some(x => x.includes('partitions-fallback')));
+});
+
+test('history tail 把达到阈值的历史变化提升为 trend-* findings，首次与双重沿用不报警', () => {
+  const s = sample();
+  s.id = '20261018-040000';
+  const priorVolumes = s.sections.system.data.volumes.map(v => ({ letter: v.letter,
+    freeBytes: v.freeBytes + (v.letter === 'C:' ? 30 * U.GiB : 0), sizeBytes: v.sizeBytes }));
+  s.sections.system.data.volumes[0].freeBytes -= 30 * U.GiB;
+  s.sections.health.data.events.errors = 1;
+  s.sections.health.data.disks[0].healthStatus = 'Warning';
+  s.sections.git.data.summary.dirty += 15;
+  const previous = {
+    id: '20261018-035000', volumes: priorVolumes, dirtyRepos: 20,
+    health: { diskEventErrors: 0, unhealthyDisks: 0 },
+    freshness: { system: 'measured', health: 'measured', git: 'measured' },
+  };
+  const a = A.analyze(s, config, [previous]);
+  assert.deepEqual(a.trend.map(f => f.id).sort(), [
+    'trend-dirty-repos', 'trend-disk-errors', 'trend-unhealthy-disks', 'trend-volume-drop-C:',
+  ].sort());
+  assert.ok(a.findings.some(f => f.id === 'trend-disk-errors' && f.severity === 'high'));
+  const counts = require('../src/history').metricsOf({ ...s, analysis: a }).findings;
+  assert.equal(counts.high, a.findings.filter(f => f.severity === 'high' && !f.id.startsWith('trend-')).length);
+  assert.deepEqual(A.analyze(s, config).trend, [], 'first scan has no comparison');
+
+  for (const id of ['system', 'health', 'git']) s.sections[id].freshness = 'user-reuse';
+  previous.freshness = { system: 'user-reuse', health: 'user-reuse', git: 'user-reuse' };
+  assert.deepEqual(A.analyze(s, config, [previous]).trend, [], 'same section reused in both scans suppresses trend');
+});
+
+test('occupancy findings 只反映本 tick 实测对象；复用的旧锁定快照不报警', () => {
+  const s = sample();
+  const target = s.sections.space.data.targets[0];
+  target.freshness = 'volume-stable-reuse';
+  target.occupancy = { ok: true, lockers: [{ pid: 12, name: 'node.exe' }], processes: [], error: null };
+  assert.ok(!A.analyze(s, config).findings.some(f => f.id.startsWith('occupancy-locked-')));
+  target.freshness = 'measured';
+  const analysis = A.analyze(s, config);
+  assert.ok(analysis.findings.some(f => f.id === `occupancy-locked-${target.id}`));
 });
 
 test('主路径：关键发现、级别与稳定 id', () => {

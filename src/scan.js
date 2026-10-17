@@ -29,7 +29,8 @@ async function listRuns() {
 
 async function loadScan(id) {
   if (!/^\d{8}-\d{6}$/.test(id)) return null;
-  return U.readJson(path.join(U.DIRS.runs, id, 'scan.json'));
+  const scan = await U.readJson(path.join(U.DIRS.runs, id, 'scan.json'));
+  return scan ? require('./schema').migrateScan(scan) : null;
 }
 
 async function latestScan() {
@@ -64,20 +65,21 @@ async function pruneRuns(keep) {
  * @param {(ev:object)=>void} [o.onEvent]
  * @param {AbortSignal} [o.signal]
  */
-async function runScan({ phases, onEvent = () => {}, signal } = {}) {
+async function runScan({ phases, onEvent = () => {}, signal, incremental = true, elevatedReliability = false, trigger = 'cli' } = {}) {
   const config = U.loadConfig();
-  const previous = await latestScan();
+  const loadedPrevious = await latestScan();
+  const previous = loadedPrevious && !loadedPrevious.loadError ? loadedPrevious : null;
   const wanted = new Set(phases && phases.length ? phases : PHASES.map(p => p.id));
   const started = new Date();
   const scan = {
-    schema: 1,
+    schema: require('./schema').SCAN_SCHEMA,
     id: U.stamp(started),
     toolVersion: U.TOOL_VERSION,
     startedAt: started.toISOString(),
     finishedAt: null,
     durationMs: null,
     host: { computerName: process.env.COMPUTERNAME || null, user: process.env.USERNAME || null },
-    options: { phases: [...wanted] },
+    options: { phases: [...wanted], incremental: !!incremental, elevatedReliability: !!elevatedReliability, trigger },
     sections: {},
     analysis: null,
   };
@@ -85,7 +87,7 @@ async function runScan({ phases, onEvent = () => {}, signal } = {}) {
   for (const [i, p] of PHASES.entries()) {
     if (!wanted.has(p.id)) {
       const prev = previous && previous.sections && previous.sections[p.id];
-      scan.sections[p.id] = prev ? { ...prev, reusedFrom: prev.reusedFrom || previous.id } : { status: 'skipped', data: null, evidence: [], limits: [], errors: [] };
+      scan.sections[p.id] = prev ? { ...prev, freshness: 'user-reuse', reusedFrom: prev.reusedFrom || previous.id } : { status: 'skipped', data: null, evidence: [], limits: [], errors: [], freshness: 'user-reuse' };
       continue;
     }
     if (signal && signal.aborted) {
@@ -93,7 +95,11 @@ async function runScan({ phases, onEvent = () => {}, signal } = {}) {
       continue;
     }
     onEvent({ type: 'phase', phase: p.id, title: p.title, index: i, total: PHASES.length });
-    const ctx = U.createContext({ config, phase: p.id, onEvent, signal, previousScan: previous });
+    const sys = scan.sections.system;
+    const systemMeasuredThisTick = !!(sys && !sys.reusedFrom && sys.status !== 'error' && sys.status !== 'skipped' && sys.data);
+    const currentVolumes = systemMeasuredThisTick && Array.isArray(sys.data.volumes) ? sys.data.volumes : null;
+    const ctx = U.createContext({ config, phase: p.id, onEvent, signal, previousScan: previous, incremental, currentVolumes,
+      systemMeasuredThisTick, elevatedReliability, scanId: scan.id });
     const t0 = Date.now();
     let data = null, status = 'ok';
     try {
@@ -105,13 +111,15 @@ async function runScan({ phases, onEvent = () => {}, signal } = {}) {
     }
     scan.sections[p.id] = {
       status, startedAt: new Date(t0).toISOString(), durationMs: Date.now() - t0,
-      data, evidence: ctx.evidence, limits: ctx.limits, errors: ctx.errors,
+      data, evidence: ctx.evidence, limits: ctx.limits, errors: ctx.errors, freshness: ctx.freshness || 'measured',
     };
     onEvent({ type: 'phase-done', phase: p.id, status, durationMs: Date.now() - t0 });
   }
 
   try {
-    scan.analysis = require('./analysis').analyze(scan, config);
+    const history = require('./history');
+    await history.seedIfMissing(module.exports);
+    scan.analysis = require('./analysis').analyze(scan, config, await history.read({ limit: 100 }));
   } catch (e) {
     scan.analysis = { error: String(e && e.stack || e) };
   }

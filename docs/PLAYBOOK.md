@@ -1,27 +1,20 @@
-# 优化预案：按巡检结果落地优化（可复用流程）
+# 优化预案：按巡检结果落地优化（兼容入口）
 
 本文件固化 2026-10-15 第一次「根据检测结果落地优化」的做法，以后每次都按这里重复，不必重新判断一遍。
 
 **本质约束**：只有「可回滚、低风险、按现场重新核对过」的改动可以批量自动做；凡是会删除数据、卸载或安装软件、改系统设置、永久释放空间的，一律只给出计划和默认建议，由你逐项确认。
 
+**3.0 兼容契约**：`playbook safe` 不再有独立执行器，单一调用链为 `runPlaybook` → `runFix('safe')`。窗口移除独立优化预案面板，只保留「一键修复」。API / CLI 保留 `playbook safe`，两句确认均可用：`执行安全优化`、`执行安全修复`；内部统一传给 `fix` 的安全级确认短语。CLI JSON 采用 `kind: 'fix'` 形状，不再含 `resolved`、`appeared`、`remaining`；新报告写 `*-fix-safe.md`，不再写 `*-optimize-safe.md`。旧优化记录保留为历史文件。
+
 ## 一、怎么跑
 
 | 入口 | 预演（只读） | 执行 |
 |---|---|---|
-| 窗口 | 「下一步建议」页顶部「优化预案 → 预演」 | 预演结果下方逐字输入「执行安全优化」 |
-| 命令行 | `node src/cli.js playbook safe --dry-run` | `node src/cli.js playbook safe --confirm 执行安全优化 [--expect '<预演清单 JSON>']` |
+| 窗口 | 「下一步建议」页「一键修复」预演 | 兼容预案面板已移除；统一使用一键修复 |
+| 命令行 | `node src/cli.js playbook safe --dry-run` | `node src/cli.js playbook safe --confirm 执行安全优化 [--expect '<预演清单 JSON>']`，也接受 `执行安全修复` |
 | Claude Code | 工作流 `pc-optimize`，参数 `{ "dryRun": true }` | 工作流 `pc-optimize`（默认执行安全预案并独立复核） |
 
-每次执行都会：
-
-1. **先复扫** `devenv`、`agents`、`git`，按现场重新判断，不用旧结论。
-2. **挑动作**：只取「推荐」建议里风险为无/低、类型为隔离或导出的动作。
-3. **逐个生成计划**（只读前置检查）；有阻断项的跳过并写明原因。
-4. **一次确认**后逐个执行，且**只执行预演里展示过的动作**（窗口自动带上预演清单；命令行用 `--expect`），预演之后才出现的一律不做、列入待决定；每个动作执行前仍会重新核对现场指纹、过保护闸门、取全局互斥锁；入口类动作还要求巡检在 6 小时以内（`thresholds.entryScanMaxAgeHours`）。
-5. **复扫核验** `devenv`、`agents`，对比前后发现：已消除、预期出现、意外出现、仍存在；复扫阶段没有成功完成时，相关发现记为「未能核验」，绝不算已消除。
-6. **写优化记录** `reports/<时间>-optimize-safe.md` 和同名 `.json`，含执行 ID、核验、回滚命令和「需要你决定」清单（带默认建议）。
-
-预案是幂等的：已处理过的项目不会再出现，重复运行只会多导出一份保留清单。
+所有扫描、候选选择、确认、执行、复扫、自愈回滚与报告都由 `runFix('safe')` 负责；候选选择必须与 `fix:safe` 一致。`--expect` 仍可限制只执行预演展示过的动作；不带 `--expect` 的 CLI playbook 依 fix CLI 契约处理。
 
 ### 2.0 起：一键修复（分级自动修复 + 自愈）
 
@@ -83,7 +76,7 @@
 | 诊断工具缺失（WizTree） | `tools.install-wiztree` | 中 | 否 | 需要可视化盘点时再装 |
 | Pane 未安装 | `pane.trial-checklist` | 无 | 否 | 只在无敏感数据的测试仓库试点 |
 
-改动这张表 = 改 `src/playbook.js` 的 `risks/kinds`、`src/autofix.js` 的 `POLICY` 与 `src/analysis.js` 的建议推荐逻辑，并同步本文件。
+改动这张表 = 改 `src/autofix.js` 的 `POLICY`、`levelOf`、`itemOverride` 与 `src/analysis.js` 的建议推荐逻辑，并同步本文件；`risks/kinds` 仅供 API 展示，不能决定执行权限。
 
 ## 三、为什么这样划线
 
