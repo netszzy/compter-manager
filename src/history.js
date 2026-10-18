@@ -208,14 +208,8 @@ async function read({ limit = 0, file = FILE(), includeAborted = false } = {}) {
   return limit > 0 ? out.slice(-limit) : out;
 }
 
-const ROWS = [
-  ['findings.high', '高风险发现', 'count'], ['findings.medium', '中风险发现', 'count'], ['findings.low', '低风险发现', 'count'],
-  ['dirtyRepos', '有改动的仓库', 'count'], ['brokenEntries', '失效或重复入口', 'count'],
-  ['tierABytes', 'A 级清理候选', 'bytes'], ['tierBBytes', 'B 级清理候选', 'bytes'], ['memFreeBytes', '可用内存', 'bytes'],
-  ['health.diskEventErrors', '近 7 天磁盘类错误', 'count'], ['health.diskEventWarnings', '近 7 天磁盘类警告', 'count'],
-  ['health.unhealthyDisks', '健康异常的物理盘', 'count'], ['health.maxHddPowerOnHours', '机械盘最长通电小时', 'count'],
-  ['health.maxDiskTempC', '最高盘温 °C', 'count'], ['health.maxGpuTempC', 'GPU 温度 °C', 'count'],
-];
+// 指标表是前后端共享的唯一定义（web/shared/metrics.js）；界面「与上次相比」面板取其中 panel 为真的几项。
+const ROWS = require('../web/shared/metrics.js').TREND_METRICS.map(m => [m.key, m.label, m.unit]);
 const pick = (o, key) => key.split('.').reduce((v, k) => (v == null ? null : v[k]), o);
 
 /** 两次指标的差异（纯函数）。只列两边都有数的项；卷按盘符对比可用空间。 */
@@ -242,8 +236,8 @@ function previousOf(entries, id) {
   return older.length ? older[older.length - 1] : null;
 }
 
-// 小于 1 GiB 的量用 MiB，否则 0.4 GiB 会显示成「+0 GiB」，读者以为没有变化。
-const fmtBytes = v => (Math.abs(v) < GiB ? `${U.toMiB(v)} MiB` : `${U.toGiB(v)} GiB`);
+// 自动单位（共享的 formatBytes）：小于 1 GiB 用 MiB/KiB，0.4 GiB 不会显示成「+0 GiB」让人以为没有变化。
+const fmtBytes = require('../web/shared/format.js').formatBytes;
 const fmtVal = (v, unit) => (unit === 'bytes' ? fmtBytes(v) : String(v));
 const fmtDelta = (d, unit) => (d === 0 ? '持平' : `${d > 0 ? '+' : '-'}${unit === 'bytes' ? fmtBytes(Math.abs(d)) : Math.abs(d)}`);
 

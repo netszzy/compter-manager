@@ -2,7 +2,7 @@
 
 - 日期：2026-10-18
 - 基线：提交 `ef5a203`（3.4.0），叠加工作区里**尚未提交**的 3.5.0 前端重设计（`web/*`、`README.md`、`CHANGELOG.md`、`src/analysis.js` 两处文案、`src/util.js` 版本号）
-- 状态：D1–D6 已确认（见第 9 节）；Phase 0 实施中，进度见第 10 节
+- 状态：D1–D6 已确认（见第 9 节）；Phase 0、Phase 1 已完成，进度见第 10 节
 - 范围：后端（`src/`）、前端（`web/`）、接口、测试与文档。采集口径、动作安全链、`scan.json` schema 2 不在重写之列
 - 文中 `文件:行号` 均以 2026-10-18 当前工作区（含未提交的 3.5 改动）为准
 
@@ -219,26 +219,25 @@ web/
 
 Node 的模块解析会把 `require('./analysis')` 从 `analysis.js` 自动落到 `analysis/index.js`，所以 `analysis.js → analysis/`、`report.js → report/` 这类拆分不需要改调用方；`actions/catalog.js` 保留文件名、变成聚合 `defs/*` 的注册表，`require('./actions/catalog')` 的调用方同样不动。`start.ps1`、README、`.claude/workflows/*.js`、`pc-audit`/`pc-optimize` 技能引用的 `node src/cli.js …`、`node src/server.js` 路径全部不变。
 
-### 4.3 动作注册表：动作元数据只在 def 里写一次
+### 4.3 动作注册表：元数据单表 + 行为定义，按 id 配对（Phase 1 已落地）
 
-每个动作定义（`actions/defs/<族>.js`）声明完整元数据，其余地方一律从注册表推导：
+实施中修正了初稿的两处设计（初稿写的是「每个 def 自带完整元数据」与一个兼管两件事的 `affects` 字段）：
+
+1. **元数据放在 L1 的纯数据表 `src/rules/actionMeta.js`，不放进行为定义。** 分析层（L2）要用动作风险推导建议的风险，按规则 2 它不能依赖 `actions/`；把元数据下沉到 L1，分析层、一键修复、服务端都能直接读，还得到一张可以整体审阅的策略表。行为（可用性、计划、执行、核验、回滚）仍在 `actions/catalog.js`。注册表加载时按 id 配对：缺一边、行为定义里重复写元数据字段、变更型缺确认短语、进自动批次的隔离不可回滚，都拒绝加载（fail-closed）。
+2. **「刷新阶段」与「核验复扫」是两件事，分成两个字段。** `refresh` 是动作会改变哪些区块的数据，界面执行后据此提示「重新巡检」；`autofix.rescan` 是一键修复逐项执行后为发现副作用而复扫的区块，要选便宜又能暴露回归的。以隔离构建目录为例：界面提示复扫 `space`（看到空间变化），一键修复复扫 `git`（确认没带走已跟踪文件，空间重测要几分钟）。合成一个字段会让一键修复每项多花几分钟。
 
 ```js
-{
-  id, title, kind, risk, tier, suggestion,
-  affects: ['agents'],                    // 执行后要复扫的阶段：同时驱动一键修复复扫与界面「重新巡检」提示
-  autofix: { level: 'safe'|'standard'|'manual', why, rollback },   // 取代 autofix.js 的 POLICY
-  traits: { writesDisk, needsIdle, requiresAdmin },                // 取代 skipReasons 的 TRAITS
-  ui: { verb: '打开'|'导出'|'生成清单'|'生成计划', quick: boolean }, // 取代前端 QUICK / actionButtonLabel
-  purgeable: boolean,                     // 取代 PURGEABLE 与前端 FALLBACK_QUAR
-  paramsSpec, normalize, instances, confirm, available, plan, execute, verify, rollback,
-}
+// src/rules/actionMeta.js 每行
+'build.quarantine': { kind: 'quarantine', risk: 'medium', tier: 'B', ui: PLAN, refresh: ['space'], purgeable: true,
+  traits: { writesDisk: true },
+  autofix: { level: 'standard', why: '…', rollback: '…', rescan: ['git'] } },
 ```
 
-- 注册表（`actions/catalog.js`）提供 `get/all/isMutating/riskOf/checkAvailable`，并在加载时自检：变更型必须有 `confirm`；`autofix.level !== 'manual'` 的必须是带 `rollback` 的 quarantine 或 export；`affects` 只能是已知阶段。自检失败直接抛错，服务和 CLI 都起不来（fail-closed）。
-- **硬规则仍留在 `autofix.js`**：`MANUAL_KINDS` 与 `risk === 'high'` → 一律逐项确认，def 无法把自己声明进自动批次。这是纵深防御，不随元数据迁移而削弱。
-- 删除：`analysis.js` 的 `ACTION_RISK`/`TARGET_ACTION`（后者改由 4.5 的目标目录给出 `actionId`）、`autofix.js` 的 `POLICY`、`server.js` 的 `NON_MUTATING_KINDS` 与前缀兜底、前端所有前缀正则。
-- `/api/actions` 在现有字段上增加 `affects/autofix/traits/ui`，前端据此渲染。
+- 表自检（`validate`）：类型/风险/清理级合法；`ui.quick` 只允许 launch/export（快捷动作在界面上跳过计划抽屉）；`refresh`、`autofix.rescan` 只能是已知区块；可永久删除只允许隔离类；进自动批次的只能是隔离或导出、且不能是高风险；逐项确认的动作不带 `rescan`。
+- 未登记动作一律按最坏情况：`riskOf` → high，`isMutating` → true，一键修复 → manual。
+- **硬规则仍留在 `autofix.js`**：`MANUAL_KINDS` 与 `risk === 'high'` → 一律逐项确认；即使有人绕过表自检把 `def.autofix` 改成 safe 也不会进自动批次（`tests/autofix.test.js` 有篡改用例）。这是纵深防御，不随元数据迁移而削弱。
+- 已删除：`analysis.js` 的 `ACTION_RISK`、`autofix.js` 的 `POLICY`（17 项）、`skipReasons.js` 的 `TRAITS`（16 项）、`server.js` 与 `actions/index.js` 的两份 `NON_MUTATING_KINDS` 与前缀兜底、`catalog.js` 的 `PURGEABLE` 手写清单、前端 `QUICK`/`RESCAN_HINT`/`actionButtonLabel` 前缀推断与 `FALLBACK_QUAR`。`TARGET_ACTION` 留到 Phase 4 随统一目标目录处理。
+- `/api/actions` 在现有字段上增加 `ui`、`refresh`；`purgeable` 改为由表推导。
 
 ### 4.4 可用性只判一次
 
@@ -278,20 +277,24 @@ Node 的模块解析会把 `require('./analysis')` 从 `analysis.js` 自动落�
 - **`/api/state` 扩充** `phrases`（提权采集短语、各修复级别短语）与 `analysisEngineVersion`，前端不再硬编码。
 - **CLI 命令表**：每个子命令一个文件，统一用法输出与退出码（0 成功 / 2 用法错误 / 3 计划被拒 / 4 自检失败），README 列出。
 - **4.0 移除兼容面**（待你确认，见 D2、D3）：`playbook` 子命令、`/api/playbooks*`、`src/playbook.js`；`aggressive` 级别。`apiVersion` 2 → 3。
-- **启动前检查**：`server.js`/`cli.js` 首行检查 Node ≥ 22.12（`require(esm)`），否则中文报错退出；`start.ps1` 把这条错误弹窗显示。
+- **启动前检查**（已在 Phase 1 随 `require(esm)` 依赖一起落地）：`util.js` 开头检查 Node ≥ 22.12，否则抛出中文原因；它是服务、CLI、测试与回放脚本最先加载的内部模块，一处覆盖全部入口。服务起不来时 `start.ps1` 会把 stderr 尾部显示在错误弹窗里。
 - **配置校验**：`core/config.js` 对 20 个顶层键做类型与必填检查，未知键给出警告；手写约百行校验，不引依赖。
 
 ### 4.8 共享层（`web/shared/`）
 
-| 模块 | 内容 | 取代 |
-|---|---|---|
-| `format.js` | 字节（一套进位规则）、百分比、时长、本地时间 | A3 的 9 处实现 |
-| `measure.js` | `measureState`：已知 / 下界 / 未知 / 不存在，及其文字 | `analysis.measureState` 与前端 `measureView` |
-| `labels.js` | 严重度、风险、状态、修复级别、计划任务状态 | A4 的 6 处标签表 |
-| `copy.js` | 边界与口径声明（只读采集、不批量删除、缓存不是备份、未知不记 0…） | A7 的散落文案 |
-| `phrases.js` | 提权采集、修复级别等**固定**确认短语 | `scan.js` 与 `web/app.js:733` 的副本 |
+Phase 1 已落地，实际模块如下（与初稿的出入在「说明」列）：
 
-后端对确认短语的校验逻辑不变，只是短语的「字面」从同一处取。
+| 模块 | 内容 | 取代 | 说明 |
+|---|---|---|---|
+| `sections.js` | 七个区块的 id、标题与顺序 | `scan.js PHASES` 标题、`analysis.SECTION_IDS/TITLES` | 初稿未列；动作元数据表校验 `refresh` 也要用它 |
+| `format.js` | `formatBytes`（自动单位）、`formatGiB/formatMiB`（固定单位）、`formatNumber/Int/Pct/Duration` | A3 的 9 处实现 | 初稿写「一套进位规则」。实测测试里有 70 多处断言写死固定单位文案，分析层结论句与报告 GiB 列也刻意用固定单位便于横向比较，所以改为「每种写法一个实现」：自动单位一个、固定单位一个。本地时间仍留在界面（只有界面用） |
+| `measure.js` | `measureState`（已知/下界/未知/不存在/未采集）与 `measureText(m, 写法)` | `analysis.measureState` 与前端 `measureView` | 判定与写法分离，分析层用固定 GiB、界面用自动单位，判定只有一份 |
+| `labels.js` | 严重度、风险、**按语境分表**的状态词（区块/Agent/任务/修复逐项）、修复级别、计划任务状态、安装来源、构建目录类型 | A4 的标签表、采集层与分析层两套安装来源名 | 初稿漏了「同一状态值在不同语境含义不同」：前端原来一张表混用，区块完成显示成了 Agent 语境的「正常」 |
+| `phrases.js` | 提权采集、修复级别的固定确认短语，`rollbackPhrase` | `scan.js`、`autofix.js`、`actions/index.js` 与前端的副本 | 回滚短语的拼法原来前后端各写一遍 |
+| `metrics.js` | 趋势指标表（含 `upIsBad`、`panel`） | `history.js ROWS` 与前端 `TREND_ROWS` | 初稿放在 A8 由 `/api/history` 下发；改为共享模块，接口不变 |
+| `copy.js` | 只收逐字复用的两句（同盘分区不算备份、缓存不是备份） | — | 初稿设想收齐边界声明。实测其余说法都嵌在不同句子里、随语境变化，硬抽成常量就是 3.2 节否决的全模板化，所以只收整句原样复用的 |
+
+后端对确认短语的校验逻辑不变，只是短语的「字面」从同一处取。共享模块零依赖、无顶层 `await`，前端 `app.js` 改为 `<script type="module">` 直接 `import`。
 
 ### 4.9 前端架构
 
@@ -421,7 +424,7 @@ Phase 5 依赖 Phase 1 的 `web/shared` 与 API 新字段；之后它只改 `web
 | 编号 | 风险 | 缓解 |
 |---|---|---|
 | R1 | 重构触及安全关键代码（闸门、隔离、进程结束、锁） | 这些文件在 Phase 2/3 只移动不改写；语义修改集中在 Phase 4，单独提交、单独审阅；每阶段黄金回放 + 全量测试；任何阶段可 `git revert` 整段回退 |
-| R2 | `require(esm)` 依赖 Node ≥ 22.12；`start.ps1` 用的是 PATH 上的 `node` | 服务与 CLI 首行版本检查并中文报错；`package.json` 声明 `engines`；本机为 24.20.0 |
+| R2 | `require(esm)` 依赖 Node ≥ 22.12；`start.ps1` 用的是 PATH 上的 `node` | 已缓解（Phase 1）：`util.js` 开头版本检查并给出中文原因（伪造 22.11 已验证会触发）；`package.json` 声明 `engines`；本机为 24.20.0 |
 | R3 | 统一目标目录导致 `configHash` 变化 | 下一次巡检完整重测一次（约 9–10 分钟），CHANGELOG 写明；不影响历史数据读取 |
 | R4 | 格式与标签统一改变报告措辞，交接给其他 Agent 的文本略有变化 | 只改写法不改事实；CHANGELOG 列出对照 |
 | R5 | 移除 `playbook`/`aggressive` 影响外部脚本 | 仓库内工作流已不使用；移除前全仓 `grep`；若你另有脚本依赖，改为保留到 4.1 |
@@ -470,7 +473,22 @@ Phase 5 依赖 Phase 1 的 `web/shared` 与 API 新字段；之后它只改 `web
 | 架构测试 | `tests/architecture.test.js` 棘轮模式，4 个用例；已知违规 6 条（见 Phase 0 说明）；变异检查：临时加入 `collectors → actions` 的依赖与一个未归层文件，三项断言均按预期失败并点名对象，临时文件已删除 |
 | 测试总数 | 289 → 293（新增 4 个架构用例） |
 
-下一步：Phase 1 单一事实源。
+### Phase 1 单一事实源（2026-10-19 完成）
+
+| 项 | 结果 |
+|---|---|
+| 动作元数据 | 新增 `src/rules/actionMeta.js`（28 行）；注册表配对自检；删除 A1 的全部副本（见 4.3 节「已删除」）；`/api/actions` 增加 `ui`、`refresh` |
+| 共享层 | 新增 `web/shared/` 7 个模块与 `web/package.json`（`type: module`）；后端 `analysis/report/history/autofix/scan/actions/_agents-lib` 与前端改用；`app.js` 改为 ES 模块 |
+| 小副本 | `SAFE_ARG` 合一；预演清单清洗收进 `src/input.js`（服务端两份、CLI 一份）；可回滚判断收成 `rollbackBlocker`，`/api/executions` 每条附 `canRollback` |
+| 测试 | 293 → 306：新增 `tests/action-meta.test.js`（5 例，含注册表与元数据表的反例）、`tests/shared.test.js`（8 例，含「前端导入名必须存在」）；两条「两份副本必须相等」的同步断言随副本删除，改为单一来源断言；`autofix` 的篡改用例改为篡改 `def.autofix`；`collectors-agents` 一条断言随安装来源标签统一而更新 |
+| 变异检查 | 把前端一个导入名改错，测试点名报错；恢复后忽略行尾逐字一致 |
+| 黄金回放 | 与 Phase 0 基线相比 14/37 个文件有差异，全部属于登记类别（逐行归一化核对：39 行文本变化 + 5 个 `actions.json` 只新增 `ui/refresh`，无法解释的 0 行）：报告/交接里自动单位处统一为共享写法（如 `0.99 GiB` → `1,015.81 MiB`、`0.00 MiB` → `0 B`）；区块状态「已跳过」→「未运行」；「影响离线使用及恢复速度」→「与」。分析层输出逐字节不变 |
+| 界面验证 | 预览服务 + 内置浏览器：11 个路由全部渲染、控制台 0 错误、服务端 0 错误；6 个共享模块在 CSP `'self'` 下以 200 加载；区块状态显示「完成」、Agent 状态「正常」；执行记录页「回滚」按钮与后端 `canRollback` 逐条一致（3 条）；建议页按钮动词来自元数据 |
+| 新基线 | 原基线改名为 `baseline-p0` 保留；以 Phase 1 结果重新生成 `baseline`，Phase 2 起要求与之逐字节一致 |
+
+过程记录：这个 shell 环境里 heredoc 会吞掉反斜杠，`sed -i` 会把 CRLF 文件改成 LF，`grep -c $'\r$'` 统计行尾不可靠。含反斜杠的修改改用编辑工具或写成脚本文件；行尾核对用逐字节计数。仓库 `core.autocrlf=true`，提交内容不受工作区行尾影响；逐字节核对，本阶段改动与新增的文件里没有混合换行（被 `sed -i` 改成 LF 的 `web/app.js` 与出现混合的 `tests/autofix.test.js` 已统一回 CRLF，其余文件保持各自原有行尾）。
+
+下一步：Phase 2 后端分层（清空架构棘轮的 6 条已知违规）。
 
 ## 附录 A：问题 → 阶段对照
 
@@ -495,4 +513,4 @@ Phase 5 依赖 Phase 1 的 `web/shared` 与 API 新字段；之后它只改 `web
 
 **现在**：写 def（`catalog.js`）→ `analysis.js ACTION_RISK` 加一行 →（若对应空间目标）`TARGET_ACTION` 加一行 → `autofix.js POLICY` 加一行 → `rules/skipReasons.js` TRAITS 视情况加 → 前端 `QUICK`/`RESCAN_HINT`/`actionButtonLabel` 视前缀改 →（若可永久删除）`PURGEABLE` 与前端兜底清单各加一处 → 依赖同步测试发现遗漏。
 
-**4.0 之后**：在 `actions/defs/<族>.js` 写一个完整 def（含 `affects/autofix/traits/ui/purgeable`）→ 注册表加载时自检 → 分析层建议里引用 `actionId`。其余全部推导。
+**Phase 1 之后**：在 `src/rules/actionMeta.js` 加一行元数据（类型、风险、清理级、`ui`、`refresh`、`traits`、`autofix`、`purgeable`）+ 在动作目录写行为定义（Phase 3 后是 `actions/defs/<族>.js`）→ 注册表加载时配对自检 → 分析层建议里引用 `actionId`。其余全部推导，漏写任何一边服务都起不来。

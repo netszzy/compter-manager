@@ -1,0 +1,5 @@
+{
+  "type": "module",
+  "private": true,
+  "description": "web/ 下的 .js 按 ES 模块解析：浏览器直接 import，后端经 require(esm) 引用 web/shared/（Node >= 22.12）"
+}

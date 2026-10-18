@@ -296,7 +296,8 @@ test.describe('agents 夹具完整流程', () => {
     assert.equal(k.installs[1].removeCommand, `npm uninstall -g @moonshot-ai/kimi-code --prefix "${P('LA', 'pnpm', 'bin')}"`);
     const mi = k.issues.find(i => i.code === 'multiple-installs');
     assert.equal(mi.severity, 'medium');
-    assert.match(mi.detail, /原生 0\.36\.0/);
+    // 安装来源标签与分析层共用 web/shared/labels.js 的 MANAGER_LABEL
+    assert.match(mi.detail, /用户目录原生程序 0\.36\.0/);
     assert.match(mi.detail, /npm（prefix [^）]*pnpm[^）]*bin） 0\.22\.1/);
     const sh = k.issues.find(i => i.code === 'shadowed');
     assert.equal(sh.severity, 'low');

@@ -50,7 +50,8 @@ function parseExpect(dryRun) {
   let parsed;
   try { parsed = JSON.parse(raw); } catch { process.stderr.write('--expect 不是合法 JSON。\n'); process.exit(2); }
   if (!Array.isArray(parsed)) { process.stderr.write('--expect 必须是预演清单的 JSON 数组。\n'); process.exit(2); }
-  return parsed;
+  // 与本地服务同一个清洗（src/input.js）：只保留 { actionId, params }
+  return require('./input').normalizeExpect(parsed);
 }
 
 function validPhases(list) {

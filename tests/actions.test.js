@@ -178,15 +178,21 @@ async function wrapperFixture(dir) {
 
 // ---------- 目录与一致性 ----------
 
-test('listActions：28 个动作（2.0 新增 git.quarantine-marker、path.user-clean；3.4 新增进程结束与 AI 旧版本隔离）与分析层 id/风险一致，带可用性与实例', async () => {
+test('listActions：28 个动作（2.0 新增 git.quarantine-marker、path.user-clean；3.4 新增进程结束与 AI 旧版本隔离）元数据取自单表，带可用性与实例', async () => {
   const dir = await caseDir('list');
   const fx = await wrapperFixture(dir);
   const out = await A.listActions(fx.scan, clone(BASE_CONFIG));
   assert.equal(out.scanId, fx.scan.id);
   assert.equal(out.actions.length, 28);
-  const analysis = require('../src/analysis');
+  const AM = require('../src/rules/actionMeta');
   for (const a of out.actions) {
-    assert.equal(analysis.ACTION_RISK[a.id], a.risk, `风险不一致：${a.id}`);
+    const m = AM.get(a.id);
+    assert.ok(m, `元数据表里没有 ${a.id}`);
+    assert.deepEqual([a.kind, a.risk, a.tier, a.purgeable], [m.kind, m.risk, m.tier, m.purgeable], a.id);
+    // 前端只按下发的 ui/refresh 渲染按钮与重新巡检提示，不再按 id 前缀推断
+    assert.equal(typeof a.ui.verb, 'string', a.id);
+    assert.equal(typeof a.ui.quick, 'boolean', a.id);
+    assert.ok(Array.isArray(a.refresh), a.id);
     assert.equal(typeof a.available.ok, 'boolean', a.id);
   }
   const byId = new Map(out.actions.map(a => [a.id, a]));

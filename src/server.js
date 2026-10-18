@@ -34,6 +34,7 @@ const fsp = fs.promises;
 const path = require('path');
 const U = require('./util');
 const scanner = require('./scan');
+const { normalizeExpect } = require('./input');
 
 const APP_ID = 'compter-manager';
 const args = process.argv.slice(2);
@@ -57,16 +58,9 @@ function actions() {
 
 const jobs = new Map();
 let jobSeq = 0;
-// 「是否变更型」的真源是动作目录里的 kind（与 src/actions/index.js 的 NON_MUTATING_KINDS 同一份口径）。
-// 原先这里按 id 前缀再推一遍，新增动作时两份定义必然漂移。
-const NON_MUTATING_KINDS = new Set(['launch', 'export']);
+// 「是否变更型」只由动作注册表回答（类型登记在 src/rules/actionMeta.js）。注册表加载失败或动作未知时按变更型处理。
 function isMutating(actionId) {
-  const id = String(actionId || '');
-  try {
-    const def = require('./actions/catalog').get(id);
-    if (def) return !NON_MUTATING_KINDS.has(def.kind);
-  } catch { /* 目录读不到时退回保守判定 */ }
-  return !/^(launch|open|export|pane)\./.test(id);
+  try { return require('./actions/catalog').isMutating(String(actionId || '')); } catch { return true; }
 }
 
 function runningJobs() {
@@ -341,7 +335,7 @@ async function handleApi(req, res, url) {
     const io = { log: line => pushLine(job, line) };
     pbm.runPlaybook(pb.id, {
       dryRun, confirmText: String(body.confirmText || ''), io, signal: job.controller.signal,
-      expect: Array.isArray(body.expect) ? body.expect.filter(x => x && typeof x.actionId === 'string').map(x => ({ actionId: x.actionId, params: x.params && typeof x.params === 'object' ? x.params : {} })) : undefined,
+      expect: normalizeExpect(body.expect),
       onEvent: ev => { if (ev.type === 'phase') { job.phaseTitle = `复扫：${ev.title}`; pushLine(job, `复扫 ${ev.title}`); } },
     }).then(out => finishJob(job, out.aborted || out.items.some(x => ['failed', 'verify-failed', 'rejected', 'heal-failed'].includes(x.status)) ? 'failed' : 'succeeded', out))
       .catch(e => finishJob(job, 'failed', null, e));
@@ -369,7 +363,7 @@ async function handleApi(req, res, url) {
     const io = { log: line => pushLine(job, line) };
     F.runFix(level, {
       dryRun, confirmText: String(body.confirmText || ''), io, signal: job.controller.signal,
-      expect: Array.isArray(body.expect) ? body.expect.filter(x => x && typeof x.actionId === 'string').map(x => ({ actionId: x.actionId, params: x.params && typeof x.params === 'object' ? x.params : {} })) : undefined,
+      expect: normalizeExpect(body.expect),
       onEvent: ev => { if (ev.type === 'phase') { job.phaseTitle = `复扫：${ev.title}`; pushLine(job, `复扫 ${ev.title}`); } },
     }).then(out => finishJob(job, out.aborted || out.items.some(x => ['failed', 'verify-failed', 'rejected', 'heal-failed'].includes(x.status)) ? 'failed' : 'succeeded', out))
       .catch(e => finishJob(job, 'failed', null, e));

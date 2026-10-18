@@ -80,7 +80,7 @@ function renderProtectList(scan, config, generatedAt) {
   } else {
     out.push('本次未能确认盘符到物理盘的映射；请勿假设不同盘符就是不同物理盘。', '');
   }
-  out.push(`> ${backupIdentity && backupIdentity.note || '同盘分区互相复制不能抵御物理盘故障'}。`, '');
+  out.push(`> ${backupIdentity && backupIdentity.note || require('../../web/shared/copy.js').SAME_DISK_NOT_BACKUP}。`, '');
   out.push('---', '', '同卷改名隔离不会释放该盘空间；备份应落在不同物理盘上。', '');
   return out.join('\n');
 }

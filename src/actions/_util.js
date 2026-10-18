@@ -5,8 +5,8 @@ const fsp = require('fs').promises;
 const path = require('path');
 const U = require('../util');
 
-// 与 util.runShim 的校验保持一致，提前在计划阶段给出中文原因，而不是执行时才抛异常。
-const SHIM_SAFE_ARG = /^[A-Za-z0-9_.:=\/\\@+,-]+$/;
+// 与 util.runShim 用同一个正则（util.SAFE_ARG），提前在计划阶段给出中文原因，而不是执行时才抛异常。
+const SHIM_SAFE_ARG = U.SAFE_ARG;
 
 const sec = (scan, id) => (scan && scan.sections && scan.sections[id] && scan.sections[id].data) || null;
 const arr = v => (Array.isArray(v) ? v : []);
@@ -36,11 +36,8 @@ const configTarget = (config, id) => arr(config && config.spaceTargets).find(t =
 
 const pc = (name, ok, detail, blocking = true) => ({ name, ok: !!ok, detail: String(detail == null ? '' : detail), blocking });
 
-function fmtBytes(b) {
-  if (b == null || !Number.isFinite(Number(b))) return '未知';
-  if (Number(b) >= U.GiB) return `${U.toGiB(b)} GiB`;
-  return `${U.toMiB(b)} MiB`;
-}
+// 计划与核验文本里的大小：共享的自动单位写法，与界面一致
+const fmtBytes = require('../../web/shared/format.js').formatBytes;
 
 const samePath = (a, b) => !!a && !!b && U.norm(a) === U.norm(b);
 const uniqPaths = list => {

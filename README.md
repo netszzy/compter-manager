@@ -113,14 +113,16 @@ config/audit.config.json   可调配置（Agent 列表、项目根、缓存目�
 src/schema.js              schema 1 内存迁移；不回写旧 runs
 src/incremental.js         卷静默 / TTL / configHash 复用谓词
 src/collectors/            七个只读采集器（含 health 硬件健康与 AI 数据元数据 aiData）+ fsmeasure（实际占用测量）
-src/rules/                 只读规则层：pathguard/cleanRules/assess、diskPolicy、knownItems、presence、aiData、battery
+src/rules/                 只读规则层：pathguard/cleanRules/assess、diskPolicy、knownItems、presence、aiData、battery；actionMeta（动作元数据单表）
 src/elevated.js            单一只读 UAC 路径（仅 reliability.ps1）
 src/analysis.js            发现、分级、下一步建议
 src/report.js              报告与交接说明
 src/actions/               动作目录、计划/执行/回滚生命周期、保护闸门、隔离、进程结束（process.js）
 src/autofix.js             一键修复：级别、挑选、执行后复扫与自愈回滚、修复报告
 src/history.js             runs/history.jsonl 历史趋势
-src/server.js  web/        本地服务与窗口前端
+src/server.js  web/        本地服务与窗口前端（web/app.js 为 ES 模块）
+web/shared/                前后端共用的格式、测量判定、标签、确认短语、趋势指标与区块表（单一来源）
+src/input.js               CLI 与本地服务共用的入参清洗
 docs/MOLE-3.3.md           Mole 0.14.0 findings 04–14 的只读整合台账与取舍
 docs/MOLE-3.4-repair.md    Mole 可修复机制再梳理、进程结束与 AI 旧版本隔离的边界
 runs/  logs/  reports/     巡检产物、执行日志、导出（运行时生成）

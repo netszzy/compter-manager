@@ -6,25 +6,9 @@
 
 const TRAITS_DEFAULT = { writesDisk: false, needsIdle: null, requiresAdmin: false };
 
-// 按动作 id 精确标注；kind 只作兜底，避免"忘了标"就默认安全。
-const TRAITS = {
-  'cache.npm-clean': { writesDisk: true, needsIdle: 'installer' },
-  'cache.pip-purge': { writesDisk: true, needsIdle: 'installer' },
-  'cache.uv-prune': { writesDisk: true, needsIdle: 'installer' },
-  'cache.pnpm-prune': { writesDisk: true, needsIdle: 'packageManager' },
-  'build.quarantine': { writesDisk: true },
-  'codex.quarantine-old': { writesDisk: true },
-  'ai.quarantine-old': { writesDisk: true },
-  'git.quarantine-marker': { writesDisk: true },
-  'entry.quarantine-wrapper': { writesDisk: true },
-  'entry.quarantine-shadowed': { writesDisk: true },
-  'quarantine.purge': { writesDisk: true },
-  'path.user-clean': { writesDisk: true },
-  'entry.reinstall': { writesDisk: true, needsIdle: 'installer' },
-  'entry.remove-duplicate': { writesDisk: true, needsIdle: 'installer' },
-  'tools.install-wiztree': { writesDisk: true, needsIdle: 'installer' },
-  'tools.install-procexp': { writesDisk: true, needsIdle: 'installer' },
-};
+// 每个已登记动作的写盘与待空闲特征在 src/rules/actionMeta.js（traits 字段）；这里只对未登记的 id 按 kind 兜底，
+// 避免"忘了登记"就默认安全。
+const AM = require('./actionMeta');
 
 const SKIP = {
   notNeeded: { zh: '现场已经没有这个项目', advice: '不必处理；若下次巡检复现再看' },
@@ -62,9 +46,9 @@ const ACTION_RULE = {
 const ADMIN_RULE_IDS = new Set(RULES.filter(r => r.requiresAdmin).map(r => r.id));
 
 function traitsOf(actionId, kind, extra = null) {
-  const t = TRAITS[actionId] || null;
-  const base = { ...TRAITS_DEFAULT, ...(t || {}), ...(extra || {}) };
-  if (!t) {
+  const m = AM.get(actionId);
+  const base = { ...TRAITS_DEFAULT, ...(m ? m.traits : {}), ...(extra || {}) };
+  if (!m) {
     // 兜底：隔离/清理/安装类默认视为会写盘，宁可多提示一次，也不要把写盘动作当无害操作
     if (kind === 'cleanup' || kind === 'uninstall' || kind === 'install' || kind === 'purge') base.writesDisk = true;
     if (/quarantine|purge|cache/.test(String(actionId))) base.writesDisk = true;
@@ -118,4 +102,4 @@ function deferCode({ def, availableFalse, level, itemLevel }) {
   return 'notRecommended';
 }
 
-module.exports = { TRAITS, TRAITS_DEFAULT, SKIP, STATUS_CODE, traitsOf, codeFromChecks, classify, deferCode };
+module.exports = { TRAITS_DEFAULT, SKIP, STATUS_CODE, traitsOf, codeFromChecks, classify, deferCode };

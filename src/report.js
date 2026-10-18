@@ -21,8 +21,9 @@ const CHAPTERS = [
 ];
 // 存储感知说明不在配置里（不是工具清单的一部分），沿用源报告引用的官方页面。
 const STORAGE_SENSE_DOC = 'https://support.microsoft.com/en-us/windows/experience/storage-filemanagement/manage-drive-space-with-storage-sense';
-const STATUS_LABEL = { ok: '完成', partial: '部分完成', error: '失败', skipped: '已跳过', missing: '缺失' };
-const SEVERITY_LABEL = { high: '高', medium: '中', low: '低', info: '提示' };
+const { SECTION_STATUS_LABEL: STATUS_LABEL, SEVERITY_LABEL } = require('../web/shared/labels.js');
+const { formatBytes } = require('../web/shared/format.js');
+const { CACHE_NOT_BACKUP } = require('../web/shared/copy.js');
 const CATEGORY_LABEL = {
   'data-risk': '数据风险', entry: '入口', space: '空间', process: '进程', tooling: '工具', environment: '环境', coverage: '覆盖限制', hardware: '硬件',
 };
@@ -40,8 +41,8 @@ const gib = b => (isNum(b) ? fmtNum(U.toGiB(b)) : '未知');
 const mib = b => (isNum(b) ? fmtNum(U.toMiB(b)) : '未知');
 const pad2 = n => String(n).padStart(2, '0');
 const uniq = list => [...new Set(list.filter(Boolean))];
-// 小于 100 MiB 用 MiB 显示，避免附加 Worktree 显示成 0.00 GiB。
-const sizeAuto = b => (!isNum(b) ? null : b < 100 * U.MiB ? fmtMiB(b) : fmtGiB(b));
+// 自动单位（共享的 formatBytes）：小于 1 GiB 用 MiB/KiB，附加 Worktree 不会显示成 0.00 GiB。
+const sizeAuto = b => (!isNum(b) ? null : formatBytes(b));
 
 // 分析层文案里的 Windows 路径包成行内代码：标准 Markdown 会把 `\.`、`\@` 当转义吃掉反斜杠。
 // 中间目录段允许空格（Program Files）；最后一段只有一直到行尾且都是 ASCII 时才允许空格，避免吞掉路径后的说明文字。
@@ -405,7 +406,7 @@ function healthPart(scan, a) {
 
 // ---------- 三、Agent 安装与实际入口 ----------
 
-const aiSize = b => (!isNum(b) ? '未知' : b < U.GiB ? `${fmtNum(U.toMiB(b))} MiB` : `${fmtNum(U.toGiB(b))} GiB`);
+const aiSize = b => (!isNum(b) ? '未知' : formatBytes(b));
 
 function aiPart(ai) {
   const out = ['### 5. AI 数据治理（只读）', ''];
@@ -846,7 +847,7 @@ function chSpace(scan, a) {
       for (const x of na) out.push(`- ${mdText(x)}`);
       out.push('');
     }
-    out.push('缓存不是备份；清理后可能需要重新下载，影响离线使用及恢复速度。', '');
+    out.push(`${CACHE_NOT_BACKUP}。`, '');
   }
   return out;
 }

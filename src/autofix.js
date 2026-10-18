@@ -5,7 +5,7 @@
 // 安全边界（代码层强制，不靠配置）：
 //   - 卸载、安装、缓存清理、永久删除、改注册表/环境变量/服务 —— kind 为 install/uninstall/cleanup/purge/env —— 永远是 manual，
 //     不论配置或级别如何都不进自动批次，只列入「需要你决定」；
-//   - 风险为 high 的动作永远是 manual；没有登记在 POLICY 里的动作一律 manual；
+//   - 风险为 high 的动作永远是 manual；元数据表里没有 autofix 策略的动作一律 manual；
 //   - 每个动作仍走 计划 → 指纹复核 → 保护闸门 → 互斥锁 → 执行 → 核验 → 可回滚 的同一条链（src/actions/index.js），这里不绕过任何一步；
 //   - 非预演执行必须带预演清单（expect 数组）：单项确认短语由批次代填，所以"看过计划"这一步不能省。
 
@@ -15,10 +15,11 @@ const U = require('./util');
 const defaultScanner = require('./scan');
 const defaultActions = require('./actions');
 const SK = require('./rules/skipReasons');
+const AM = require('./rules/actionMeta');
 
 const LEVELS = ['off', 'safe', 'standard', 'aggressive'];
-const LEVEL_TITLE = { off: '关闭', safe: '安全', standard: '标准', aggressive: '激进', manual: '逐项确认' };
-const CONFIRM = { safe: '执行安全修复', standard: '执行标准修复', aggressive: '执行激进修复' };
+const LEVEL_TITLE = require('../web/shared/labels.js').FIX_LEVEL_TITLE;
+const CONFIRM = require('../web/shared/phrases.js').FIX_CONFIRM;
 const LEVEL_SUMMARY = {
   off: '不做任何自动修复，只列出可修复项。',
   safe: '只做推荐建议里风险为无/低的隔离与导出（与「安全优化」预案相同的范围）。',
@@ -28,33 +29,15 @@ const LEVEL_SUMMARY = {
 // 这些类型永远需要逐项确认，任何级别都不进自动批次。
 const MANUAL_KINDS = new Set(['install', 'uninstall', 'cleanup', 'purge', 'env', 'registry', 'service', 'process']);
 
-// 动作 → 级别、理由、回滚方式、执行后要复扫的阶段。没有登记的动作一律 manual。
-const POLICY = {
-  'export.protect-list': { level: 'safe', why: '只在本工具 reports/ 目录新写一份清单，不改动系统', rollback: '无需回滚（只新增报告文件）', rescan: [] },
-  'export.report': { level: 'safe', why: '只在本工具 reports/ 目录写报告', rollback: '无需回滚（只新增报告文件）', rescan: [] },
-  'entry.quarantine-wrapper': { level: 'safe', why: '目标已不存在的包装器原地改名，文件内容不变，本来就不能用', rollback: '改回原名（回滚 <执行ID前6位>）', rescan: ['agents'] },
-  'entry.quarantine-shadowed': { level: 'safe', why: '只改名指向更旧版本、且没被其他入口引用的包装器，包文件不动', rollback: '改回原名（回滚 <执行ID前6位>）', rescan: ['agents'] },
-  'build.quarantine': { level: 'standard', why: '移到同卷、仓库外的隔离容器，可完整回滚、不留未跟踪内容；但下次构建要全量重建，所以不进安全级', rollback: '移回原位置（回滚 <执行ID前6位>）；原位置被新目录占用时拒绝', rescan: ['git'] },
-  'codex.quarantine-old': { level: 'standard', why: '旧版本目录移到同卷隔离容器，保留当前版与上一版，可完整回滚；但会让固定引用旧版本路径的脚本失效', rollback: '移回原位置（回滚 <执行ID前6位>）', rescan: ['agents'] },
-  'git.quarantine-marker': { level: 'standard', why: 'Git 不认的 .git 标记原地改名，内容一字不动、可回滚；来历不明（可能是损坏仓库的残留），所以不进安全级', rollback: '改回 .git（回滚 <执行ID前6位>）；原位置出现新 .git 时拒绝', rescan: ['git'] },
-  'entry.reinstall': { level: 'manual', why: '安装软件：需要联网下载，回滚要靠卸载', rollback: 'npm uninstall -g（不是原地恢复）' },
-  'entry.remove-duplicate': { level: 'manual', why: '卸载软件：回滚只能重新下载安装原版本', rollback: '按原版本重装（需联网）' },
-  'cache.npm-clean': { level: 'manual', why: '清理缓存：可重新下载，但不能逐字节恢复', rollback: '不可回滚（重新下载）' },
-  'cache.pip-purge': { level: 'manual', why: '清理缓存：可重新下载，但不能逐字节恢复', rollback: '不可回滚（重新下载）' },
-  'cache.uv-prune': { level: 'manual', why: '清理缓存：不可回滚', rollback: '不可回滚（重新下载）' },
-  'cache.pnpm-prune': { level: 'manual', why: '清理缓存：不可回滚', rollback: '不可回滚（重新下载）' },
-  'quarantine.purge': { level: 'manual', why: '永久删除：无法恢复', rollback: '不可回滚' },
-  'tools.install-wiztree': { level: 'manual', why: '安装软件', rollback: 'winget uninstall' },
-  'tools.install-procexp': { level: 'manual', why: '安装软件', rollback: 'winget uninstall' },
-  'path.user-clean': { level: 'manual', why: '修改注册表中的用户环境变量（HKCU\\Environment\\Path）：先导出备份、可写回，但属于改系统设置', rollback: '写回原值（回滚 <执行ID前6位>）；期间被改过则拒绝' },
-};
+// 每个动作的级别、理由、回滚方式与核验复扫阶段登记在 src/rules/actionMeta.js 的 autofix 字段，
+// 注册表加载时并入动作定义（def.autofix）；没有登记的动作一律 manual。
 
 const rank = l => LEVELS.indexOf(l);
 
 /** 动作的修复级别（代码层的硬规则优先于登记表）。 */
 function levelOf(def) {
   if (!def) return { level: 'manual', why: '动作目录里没有这个动作', rollback: '-', rescan: [] };
-  const p = POLICY[def.id];
+  const p = def.autofix || null;
   if (MANUAL_KINDS.has(def.kind)) return { level: 'manual', why: (p && p.why) || `属于「${def.kind}」类，必须逐项确认`, rollback: (p && p.rollback) || '见计划', rescan: [] };
   if (def.risk === 'high') return { level: 'manual', why: '高风险动作必须逐项确认', rollback: (p && p.rollback) || '见计划', rescan: [] };
   if (!p) return { level: 'manual', why: '没有登记自动修复策略的动作一律逐项确认', rollback: '见计划', rescan: [] };
@@ -66,6 +49,8 @@ function levelOf(def) {
 
 // 按条目的例外（优先于动作级别）：Next.js 的 .next 可能被运行中的服务直接读取。服务的 node.exe 不在 .next 里，
 // 「没有进程从该目录运行」看不到它；按命令行查引用也只是尽力而为，所以任何级别都不自动隔离，只能逐项确认。
+// .next 例外沿用构建目录隔离登记的回滚说明（元数据表是唯一来源）
+const buildQuarantineRollback = () => AM.get('build.quarantine').autofix.rollback;
 const NEXT_BUILD_WHY = 'Next.js 的 .next 可能被运行中的服务直接读取，预检不能可靠判断服务是否在用，必须逐项确认';
 function itemOverride(def, params, scan) {
   if (!def || def.id !== 'build.quarantine') return null;
@@ -75,7 +60,7 @@ function itemOverride(def, params, scan) {
   // 巡检里有类型就按类型；没有（例如旧调用方没传巡检）按目录名兜底
   const isNext = bd ? bd.kind === 'next-build' : path.basename(p).toLowerCase() === '.next';
   if (!isNext) return null;
-  return { level: 'manual', why: NEXT_BUILD_WHY, rollback: POLICY['build.quarantine'].rollback, rescan: [] };
+  return { level: 'manual', why: NEXT_BUILD_WHY, rollback: buildQuarantineRollback(), rescan: [] };
 }
 
 function normalizeLevel(v, fallback = 'safe') {
@@ -105,7 +90,7 @@ function policyTable(defs) {
     // 按条目的例外单列一行，CLI / 界面的分级表里能看到
     if (d.id === 'build.quarantine') {
       rows.push({ actionId: d.id, title: `${d.title}（Next.js 的 .next）`, kind: d.kind, risk: d.risk, level: 'manual', levelTitle: LEVEL_TITLE.manual,
-        why: NEXT_BUILD_WHY, rollback: POLICY['build.quarantine'].rollback, exception: 'next-build' });
+        why: NEXT_BUILD_WHY, rollback: buildQuarantineRollback(), exception: 'next-build' });
     }
   }
   return rows;
@@ -334,10 +319,7 @@ function groupSkips(items = [], deferred = []) {
   return [...g.values()].sort((a, b) => b.count - a.count);
 }
 
-const STATUS = {
-  succeeded: '成功（已复扫核验）', failed: '失败', 'verify-failed': '核验未通过', healed: '已自愈回滚', 'heal-failed': '自动回滚失败',
-  'skipped-blocked': '跳过（有阻断项）', 'skipped-error': '跳过（计划失败）', 'skipped-aborted': '未执行（本批已停止）', rejected: '被拒绝（未改动）', planned: '未执行',
-};
+const STATUS = require('../web/shared/labels.js').FIX_ITEM_STATUS_LABEL;
 
 function renderReport(r) {
   const L = [];
@@ -402,4 +384,4 @@ function levels() {
   return LEVELS.map(id => ({ id, title: LEVEL_TITLE[id], summary: LEVEL_SUMMARY[id], confirmPhrase: CONFIRM[id] || null }));
 }
 
-module.exports = { itemOverride, groupSkips, NEXT_BUILD_WHY, expectKey, LEVELS, LEVEL_TITLE, CONFIRM, MANUAL_KINDS, POLICY, levelOf, admits, select, regressions, policyTable, runFix, renderReport, levels, configLevel, normalizeLevel };
+module.exports = { itemOverride, groupSkips, NEXT_BUILD_WHY, expectKey, LEVELS, LEVEL_TITLE, CONFIRM, MANUAL_KINDS, levelOf, admits, select, regressions, policyTable, runFix, renderReport, levels, configLevel, normalizeLevel };

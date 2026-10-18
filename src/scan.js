@@ -6,18 +6,12 @@ const fsp = require('fs').promises;
 const U = require('./util');
 
 // 提权可靠性采集的逐字确认短语：唯一的真源在编排层，CLI 与服务端只是把它转交进来。
-const ELEVATED_CONFIRM = '采集磁盘可靠性计数';
+const ELEVATED_CONFIRM = require('../web/shared/phrases.js').ELEVATED_RELIABILITY_CONFIRM;
 
-// 阶段顺序即工作流顺序：进程快照尽早采样，重 IO 的 git/space 放最后。
-const PHASES = [
-  { id: 'system', title: '系统与磁盘', module: './collectors/system' },
-  { id: 'processes', title: '进程与启动项', module: './collectors/processes' },
-  { id: 'devenv', title: '开发环境', module: './collectors/devenv' },
-  { id: 'agents', title: 'Agent 安装与入口', module: './collectors/agents' },
-  { id: 'git', title: '项目、Git 与 Worktree', module: './collectors/git' },
-  { id: 'space', title: '缓存与空间', module: './collectors/space' },
-  { id: 'health', title: '硬件健康', module: './collectors/health' },
-];
+// 阶段顺序即工作流顺序（进程快照尽早采样，重 IO 的 git/space 放最后），id 与标题以共享的区块表为准；
+// 每个区块的采集器是 collectors/<id>.js。
+const PHASES = require('../web/shared/sections.js').SECTIONS
+  .map(s => ({ id: s.id, title: s.title, module: `./collectors/${s.id}` }));
 
 async function listRuns() {
   let names = [];

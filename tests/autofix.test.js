@@ -31,11 +31,10 @@ test('levelOf：卸载/安装/清理/永久删除/改 PATH 永远逐项确认，
     'quarantine.purge': 'manual', 'path.user-clean': 'manual', 'tools.install-wiztree': 'manual',
   };
   for (const [id, lv] of Object.entries(expect)) assert.equal(F.levelOf(DEFS.get(id)).level, lv, id);
-  // 即使有人把登记表改成 safe，卸载/清理/改 PATH 也不会进自动批次
+  // 即使动作定义上的 autofix 被改成 safe（绕过元数据表自检），卸载/清理/改 PATH/永久删除也不会进自动批次
   for (const id of ['cache.npm-clean', 'entry.remove-duplicate', 'path.user-clean', 'quarantine.purge']) {
-    const saved = F.POLICY[id];
-    F.POLICY[id] = { level: 'safe', why: 'tampered', rollback: 'x', rescan: [] };
-    try { assert.equal(F.levelOf(DEFS.get(id)).level, 'manual', id); } finally { F.POLICY[id] = saved; }
+    const tampered = { ...DEFS.get(id), autofix: { level: 'safe', why: 'tampered', rollback: 'x', rescan: [] } };
+    assert.equal(F.levelOf(tampered).level, 'manual', id);
   }
   assert.equal(F.levelOf({ id: 'x.fake', kind: 'quarantine', risk: 'low', rollback() {} }).level, 'manual', '未登记的动作逐项确认');
   assert.equal(F.levelOf(null).level, 'manual');

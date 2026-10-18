@@ -25,6 +25,12 @@
 - `kind:'quarantine'` 的 AI 旧版本隔离仍走同卷移动 + 回滚；`ai.quarantine-old` 已纳入 `PURGEABLE`，永久删除仍需独立确认。
 - 任何动作都不得结束本工具自身、父进程或子进程；进程动作不得请求/持久化 `Win32_Process.CommandLine`。
 
+### 0.2 单一来源（4.0 起）
+
+- 前后端共用的写法与词表只在 `web/shared/` 定义（ES 模块，浏览器直接 `import`，后端 `require(esm)`，需 Node ≥ 22.12）：`sections.js`（七个区块的 id/标题与顺序）、`format.js`（自动单位 `formatBytes` 与固定单位 `formatGiB/formatMiB`，每种写法一个实现）、`measure.js`（已知/下界/未知/不存在/未采集的判定）、`labels.js`（按语境分表的状态词、严重度、风险、计划任务状态、安装来源、构建目录类型）、`phrases.js`（固定确认短语与 `rollbackPhrase`）、`metrics.js`（趋势指标表）、`copy.js`（逐字复用的边界声明）。共享模块不得引用任何模块、不得有顶层 `await`。
+- 动作元数据只在 `src/rules/actionMeta.js`（见第 5 节）。
+- 依赖方向由 `tests/architecture.test.js` 检查（分层见 `docs/refactor-4.0-plan.md` 4.1 节）。
+
 ## 1. 采集器接口
 
 ```js
@@ -385,11 +391,25 @@ Suggestion = {
 
 所有会改变系统的事只能通过这里，并且只能由**用户在窗口里确认**触发。
 
+4.0 起动作分两半登记，注册表（`src/actions/catalog.js`）加载时按 id 配对并自检，任何不一致都拒绝加载（服务与 CLI 起不来）：
+
+- **元数据**只写在 `src/rules/actionMeta.js`（纯数据）：类型、风险、清理级、界面提示、刷新阶段、写盘特征、可否永久删除、一键修复策略。分析层、一键修复、服务端、前端（经 `/api/actions`）都从这里推导；未登记的动作按高风险、变更型、逐项确认处理。
+- **行为**写在 `catalog.js` 的定义里，定义里**不得**再写 `kind/risk/tier/ui/refresh/purgeable/traits/autofix`。
+
 ```ts
-ActionDef = {
-  id: string, title: string, suggestion: string, tier: 'A'|'B'|'C'|null,
-  kind: 'launch'|'export'|'quarantine'|'restore'|'cleanup'|'install'|'uninstall'|'purge'|'env'|'process',   // env（2.0）：改用户级环境变量；process（3.4）：结束进程，高风险、不可回滚、不进自动批次
+ActionMeta = {                           // src/rules/actionMeta.js，一行一个动作
+  kind: 'launch'|'export'|'quarantine'|'cleanup'|'install'|'uninstall'|'purge'|'env'|'process',   // env（2.0）：改用户级环境变量；process（3.4）：结束进程，高风险、不可回滚、不进自动批次
   risk: 'none'|'low'|'medium'|'high',
+  tier: 'A'|'B'|'C'|null,
+  ui: { verb: string, quick: boolean },  // quick=true 时界面跳过计划抽屉直接执行，只允许 launch/export
+  refresh: SectionId[],                  // 执行后界面提示「重新巡检」的区块（数据会因它变化的区块）
+  purgeable: boolean,                    // 隔离目录可在执行记录页「永久删除」，只允许 quarantine
+  traits: { writesDisk: boolean, needsIdle: null|'installer'|'packageManager' },
+  autofix: null | { level: 'safe'|'standard'|'manual', why: string, rollback: string,
+                    rescan: SectionId[] }   // 一键修复逐项执行后为发现副作用而复扫的区块；与 refresh 语义不同，不能合并
+}
+ActionDef = {                            // 行为；注册表加载后并入上面的元数据字段
+  id: string, title: string, suggestion: string,
   guard?: 'invalid-git-marker',          // 2.0：用专用闸门 assertInvalidGitMarker 代替 assertMutable（执行与回滚都用）
   available(scan, config, params) → { ok: boolean, reason: string|null },
   plan(env, params) → Promise<PlanBody>,          // 只读：重新做前置检查
@@ -415,10 +435,10 @@ Plan = PlanBody & { planId, actionId, params, createdAt, expiresAt, fingerprint,
 生命周期（`src/actions/index.js`）：
 1. `createPlan(actionId, params)`：校验 `available`，调用 `plan`，计算 `fingerprint = hash({targets, commands, actionId, params})`，存内存并写 `logs/actions/plans/<planId>.json`（含 `actionId`、`title`，服务端据此判断是否变更型）。计划一次性：执行成功、漂移、过期即作废；服务重启后内存计划失效，需重新生成。
 2. `executePlan(planId, confirmText, io)`：计划存在且未过期 → 确认短语严格相等 → **先取全局互斥**（进程内标志 + `logs/actions/.lock`，pid 不存在或超过 3 小时视为陈旧）→ 重新 `plan` 并比对 fingerprint（不一致：「现场已变化，请重新生成计划」）→ 无 blocking 前置失败 → 逐目标 `guard.assertMutable`（`kind:'process'` 的目标 `path` 为 null，跳过路径闸门，由 `process.js` 的保护规则把关）→ 写执行记录 `logs/actions/<execId>.json`（started）→ `execute` → `verify` → 写最终记录；`finally` 释放锁。执行开始前的拒绝抛带 code 的 Error（NO_PLAN / EXPIRED / CONFIRM_MISMATCH / UNAVAILABLE / DRIFT / BLOCKED / GUARD_REJECTED / BUSY），不留执行记录。launch/export 类不取锁。
-3. `rollback(execId, confirmText, io)`：确认短语「回滚 <execId 前 6 位>」；对带 `undo` 且状态为 succeeded / verify-failed / failed 的记录有效（半途失败的隔离也要能恢复）；返回 `{ok, summary}`。
-4. `history()` / `getExecution(execId)`：读取执行记录。
+3. `rollback(execId, confirmText, io)`：确认短语「回滚 <execId 前 6 位>」（`web/shared/phrases.js` 的 `rollbackPhrase`）；是否可回滚由 `rollbackBlocker(rec)` 一处判断：带 `undo`、状态为 succeeded / verify-failed / failed（半途失败的隔离也要能恢复）、未回滚、未（部分）永久删除、动作支持回滚；返回 `{ok, summary}`。
+4. `history()` / `getExecution(execId)`：读取执行记录。4.0 起 `history()` 的每条结果附带计算字段 `canRollback: boolean`（与 `rollbackBlocker` 同一判断，不写回记录文件），界面据此显示「回滚」按钮。
 
-`listActions(scan, config)` 返回 `{ scanId, generatedAt, actions: [{ id, title, suggestion, tier, kind, risk, paramsSpec, requiresConfirm, rollbackable, available: {ok, reason}, instances: [{ params, available, confirmPhrase }] }] }`。
+`listActions(scan, config)` 返回 `{ scanId, generatedAt, actions: [{ id, title, suggestion, tier, kind, risk, paramsSpec, requiresConfirm, rollbackable, purgeable, ui: {verb, quick}, refresh: SectionId[], available: {ok, reason}, instances: [{ params, available, confirmPhrase }] }] }`。`ui`、`refresh`、`purgeable` 来自动作元数据表（4.0）。
 
 执行记录字段：`id/execId, planId, actionId, title, kind, risk, tier, params, scanId, status（started/succeeded/failed/verify-failed）, startedAt, finishedAt, durationMs, summary, error, details, verify{ok,checks}, undo, freedBytes, plan（快照）, lines[{t,text}]（≤5000）, rollback{status,ok,summary,...}, rolledBack, purged, purgeRemoved, purgedBy, purgedAt`。
 

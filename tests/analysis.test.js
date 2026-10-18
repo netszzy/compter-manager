@@ -264,7 +264,12 @@ test('建议里的动作 id 与参数必须被动作目录接受，可用性判�
     assert.ok(def, `动作目录里没有 ${x.actionId}`);
     assert.doesNotThrow(() => def.normalize(x.params), `${x.actionId} 参数 ${JSON.stringify(x.params)}`);
     assert.equal(C.checkAvailable(x.actionId, x.params, s, config).ok, x.available, `${x.actionId} 可用性不一致`);
-    assert.equal(A.ACTION_RISK[x.actionId], def.risk, `${x.actionId} 风险不一致`);
+  }
+  // 建议的整体风险 = 其动作在注册表里的最高风险（没有动作时为 none）
+  const RISKS = ['none', 'low', 'medium', 'high'];
+  for (const sug of a.suggestions) {
+    const max = (sug.actions || []).reduce((r, x) => Math.max(r, RISKS.indexOf(C.get(x.actionId).risk)), 0);
+    assert.equal(sug.risk, RISKS[max], `${sug.id} 的风险`);
   }
 });
 

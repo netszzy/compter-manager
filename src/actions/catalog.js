@@ -14,6 +14,7 @@ const { walk } = require('./_measure');
 const guard = require('./guard');
 const P = require('./process');
 const AI = require('../rules/aiData');
+const AM = require('../rules/actionMeta');
 const AID = require('../collectors/aiData');
 
 const MIN = 60 * 1000;
@@ -161,7 +162,7 @@ function exeLaunchDef({ id, title, toolId, suggestion, keep, impact, uacNote }) 
     return firstExisting([m && m.path, ...H.arr(c.exe).map(U.expandPath)]);
   };
   return {
-    id, title, suggestion, tier: null, kind: 'launch', risk: 'none',
+    id, title, suggestion,
     paramsSpec: {}, normalize: () => ({}), instances: () => [{}],
     available(scan, config) {
       if (!H.configTool(config, toolId)) return no('配置中没有这个工具');
@@ -193,7 +194,7 @@ function exeLaunchDef({ id, title, toolId, suggestion, keep, impact, uacNote }) 
 
 function shellOpenDef({ id, title, suggestion, paramsSpec, normalize, instances, available, resolve, onDemand = false }) {
   return {
-    id, title, suggestion, tier: null, kind: 'launch', risk: 'none',
+    id, title, suggestion,
     paramsSpec, normalize, instances, available, onDemand,
     async plan(env, params) {
       const r = await resolve(env, params);
@@ -302,7 +303,7 @@ function cacheInfo(scan, config, targetId, partId) {
 
 function cacheDef(o) {
   return {
-    id: o.id, title: o.title, suggestion: o.suggestion, tier: o.tier, kind: 'cleanup', risk: 'medium',
+    id: o.id, title: o.title, suggestion: o.suggestion,
     paramsSpec: o.paramsSpec || {},
     normalize: o.normalize || (() => ({})),
     instances: o.instances || (() => [{}]),
@@ -349,7 +350,7 @@ function cacheDef(o) {
         impact: [
           ...o.impact(info),
           ...(hard ? [`约 ${H.fmtBytes(hard)} 仍被目录外硬链接引用，删除后这部分不会回收`] : []),
-          '缓存不是备份；清理后可能需要重新下载，影响离线使用与恢复速度',
+          require('../../web/shared/copy.js').CACHE_NOT_BACKUP,
         ],
         expectedGainBytes: info.bytes,
         backup: CACHE_BACKUP,
@@ -484,7 +485,7 @@ const DEFS = [];
 const def = d => (DEFS.push(d), d);
 
 def({
-  id: 'launch.version-center', title: '打开 Agent 版本中心', suggestion: 'reuse', tier: null, kind: 'launch', risk: 'none',
+  id: 'launch.version-center', title: '打开 Agent 版本中心', suggestion: 'reuse',
   paramsSpec: {}, normalize: () => ({}), instances: () => [{}],
   available(scan, config) {
     const t = H.configTool(config, 'version-center');
@@ -599,7 +600,7 @@ def(shellOpenDef({
 }));
 
 def({
-  id: 'export.report', title: '导出巡检报告与交接说明', suggestion: 'protect', tier: null, kind: 'export', risk: 'none',
+  id: 'export.report', title: '导出巡检报告与交接说明', suggestion: 'protect',
   paramsSpec: { scanId: '巡检 id（YYYYMMDD-HHmmss）' },
   normalize: scanIdParam,
   instances: scan => (scan && scan.id ? [{ scanId: scan.id }] : []),
@@ -638,7 +639,7 @@ def({
 });
 
 def({
-  id: 'export.protect-list', title: '导出必须保留清单', suggestion: 'protect', tier: null, kind: 'export', risk: 'none',
+  id: 'export.protect-list', title: '导出必须保留清单', suggestion: 'protect',
   paramsSpec: { scanId: '巡检 id（YYYYMMDD-HHmmss）' },
   normalize: scanIdParam,
   instances: scan => (scan && scan.id ? [{ scanId: scan.id }] : []),
@@ -667,7 +668,7 @@ def({
 });
 
 def({
-  id: 'pane.trial-checklist', title: '生成 Pane 试点清单并打开发布页', suggestion: 'pane', tier: null, kind: 'export', risk: 'none',
+  id: 'pane.trial-checklist', title: '生成 Pane 试点清单并打开发布页', suggestion: 'pane',
   paramsSpec: {}, normalize: () => ({}), instances: () => [{}],
   available: (scan, config) => (H.configTool(config, 'pane') ? OK : no('配置中没有 Pane')),
   async plan(env) {
@@ -722,7 +723,7 @@ async function renameResultChecks(renames) {
 }
 
 def({
-  id: 'entry.quarantine-wrapper', title: '隔离失效命令入口', suggestion: 'entry', tier: null, kind: 'quarantine', risk: 'low',
+  id: 'entry.quarantine-wrapper', title: '隔离失效命令入口', suggestion: 'entry',
   paramsSpec: { command: '命令名，如 gemini' },
   normalize: p => ({ command: pickCommand(p) }),
   instances: scan => {
@@ -853,7 +854,7 @@ function keptShadowed(config, command) {
 }
 
 def({
-  id: 'entry.quarantine-shadowed', title: '隔离被遮蔽的旧入口', suggestion: 'entry', tier: null, kind: 'quarantine', risk: 'low',
+  id: 'entry.quarantine-shadowed', title: '隔离被遮蔽的旧入口', suggestion: 'entry',
   paramsSpec: { command: '命令名，如 kimi' },
   normalize: p => ({ command: pickCommand(p) }),
   instances: scan => {
@@ -937,7 +938,7 @@ def({
 });
 
 def({
-  id: 'entry.reinstall', title: '重新安装 CLI', suggestion: 'entry', tier: null, kind: 'install', risk: 'medium',
+  id: 'entry.reinstall', title: '重新安装 CLI', suggestion: 'entry',
   paramsSpec: { command: '命令名（仅限配置 cliAgents 中带 reinstall 的命令）' },
   normalize: p => ({ command: pickCommand(p) }),
   instances: (scan, config) => H.arr(config && config.cliAgents).filter(a => a.reinstall).map(a => ({ command: a.command })),
@@ -1029,7 +1030,7 @@ def({
 });
 
 def({
-  id: 'entry.remove-duplicate', title: '移除重复安装', suggestion: 'entry-dup', tier: null, kind: 'uninstall', risk: 'medium',
+  id: 'entry.remove-duplicate', title: '移除重复安装', suggestion: 'entry-dup',
   paramsSpec: { command: '命令名', manager: 'pnpm 或 npm（仅限以非默认 prefix 安装的 npm 副本）', packageName: '包名' },
   normalize: p => {
     const command = pickCommand(p);
@@ -1172,7 +1173,7 @@ function findDupInstall(a, params) {
 }
 
 def(cacheDef({
-  id: 'cache.npm-clean', title: '清理 npm 内容缓存', suggestion: 'cache-a', tier: 'A', phrase: '清理 npm 内容缓存',
+  id: 'cache.npm-clean', title: '清理 npm 内容缓存', suggestion: 'cache-a', phrase: '清理 npm 内容缓存',
   targetIdOf: () => 'npm-cache', partId: 'npm-cacache', toolId: 'npm', toolName: 'npm', busyKind: 'npm', strict: true,
   summaryVerb: '执行 npm cache clean --force，删除',
   resolveExe: resolveNpm,
@@ -1184,7 +1185,7 @@ def(cacheDef({
 }));
 
 def(cacheDef({
-  id: 'cache.pip-purge', title: '清理 pip 缓存', suggestion: 'cache-a', tier: 'A', phrase: '清理 pip 缓存',
+  id: 'cache.pip-purge', title: '清理 pip 缓存', suggestion: 'cache-a', phrase: '清理 pip 缓存',
   targetIdOf: () => 'pip-cache', toolId: 'python', toolName: 'pip', busyKind: 'pip', strict: true,
   summaryVerb: '用主 Python 执行 pip cache purge，清空',
   resolveExe: resolvePython,
@@ -1196,7 +1197,7 @@ def(cacheDef({
 }));
 
 def(cacheDef({
-  id: 'cache.uv-prune', title: '清理 uv 未引用缓存', suggestion: 'cache-b', tier: 'B', phrase: '清理 uv 未引用缓存',
+  id: 'cache.uv-prune', title: '清理 uv 未引用缓存', suggestion: 'cache-b', phrase: '清理 uv 未引用缓存',
   targetIdOf: () => 'uv-cache', toolId: 'uv', toolName: 'uv', busyKind: 'uv', strict: false,
   summaryVerb: '执行 uv cache prune，只删除未引用条目，范围是',
   resolveExe: env => resolveTool(env, 'uv'),
@@ -1208,7 +1209,7 @@ def(cacheDef({
 }));
 
 def(cacheDef({
-  id: 'cache.pnpm-prune', title: '清理 pnpm 未引用包', suggestion: 'cache-b', tier: 'B', phrase: '清理 pnpm 未引用包',
+  id: 'cache.pnpm-prune', title: '清理 pnpm 未引用包', suggestion: 'cache-b', phrase: '清理 pnpm 未引用包',
   paramsSpec: { store: "'c'（C 盘 store）或 'e'（E 盘 store）" },
   normalize: p => {
     const store = String((p && p.store) || '').toLowerCase();
@@ -1227,10 +1228,10 @@ def(cacheDef({
   impact: info => ['预计收益取巡检实际占用，是上限不是承诺；store 内大量硬链接与项目共享', ...(info.complete ? [] : ['巡检时该 store 未遍历完成，占用只是下界'])],
 }));
 
-const KIND_NAME = { 'cargo-target': 'Rust 构建目录', 'next-build': 'Next.js 构建产物' };
+const KIND_NAME = require('../../web/shared/labels.js').BUILD_KIND_LABEL;
 
 def({
-  id: 'build.quarantine', title: '隔离构建目录', suggestion: 'cache-b', tier: 'B', kind: 'quarantine', risk: 'medium',
+  id: 'build.quarantine', title: '隔离构建目录', suggestion: 'cache-b',
   paramsSpec: { path: '最新巡检 space.buildDirs 中的一项' },
   normalize: p => ({ path: localPath(p && p.path, 'path') }),
   instances: scan => H.arr(H.sec(scan, 'space') && H.sec(scan, 'space').buildDirs)
@@ -1321,7 +1322,7 @@ function codexState(scan, config) {
 }
 
 def({
-  id: 'codex.quarantine-old', title: '隔离旧版 Codex 独立 CLI', suggestion: 'cache-b', tier: 'B', kind: 'quarantine', risk: 'medium',
+  id: 'codex.quarantine-old', title: '隔离旧版 Codex 独立 CLI', suggestion: 'cache-b',
   paramsSpec: {}, normalize: () => ({}), instances: () => [{}],
   confirm: () => '隔离旧版 Codex',
   available(scan, config) {
@@ -1426,7 +1427,7 @@ async function readAiLiveRoot(env, desc, root) {
 }
 
 def({
-  id: 'ai.quarantine-old', title: '隔离 AI 工具旧版本', suggestion: 'cache-b', tier: 'B', kind: 'quarantine', risk: 'medium',
+  id: 'ai.quarantine-old', title: '隔离 AI 工具旧版本', suggestion: 'cache-b',
   paramsSpec: { rootId: 'agents.ai.versions.roots[].id（不含 codex-standalone）' },
   normalize: p => {
     const rootId = String((p && p.rootId) || '');
@@ -1542,7 +1543,7 @@ function processEndDef(force) {
   const id = force ? 'process.force-end' : 'process.end';
   const label = force ? '强制结束进程' : '结束进程';
   return {
-    id, title: label, suggestion: null, tier: null, kind: 'process', risk: 'high',
+    id, title: label, suggestion: null,
     paramsSpec: { pid: '巡检 processes.top 中的 PID', name: '进程名', createdAt: '巡检记录的创建时间（毫秒）' },
     normalize: p => {
       const pid = Number(p && p.pid);
@@ -1630,10 +1631,9 @@ const procNameOf = n => String(n || '').split(/[\\/]/).filter(Boolean).pop().rep
 def(processEndDef(false));
 def(processEndDef(true));
 
-const PURGEABLE = new Set(['build.quarantine', 'codex.quarantine-old', 'ai.quarantine-old']);
 
 def({
-  id: 'quarantine.purge', title: '永久删除隔离目录', suggestion: null, tier: null, kind: 'purge', risk: 'high',
+  id: 'quarantine.purge', title: '永久删除隔离目录', suggestion: null,
   paramsSpec: { execId: '一次已完成的隔离执行记录 id' },
   normalize: p => {
     const execId = String((p && p.execId) || '');
@@ -1712,7 +1712,7 @@ function installDef({ id, toolId, name, wingetId, extraKeep }) {
   const args = ['install', '--id', wingetId, '-e', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'];
   const cfgExes = config => H.arr((H.configTool(config, toolId) || {}).exe).map(U.expandPath);
   return {
-    id, title: `安装 ${name}`, suggestion: 'tools', tier: null, kind: 'install', risk: 'medium',
+    id, title: `安装 ${name}`, suggestion: 'tools',
     paramsSpec: {}, normalize: () => ({}), instances: () => [{}],
     confirm: () => `安装 ${name}`,
     available(scan) {
@@ -1785,7 +1785,7 @@ const markerOf = (scan, dir) => H.arr(H.sec(scan, 'git') && H.sec(scan, 'git').i
 const WT_REASON = /worktree list/;
 
 def({
-  id: 'git.quarantine-marker', title: '隔离无效 .git 标记', suggestion: 'repair', tier: null, kind: 'quarantine', risk: 'medium',
+  id: 'git.quarantine-marker', title: '隔离无效 .git 标记', suggestion: 'repair',
   guard: 'invalid-git-marker',
   paramsSpec: { path: '最新巡检 git.invalidMarkers 中的目录（.git 所在目录）' },
   normalize: p => ({ path: localPath(p && p.path, 'path') }),
@@ -1960,7 +1960,7 @@ async function writeUserPath(env, expect, value, kind) {
 }
 
 def({
-  id: 'path.user-clean', title: '清理用户级 PATH 的失效与重复条目', suggestion: 'repair', tier: null, kind: 'env', risk: 'medium',
+  id: 'path.user-clean', title: '清理用户级 PATH 的失效与重复条目', suggestion: 'repair',
   paramsSpec: {}, normalize: () => ({}),
   instances: scan => (userPathIssues(scan).length ? [{}] : []),
   confirm: () => '清理用户级 PATH',
@@ -2054,8 +2054,51 @@ function userPathIssues(scan) {
   return out;
 }
 
+// ---------- 注册表：行为（本文件）+ 元数据（rules/actionMeta.js）按 id 配对 ----------
+// 类型、风险、清理级、界面提示、刷新阶段、写盘特征、一键修复策略只能写在元数据表里；
+// 这里发现任何不一致都拒绝加载（服务与 CLI 起不来），而不是带着两份对不上的策略运行。
+
+const META_FIELDS = ['kind', 'risk', 'tier', 'ui', 'refresh', 'purgeable', 'traits', 'autofix'];
+const BEHAVIOR_FNS = ['normalize', 'instances', 'available', 'plan', 'execute', 'verify'];
+
+/** 只读自检：返回问题列表（空数组为合格），不修改 defs。meta 可替换，供测试构造反例。 */
+function registryIssues(defs, meta = AM.META) {
+  const issues = AM.validate(meta).map(s => `元数据：${s}`);
+  const has = id => Object.prototype.hasOwnProperty.call(meta, id);
+  const seen = new Set();
+  for (const d of defs) {
+    const id = d && d.id;
+    if (seen.has(id)) { issues.push(`${id}：重复定义`); continue; }
+    seen.add(id);
+    if (!has(id)) { issues.push(`${id}：元数据表里没有这个动作`); continue; }
+    const m = meta[id];
+    for (const f of META_FIELDS) if (Object.prototype.hasOwnProperty.call(d, f)) issues.push(`${id}：${f} 只能写在元数据表里`);
+    for (const fn of BEHAVIOR_FNS) if (typeof d[fn] !== 'function') issues.push(`${id}：缺少 ${fn}`);
+    if (!AM.NON_MUTATING_KINDS.has(m.kind) && typeof d.confirm !== 'function') issues.push(`${id}：变更型动作必须定义确认短语`);
+    if (m.autofix && m.autofix.level !== 'manual' && m.kind === 'quarantine' && typeof d.rollback !== 'function') {
+      issues.push(`${id}：进自动批次的隔离动作必须可回滚`);
+    }
+  }
+  for (const id of Object.keys(meta)) if (!seen.has(id)) issues.push(`${id}：元数据表里有，但没有行为定义`);
+  return issues;
+}
+
+const REGISTRY_ISSUES = registryIssues(DEFS);
+if (REGISTRY_ISSUES.length) {
+  throw new Error(`动作注册表自检未通过，拒绝加载：\n${REGISTRY_ISSUES.join('\n')}`);
+}
+for (const d of DEFS) {
+  const m = AM.META[d.id];
+  Object.assign(d, { kind: m.kind, risk: m.risk, tier: m.tier, ui: m.ui, refresh: m.refresh,
+    purgeable: m.purgeable, traits: m.traits, autofix: m.autofix });
+}
+
+// 可永久删除的隔离动作：由元数据推导（原先在这里与前端各写一份清单）
+const PURGEABLE = new Set(DEFS.filter(d => d.purgeable).map(d => d.id));
 const BY_ID = new Map(DEFS.map(d => [d.id, d]));
 const get = id => BY_ID.get(id) || null;
+/** 未知动作按变更型处理（服务端据此决定是否与其他变更互斥）。 */
+const isMutating = id => { const d = get(id); return !d || !AM.NON_MUTATING_KINDS.has(d.kind); };
 
 /** 纯函数：给分析层/界面判断某个动作在这份巡检上是否可用。参数非法时返回不可用而不是抛出。 */
 function checkAvailable(actionId, params, scan, config) {
@@ -2066,4 +2109,4 @@ function checkAvailable(actionId, params, scan, config) {
   try { return d.available(scan, config, p); } catch (e) { return no(`可用性判断失败：${e.message}`); }
 }
 
-module.exports = { DEFS, get, checkAvailable, planUserPath, userPathIssues, expandVars, urlWhitelist, ACTION_IDS: DEFS.map(d => d.id), PURGEABLE, badParams, EXEC_ID_RE, SCAN_ID_RE };
+module.exports = { DEFS, get, isMutating, registryIssues, checkAvailable, planUserPath, userPathIssues, expandVars, urlWhitelist, ACTION_IDS: DEFS.map(d => d.id), PURGEABLE, badParams, EXEC_ID_RE, SCAN_ID_RE };

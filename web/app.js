@@ -1,5 +1,16 @@
 'use strict';
-// 多 Agent 巡检台前端：原生 JS，所有外部数据一律经 textContent 渲染，避免注入。
+// 多 Agent 巡检台前端：原生 JS（ES 模块），所有外部数据一律经 textContent 渲染，避免注入。
+// 格式化、测量判定、标签、确认短语、趋势指标表与区块表来自 web/shared/，与后端共用同一份实现。
+import { GiB, formatNumber, formatBytes, formatPct, formatDuration } from './shared/format.js';
+import { measureState, measureText } from './shared/measure.js';
+import {
+  SEVERITY_LABEL, SEVERITY_ORDER, RISK_LABEL, SECTION_STATUS_LABEL, AGENT_STATUS_LABEL, RUN_STATUS_LABEL,
+  FIX_ITEM_STATUS_LABEL, TASK_STATE_LABEL,
+} from './shared/labels.js';
+import { ELEVATED_RELIABILITY_CONFIRM, rollbackPhrase } from './shared/phrases.js';
+import { TREND_METRICS } from './shared/metrics.js';
+import { SECTION_TITLES } from './shared/sections.js';
+
 (() => {
   const TOKEN = document.querySelector('meta[name="cm-token"]').content;
   const $ = sel => document.querySelector(sel);
@@ -37,39 +48,22 @@
     heart: 0xE95E, repair: 0xE90F,
   };
 
-  // ---------- 格式化 ----------
+  // ---------- 格式化（实现都在 web/shared，与后端报告、计划文本同一套写法） ----------
 
-  const GiB = 2 ** 30, MiB = 2 ** 20;
-  const fmtNum = (n, d = 0) => n == null || Number.isNaN(Number(n)) ? '未知'
-    : Number(n).toLocaleString('zh-CN', { minimumFractionDigits: d, maximumFractionDigits: d });
-  function fmtBytes(b, lowerBound) {
-    if (b == null || Number.isNaN(Number(b))) return '未知';
-    const n = Number(b);
-    let s;
-    if (n >= GiB) s = `${fmtNum(n / GiB, 2)} GiB`;
-    else if (n >= MiB) s = `${fmtNum(n / MiB, 2)} MiB`;
-    else if (n >= 1024) s = `${fmtNum(n / 1024, 1)} KiB`;
-    else s = `${n} B`;
-    return lowerBound ? `至少 ${s}` : s;
-  }
-  const fmtPct = n => n == null ? '未知' : `${fmtNum(n, 1)}%`;
-  // 与分析层 measureState 同口径：未完成或有拒绝时 0 字节是「未知」，有数字是「至少」
+  const fmtNum = (n, d = 0) => formatNumber(n == null || n === '' ? NaN : Number(n), d);
+  const fmtBytes = formatBytes;
+  const fmtPct = n => formatPct(n == null || n === '' ? NaN : Number(n));
+  // 测量结果的判定在 web/shared/measure.js（与分析层同一实现）：未完成或有拒绝时 0 字节是「未知」，有数字是「至少」
   function measureView(m, field = 'allocatedBytes') {
-    if (!m) return { text: '未知', state: 'unknown' };
-    if (m.exists === false) return { text: '不存在', state: 'missing' };
-    const denied = Number(m.denied) > 0;
-    const incomplete = m.complete === false;
-    const b = m[field];
-    if (b == null || ((incomplete || denied) && !Number(b))) return { text: denied ? '未知（无权读取）' : '未知（未完成）', state: 'unknown' };
-    if (incomplete || denied) return { text: `至少 ${fmtBytes(b)}`, state: 'lower' };
-    return { text: fmtBytes(b), state: 'known' };
+    const s = measureState(m, field);
+    return { text: measureText(m, formatBytes, field), state: s.state === 'uncollected' ? 'unknown' : s.state };
   }
   function completenessChip(m) {
     const v = measureView(m);
     if (v.state === 'missing') return '';
     if (v.state === 'known') return h('span', { class: 'chip ok' }, '完整');
-    const why = m.truncatedReason === 'time-budget' ? '超时' : m.truncatedReason === 'aborted' ? '已取消' : null;
-    const parts = [why, Number(m.denied) > 0 ? `拒绝 ${m.denied} 处` : null].filter(Boolean).join('，');
+    const why = m && m.truncatedReason === 'time-budget' ? '超时' : m && m.truncatedReason === 'aborted' ? '已取消' : null;
+    const parts = [why, m && Number(m.denied) > 0 ? `拒绝 ${m.denied} 处` : null].filter(Boolean).join('，');
     return h('span', { class: 'chip medium' }, `${v.state === 'lower' ? '下界' : '未知'}${parts ? `（${parts}）` : ''}`);
   }
   const totalText = (bytes, lower) => (bytes == null ? '未知' : `${lower ? '至少 ' : ''}${fmtBytes(bytes)}`);
@@ -79,21 +73,16 @@
     const d = new Date(iso);
     return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString('zh-CN', { hour12: false });
   };
-  const fmtDur = ms => {
-    if (ms == null) return '未知';
-    const s = Math.round(ms / 1000);
-    return s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
-  };
-  const SEV_LABEL = { high: '高', medium: '中', low: '低', info: '提示' };
-  const SEV_ORDER = { high: 0, medium: 1, low: 2, info: 3 };
-  const RISK_LABEL = { none: '无风险', low: '低风险', medium: '中风险', high: '高风险' };
-  const STATUS_LABEL = {
-    ok: '正常', partial: '部分完成', error: '失败', skipped: '未运行', broken: '失效', missing: '未找到',
-    running: '运行中', succeeded: '成功', failed: '失败', cancelled: '已取消', 'verify-failed': '核验未通过', started: '执行中',
-  };
+  const fmtDur = formatDuration;
+  const SEV_LABEL = SEVERITY_LABEL;
+  const SEV_ORDER = Object.fromEntries(SEVERITY_ORDER.map((s, i) => [s, i]));
+  // 状态词按语境分表（web/shared/labels.js）：同一个 ok/missing 对区块、Agent、任务含义不同
+  const STATUS_LABEL = RUN_STATUS_LABEL;
   const chip = (text, cls) => h('span', { class: `chip ${cls || ''}` }, text);
   const sevChip = s => chip(SEV_LABEL[s] || s, s);
-  const statusChip = s => chip(STATUS_LABEL[s] || s || '未知', s);
+  const statusChip = (s, labels = RUN_STATUS_LABEL) => chip(labels[s] || s || '未知', s);
+  const sectionStatusChip = s => statusChip(s, SECTION_STATUS_LABEL);
+  const agentStatusChip = s => statusChip(s, AGENT_STATUS_LABEL);
 
   // ---------- API ----------
 
@@ -261,7 +250,7 @@
   function sectionMeta(name) {
     const s = sec(name);
     if (!s) return callout('warn', '本次巡检没有这一部分的数据。', I.warn);
-    const parts = [statusChip(s.status)];
+    const parts = [sectionStatusChip(s.status)];
     if (s.durationMs != null) parts.push(h('span', { class: 'muted small' }, `耗时 ${fmtDur(s.durationMs)}`));
     if (s.reusedFrom) parts.push(chip(`沿用巡检 ${s.reusedFrom}`, 'outline'));
     else if (s.freshness) parts.push(freshnessChip(s.freshness));
@@ -730,7 +719,7 @@
   function requestElevatedReliability() {
     if (drawerBusy) return toast('有动作正在执行，结束后再操作。', 'error');
     if (!isLatest()) return toast('请先切换到最新巡检再发起采集。', 'error');
-    const phrase = '采集磁盘可靠性计数';
+    const phrase = ELEVATED_RELIABILITY_CONFIRM;
     const input = h('input', { class: 'input', id: 'healthReliabilityConfirm', autocomplete: 'off', spellcheck: 'false' });
     const run = h('button', { class: 'btn primary', disabled: true }, '请求一次性提权');
     const body = h('div', null,
@@ -754,21 +743,17 @@
 
   // ---------- 动作 ----------
 
-  const QUICK = /^(launch|open|export|pane)\./;
-  const RESCAN_HINT = [
-    [/^entry\./, ['agents', 'devenv']],
-    [/^(cache|build|codex|quarantine)\./, ['space']],
-    [/^ai\./, ['agents']],
-    [/^process\./, ['processes']],
-    [/^tools\./, ['agents']],
-  ];
-
-  function actionButtonLabel(id) {
-    if (/^(launch|open)\./.test(id)) return '打开';
-    if (/^export\./.test(id)) return '导出';
-    if (/^pane\./.test(id)) return '生成清单';
-    return '生成计划';
-  }
+  // 按钮动词、是否快捷执行、执行后建议重新巡检的区块都由 /api/actions 下发（源头是动作元数据表）。
+  // 元数据没加载到时一律走「生成计划」抽屉：宁可多看一眼计划，也不跳过它。
+  const actionUi = id => {
+    const def = S.actionMap.get(id);
+    return def && def.ui ? def.ui : { verb: '生成计划', quick: false };
+  };
+  const actionRefresh = id => {
+    const def = S.actionMap.get(id);
+    return def && Array.isArray(def.refresh) ? def.refresh : [];
+  };
+  const actionButtonLabel = id => actionUi(id).verb;
 
   async function startAction(actionId, params, label) {
     if (drawerBusy) return toast('有动作正在执行，结束后再操作。', 'error');
@@ -779,7 +764,7 @@
     } catch (e) {
       return toast(`生成计划失败：${e.message}`, 'error');
     }
-    if (QUICK.test(actionId) && !plan.requiresConfirm && !plan.blocked) return runQuick(plan, label);
+    if (actionUi(actionId).quick && !plan.requiresConfirm && !plan.blocked) return runQuick(plan, label);
     showPlan(plan, label);
   }
 
@@ -915,10 +900,10 @@
           const verify = r.verify || r.verification;
           if (verify && verify.checks) runArea.append(h('h4', null, '执行后核验'), checkList(verify.checks));
           if (r.undo) runArea.append(callout('good', '这次执行记录了回滚信息，可在「执行记录」里回滚。', I.ok));
-          const hint = RESCAN_HINT.find(([re]) => re.test(plan.actionId));
-          if (hint) {
-            const b = h('button', { class: 'btn' }, icon(I.refresh), `重新巡检：${hint[1].join('、')}`);
-            b.addEventListener('click', () => { closeDrawer(); scanPhases(hint[1]); });
+          const refresh = actionRefresh(plan.actionId);
+          if (refresh.length) {
+            const b = h('button', { class: 'btn' }, icon(I.refresh), `重新巡检：${refresh.map(id => SECTION_TITLES[id] || id).join('、')}`);
+            b.addEventListener('click', () => { closeDrawer(); scanPhases(refresh); });
             runArea.append(h('div', { class: 'drawer-foot' }, b));
           }
           await refreshHistory();
@@ -936,8 +921,7 @@
   }
 
   function showRollback(rec) {
-    const id6 = String(rec.id || rec.execId).slice(0, 6);
-    const phrase = `回滚 ${id6}`;
+    const phrase = rollbackPhrase(rec.id || rec.execId);
     const input = h('input', { class: 'input', id: 'rbInput', autocomplete: 'off' });
     const btn = h('button', { class: 'btn danger', disabled: true }, '回滚');
     const err = h('div', { class: 'field-error', hidden: true });
@@ -977,10 +961,6 @@
 
   // ---------- 修复状态文案 ----------
 
-  const PB_STATUS = {
-    planned: '待执行', succeeded: '成功', failed: '失败', 'verify-failed': '核验未通过', rejected: '被拒绝',
-    'skipped-blocked': '跳过（阻断）', 'skipped-error': '跳过（计划失败）',
-  };
   function deferredTable(list) {
     return table([
       { key: 'suggestionTitle', label: '建议' },
@@ -993,12 +973,8 @@
 
   // ---------- 2.0：与上次相比 ----------
 
-  const TREND_ROWS = [
-    ['findings.high', '高风险发现', 'count', true], ['findings.medium', '中风险发现', 'count', true],
-    ['dirtyRepos', '有改动的仓库', 'count', true], ['brokenEntries', '失效或重复入口', 'count', true],
-    ['tierABytes', 'A 级清理候选', 'bytes', false], ['health.diskEventErrors', '近 7 天磁盘类错误', 'count', true],
-    ['health.unhealthyDisks', '健康异常的物理盘', 'count', true], ['health.maxDiskTempC', '最高盘温 °C', 'count', true],
-  ];
+  // 指标表与 CLI trend、趋势发现同一份（web/shared/metrics.js），面板只取 panel 为真的几项
+  const TREND_ROWS = TREND_METRICS.filter(m => m.panel).map(m => [m.key, m.label, m.unit, m.upIsBad]);
   const pickPath = (o, k) => k.split('.').reduce((v, x) => (v == null ? null : v[x]), o);
 
   function trendPanel() {
@@ -1033,7 +1009,8 @@
   // ---------- 2.0：一键修复 ----------
 
   const LEVEL_CHIP = { safe: 'ok', standard: 'medium', aggressive: 'high', manual: 'outline' };
-  const FIX_STATUS = { ...PB_STATUS, healed: '已自愈回滚', 'heal-failed': '自动回滚失败', 'skipped-aborted': '未执行（本批已停止）' };
+  // 逐项结果与修复报告同一张表；只有 planned 在预演里是「待执行」（报告里的终态才是「未执行」）
+  const FIX_STATUS = { ...FIX_ITEM_STATUS_LABEL, planned: '待执行' };
   const fixChip = st => chip(FIX_STATUS[st] || st, st === 'succeeded' ? 'ok' : /failed|rejected/.test(st) ? 'high' : /healed|skipped/.test(st) ? 'medium' : 'outline');
 
   function fixItemsTable(items) {
@@ -1330,7 +1307,7 @@
         h('summary', null, reusedN ? `${reusedN} 个阶段沿用上次，展开明细` : '全部阶段本次实测，展开明细'),
         table([
           { key: 'title', label: '阶段', render: r => h('a', { href: `#/${(ROUTES.find(x => x.section === r.id) || {}).id || 'overview'}` }, r.title) },
-          { key: 'status', label: '状态', render: r => r.s ? statusChip(r.s.status) : chip('无数据') },
+          { key: 'status', label: '状态', render: r => r.s ? sectionStatusChip(r.s.status) : chip('无数据') },
           { key: 'dur', label: '耗时', num: true, render: r => r.s ? fmtDur(r.s.durationMs) : '' },
           { key: 'freshness', label: '新鲜度', render: r => r.s ? freshnessChip(r.s.freshness || (r.s.reusedFrom ? 'user-reuse' : 'measured')) : '' },
           { key: 'reused', label: '来源', render: r => r.s && r.s.reusedFrom ? `沿用 ${r.s.reusedFrom}` : '本次巡检' },
@@ -1501,7 +1478,7 @@
     if (brief) root.append(brief);
     root.append(h('div', { class: 'section' }, sectionHead('命令行 Agent', '点击行展开全部入口'), table([
       { key: 'name', label: 'Agent', render: r => h('div', null, h('strong', null, r.name), h('div', { class: 'mono muted' }, r.command)) },
-      { key: 'status', label: '状态', render: r => statusChip(r.status) },
+      { key: 'status', label: '状态', render: r => agentStatusChip(r.status) },
       { key: 'version', label: '版本', render: r => r.version ? h('div', null, r.version, h('div', { class: 'muted small' }, r.versionSource === 'exec' ? '实际 --version' : r.versionSource === 'package.json' ? '包元数据' : '')) : h('span', { class: 'muted' }, '未能确认') },
       { key: 'primary', label: '首选入口', render: r => pathText(r.primary) },
       { key: 'installs', label: '安装份数', num: true, render: r => String((r.installs || []).length) },
@@ -1702,13 +1679,11 @@
       { key: 'command', label: '命令', render: r => h('span', { class: 'path' }, r.command) },
     ], st.runKeys || [])));
     // 状态文案与 analysis.taskStateLabel 一致：Disabled/Ready/Running/Queued。
-    const taskStateCell = state => {
-      if (state === 'Disabled') return chip('已禁用', 'low');
-      if (state === 'Ready') return chip('就绪', 'ok');
-      if (state === 'Running') return chip('运行中', 'accent');
-      if (state === 'Queued') return chip('排队', 'outline');
-      return h('span', { class: 'muted' }, state ? `状态 ${state}` : '状态未知');
-    };
+    // 标签取共享的 TASK_STATE_LABEL（与分析层、报告同一张表），这里只决定颜色
+    const TASK_TONE = { Disabled: 'low', Ready: 'ok', Running: 'accent', Queued: 'outline' };
+    const taskStateCell = state => (TASK_TONE[state]
+      ? chip(TASK_STATE_LABEL[state], TASK_TONE[state])
+      : h('span', { class: 'muted' }, state ? `状态 ${state}` : '状态未知'));
     if (!S.ui.sort.tasks) S.ui.sort.tasks = { key: 'state', dir: 1 };
     root.append(h('div', { class: 'section' }, sectionHead('计划任务（非 Microsoft）', '已禁用的到点不会运行，不是删除许可'), table([
       { key: 'name', label: '任务', render: r => h('span', null, r.name, ' ', prot('task', r.name)) },
@@ -1904,14 +1879,10 @@
     const root = h('div');
     root.append(callout('', '每次执行都留有完整记录（计划快照、日志、核验结果）。隔离类动作可回滚；隔离目录观察无误后，才能在这里单独申请永久删除。'));
     const list = (S.history || []).slice().sort((x, y) => String(y.startedAt || '').localeCompare(String(x.startedAt || '')));
-    // 注意：这不是权威定义。真源是服务端 src/actions/catalog.js 的 PURGEABLE。
-    // 这里只是前端过渡期的镜像副本：服务端新增隔离动作而未同步本集合时，
-    // 「永久删除」入口会缺失。待协调方案：/api/actions 元数据下发 purgeable:true 后删除本常量。
-    // 真源是动作目录里的 PURGEABLE，经 /api/actions 的 purgeable 字段下发；元数据还没加载时退回这份兜底清单。
-    const FALLBACK_QUAR = new Set(['build.quarantine', 'codex.quarantine-old']);
+    // 能否永久删除只看 /api/actions 下发的 purgeable（源头是动作元数据表）；元数据没加载到时不显示入口。
     const canPurge = id => {
       const a = S.actionMap && S.actionMap.get ? S.actionMap.get(id) : null;
-      return a && typeof a.purgeable === 'boolean' ? a.purgeable : FALLBACK_QUAR.has(id);
+      return !!(a && a.purgeable === true);
     };
     root.append(table([
       { key: 'startedAt', label: '时间', render: r => fmtTime(r.startedAt) },
@@ -1921,8 +1892,8 @@
       { key: 'ops', label: '', sortable: false, render: r => {
         const box = h('div', { class: 'chips' });
         const done = r.rolledBack || (r.rollback && r.rollback.ok);
-        // 半途失败的隔离也记录了 undo，必须能恢复
-        if (r.undo && ['succeeded', 'verify-failed', 'failed'].includes(r.status) && !done && !r.purged) {
+        // 能否回滚由服务端按回滚闸门同一判断下发（半途失败但留有 undo 的隔离也能恢复）
+        if (r.canRollback === true) {
           const b = h('button', { class: 'btn small' }, '回滚');
           b.addEventListener('click', () => showRollback(r));
           box.append(b);

@@ -10,7 +10,8 @@ const catalog = require('./catalog');
 const guard = require('./guard');
 
 const ID_RE = /^[0-9a-f]{16}$/;
-const NON_MUTATING_KINDS = new Set(['launch', 'export']);
+const { NON_MUTATING_KINDS } = require('../rules/actionMeta');
+const { rollbackPhrase } = require('../../web/shared/phrases.js');
 // 失败但留有 undo 的记录（例如隔离进行到一半）也必须能恢复原状，所以不只限于 succeeded。
 const ROLLBACKABLE = new Set(['succeeded', 'verify-failed', 'failed']);
 const MAX_LINES = 5000;
@@ -243,6 +244,8 @@ function describe(def, scan, config) {
     rollbackable: typeof def.rollback === 'function',
     // 永久删除入口由动作目录把守，前端不再自己抄一份 id 清单（两处漂移会让人看不到入口）。
     purgeable: catalog.PURGEABLE.has(def.id),
+    // 界面动词与是否快捷执行、执行后建议重新巡检的区块：都来自动作元数据表，前端不再按 id 前缀猜。
+    ui: def.ui, refresh: def.refresh,
     available, instances,
   };
 }
@@ -444,6 +447,23 @@ async function executeChecked(plan, io, deps) {
 // ---------- 回滚 ----------
 
 /**
+ * 回滚闸门：这条执行记录现在能不能回滚。返回拒绝原因 {code, message}，可以回滚时返回 null。
+ * rollback() 与执行记录列表的 canRollback 用同一个判断，界面不再自己抄一份状态集合。
+ */
+function rollbackBlocker(r) {
+  if (!r) return { code: 'NO_RECORD', message: '找不到执行记录' };
+  if (!r.undo) return { code: 'NO_UNDO', message: '这条执行记录没有可回滚的信息' };
+  if (!ROLLBACKABLE.has(r.status)) return { code: 'NOT_FINISHED', message: `执行状态为 ${r.status}，不能回滚` };
+  if (r.rolledBack) return { code: 'ROLLED_BACK', message: '这条执行已经回滚过' };
+  if (r.purged || r.purgedBy || (Array.isArray(r.purgeRemoved) && r.purgeRemoved.length)) {
+    return { code: 'PURGED', message: '隔离目录已被（部分）永久删除，无法回滚' };
+  }
+  const def = catalog.get(r.actionId);
+  if (!def || typeof def.rollback !== 'function') return { code: 'NO_ROLLBACK', message: '这个动作不支持回滚' };
+  return null;
+}
+
+/**
  * 回滚一次带 undo 的执行。确认短语为「回滚 <execId 前 6 位>」。
  * @returns {Promise<{ok:boolean, summary:string, execId:string}>}
  */
@@ -452,18 +472,12 @@ async function rollback(execId, confirmText, io, deps = {}) {
   const env = await buildEnv(deps);
   const rec = await readRecord(env.dirs, execId);
   if (!rec) throw reject('NO_RECORD', '找不到执行记录');
-  const phrase = `回滚 ${String(execId).slice(0, 6)}`;
+  const phrase = rollbackPhrase(execId);
   if (confirmText !== phrase) throw reject('CONFIRM_MISMATCH', `确认短语不符，未回滚（需要逐字输入「${phrase}」）`);
   const def = catalog.get(rec.actionId);
   const check = r => {
-    if (!r) throw reject('NO_RECORD', '找不到执行记录');
-    if (!r.undo) throw reject('NO_UNDO', '这条执行记录没有可回滚的信息');
-    if (!ROLLBACKABLE.has(r.status)) throw reject('NOT_FINISHED', `执行状态为 ${r.status}，不能回滚`);
-    if (r.rolledBack) throw reject('ROLLED_BACK', '这条执行已经回滚过');
-    if (r.purged || r.purgedBy || (Array.isArray(r.purgeRemoved) && r.purgeRemoved.length)) {
-      throw reject('PURGED', '隔离目录已被（部分）永久删除，无法回滚');
-    }
-    if (!def || typeof def.rollback !== 'function') throw reject('NO_ROLLBACK', '这个动作不支持回滚');
+    const blocked = rollbackBlocker(r);
+    if (blocked) throw reject(blocked.code, blocked.message);
   };
   check(rec);
   const lock = await acquireLock(env.dirs, { execId, actionId: rec.actionId, title: `回滚 ${rec.title || rec.actionId}` }, deps);
@@ -513,7 +527,8 @@ async function history(deps = {}) {
     const m = /^([0-9a-f]{16})\.json$/.exec(n);
     if (!m) continue;
     const rec = await U.readJson(path.join(dirs.actions, n));
-    if (rec && rec.id === m[1]) out.push(rec);
+    // canRollback 只出现在列表结果里（与回滚闸门同一判断），不写回执行记录
+    if (rec && rec.id === m[1]) out.push({ ...rec, canRollback: rollbackBlocker(rec) === null });
   }
   return out.sort((a, b) => String(b.startedAt || '').localeCompare(String(a.startedAt || '')));
 }
@@ -525,4 +540,4 @@ async function getExecution(execId, deps = {}) {
 /** 调试与测试用：只读地查看锁与计划缓存状态。 */
 const lockState = () => ({ locked: !!memLock, plans: plans.size });
 
-module.exports = { listActions, createPlan, executePlan, rollback, history, getExecution, lockState };
+module.exports = { listActions, createPlan, executePlan, rollback, rollbackBlocker, history, getExecution, lockState };

@@ -6,42 +6,27 @@ const U = require('./util');
 const DP = require('./rules/diskPolicy');
 const KI = require('./rules/knownItems');
 const BAT = require('./rules/battery');
+const AM = require('./rules/actionMeta');
 
-const SECTION_IDS = ['system', 'processes', 'devenv', 'agents', 'git', 'space', 'health'];
-const SECTION_TITLES = {
-  system: '系统与磁盘', processes: '进程与启动项', devenv: '开发环境',
-  agents: 'Agent 安装与入口', git: '项目、Git 与 Worktree', space: '缓存与空间', health: '硬件健康',
-};
+const { SECTION_IDS, SECTION_TITLES } = require('../web/shared/sections.js');
+const F = require('../web/shared/format.js');
+const MS = require('../web/shared/measure.js');
+const L = require('../web/shared/labels.js');
+const { SAME_DISK_NOT_BACKUP } = require('../web/shared/copy.js');
 const DEFAULT_THRESHOLDS = {
   diskFreeWarnPct: 15, diskFreeWarnGiB: 60, diskFreeRecoverFactor: 1.5, processGroupWarnMiB: 3072,
   hddPowerOnWarnHours: 20000, hddTempWarnC: 55, ssdTempWarnC: 70, gpuTempWarnC: 85,
 };
-const SEVERITIES = ['high', 'medium', 'low', 'info'];
-const RISKS = ['none', 'low', 'medium', 'high'];
+const SEVERITIES = L.SEVERITY_ORDER;
+const RISKS = L.RISK_ORDER;
 
-// 与 src/actions 动作目录一致；这里只用于推导建议的整体风险。
-const ACTION_RISK = {
-  'launch.version-center': 'none', 'launch.orcaterm': 'none', 'launch.procexp': 'none', 'launch.wiztree': 'none',
-  'open.storage-sense': 'none', 'open.url': 'none', 'open.folder': 'none',
-  'export.report': 'none', 'export.protect-list': 'none', 'pane.trial-checklist': 'none',
-  'entry.quarantine-wrapper': 'low', 'entry.quarantine-shadowed': 'low', 'entry.reinstall': 'medium', 'entry.remove-duplicate': 'medium',
-  'cache.npm-clean': 'medium', 'cache.pip-purge': 'medium', 'cache.uv-prune': 'medium', 'cache.pnpm-prune': 'medium',
-  'build.quarantine': 'medium', 'codex.quarantine-old': 'medium', 'quarantine.purge': 'high',
-  'ai.quarantine-old': 'medium', 'process.end': 'high', 'process.force-end': 'high',
-  'tools.install-wiztree': 'medium', 'tools.install-procexp': 'medium',
-  'git.quarantine-marker': 'medium', 'path.user-clean': 'medium',
-};
 // spaceTargets / parts 的 id 到动作的映射（_npx 故意没有动作）。
 const TARGET_ACTION = {
   'npm-cacache': 'cache.npm-clean', 'pip-cache': 'cache.pip-purge', 'uv-cache': 'cache.uv-prune',
   'pnpm-store-c': 'cache.pnpm-prune', 'pnpm-store-e': 'cache.pnpm-prune',
 };
 const PNPM_STORE = { 'pnpm-store-c': 'c', 'pnpm-store-e': 'e' };
-const BUILD_KIND_LABEL = { 'cargo-target': 'Rust 构建目录', 'next-build': 'Next.js 构建产物' };
-const MANAGER_LABEL = {
-  npm: 'npm 全局包', pnpm: 'pnpm 全局包', native: '用户目录原生程序', standalone: '独立安装',
-  'desktop-bundled': '桌面应用配套', unknown: '未知',
-};
+const { BUILD_KIND_LABEL, MANAGER_LABEL, taskStateLabel } = L;
 
 // ---------- 小工具 ----------
 
@@ -49,16 +34,8 @@ const arr = v => (Array.isArray(v) ? v.filter(x => x != null && typeof x === 'ob
 const objs = v => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : []);
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
 const str = v => (v == null ? '' : String(v));
-const groupDigits = s => s.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-
-function fmtNum(n, digits = 2) {
-  if (!isNum(n)) return '未知';
-  const [i, d] = Math.abs(n).toFixed(digits).split('.');
-  return (n < 0 ? '-' : '') + groupDigits(i) + (d ? '.' + d : '');
-}
-const fmtInt = n => (isNum(n) ? (n < 0 ? '-' : '') + groupDigits(String(Math.round(Math.abs(n)))) : '未知');
-const fmtGiB = b => (isNum(b) ? `${fmtNum(U.toGiB(b))} GiB` : '未知');
-const fmtMiB = b => (isNum(b) ? `${fmtNum(U.toMiB(b))} MiB` : '未知');
+// 数字与字节写法来自共享模块（web/shared/format.js），这里只取别名沿用既有调用
+const { formatNumber: fmtNum, formatInt: fmtInt, formatGiB: fmtGiB, formatMiB: fmtMiB, formatBytes } = F;
 const sumKnown = list => list.reduce((s, v) => (isNum(v) ? s + v : s), 0);
 const volumeOf = p => { const m = /^([A-Za-z]):/.exec(str(p)); return m ? m[1].toUpperCase() + ':' : null; };
 const driveName = letter => `${str(letter).replace(/:$/, '')} 盘`;
@@ -79,18 +56,13 @@ function aTotalText(sp, A) {
   return about(A.totalBytes, A.lowerBound || tierALower(sp, A));
 }
 
-/** 把 Measure 解释成「已知 / 下界 / 未知」，未知绝不当成 0。 */
+/** 把 Measure 解释成「已知 / 下界 / 未知」，未知绝不当成 0。判定在共享的 web/shared/measure.js，这里保留分析层既有的返回形状。 */
 function measureState(m) {
-  if (!m || typeof m !== 'object') return { known: false, bytes: null, lowerBound: false, label: '本次未采集' };
-  if (m.exists === false) return { known: true, bytes: 0, lowerBound: false, missing: true, label: '不存在' };
-  const bytes = isNum(m.allocatedBytes) ? m.allocatedBytes : null;
-  const denied = isNum(m.denied) && m.denied > 0;
-  const incomplete = m.complete === false;
-  if (bytes == null || ((incomplete || denied) && bytes === 0)) {
-    return { known: false, bytes: null, lowerBound: false, label: denied ? '未知（当前权限无法读取）' : '未知（扫描未完成）' };
-  }
-  if (incomplete || denied) return { known: true, bytes, lowerBound: true, label: `至少 ${fmtGiB(bytes)}` };
-  return { known: true, bytes, lowerBound: false, label: fmtGiB(bytes) };
+  const s = MS.measureState(m);
+  if (s.state === 'uncollected') return { known: false, bytes: null, lowerBound: false, label: MS.MEASURE_LABEL.uncollected };
+  if (s.state === 'missing') return { known: true, bytes: 0, lowerBound: false, missing: true, label: MS.MEASURE_LABEL.missing };
+  if (s.state === 'unknown') return { known: false, bytes: null, lowerBound: false, label: MS.MEASURE_LABEL[s.reason] };
+  return { known: true, bytes: s.bytes, lowerBound: s.state === 'lower', label: MS.measureText(m, fmtGiB) };
 }
 
 function sectionInfo(scan, id) {
@@ -102,7 +74,8 @@ function sectionInfo(scan, id) {
 
 function maxRisk(actions) {
   let r = 0;
-  for (const a of actions) r = Math.max(r, RISKS.indexOf(ACTION_RISK[a.actionId] || 'none'));
+  // 风险来自动作元数据表；未登记的动作按高风险计（宁可高估，不能把未知动作说成无风险）
+  for (const a of actions) r = Math.max(r, RISKS.indexOf(AM.riskOf(a.actionId)));
   return RISKS[r];
 }
 
@@ -300,11 +273,6 @@ function aiFacts(ai) {
 }
 
 // Get-ScheduledTask 的 State 枚举名。界面与报告译成中文；未知值原样保留，不猜测。
-const TASK_STATE_LABEL = { Disabled: '已禁用', Ready: '就绪', Running: '运行中', Queued: '排队' };
-function taskStateLabel(state) {
-  if (state == null || state === '') return '状态未知';
-  return TASK_STATE_LABEL[state] || `状态 ${state}`;
-}
 
 function procFacts(proc, th) {
   if (!proc) return null;
@@ -1127,7 +1095,7 @@ function spaceFindings(sp, cleanup, add) {
 
 function aiFindings(ai, add) {
   if (!ai) return;
-  const size = b => (b == null ? '大小未知' : b < U.GiB ? fmtMiB(b) : fmtGiB(b));
+  const size = b => (b == null ? '大小未知' : formatBytes(b));
   if (ai.oldCount > 0) {
     const total = ai.oldBytes == null ? '大小未知' : `${ai.oldLowerBound ? '至少 ' : '约 '}${size(ai.oldBytes)}`;
     const per = ai.oldRoots.map(r => `${r.tool} ${fmtInt(r.oldCount)} 个（${size(r.oldBytes)}）`).join('；');
@@ -1619,7 +1587,7 @@ function buildConclusions(facts, cleanup, S) {
   }
   const ai = facts.ai;
   if (ai && ai.oldCount > 0) {
-    const bytes = ai.oldBytes == null ? '大小未知' : `${ai.oldLowerBound ? '至少 ' : '约 '}${ai.oldBytes < U.GiB ? fmtMiB(ai.oldBytes) : fmtGiB(ai.oldBytes)}`;
+    const bytes = ai.oldBytes == null ? '大小未知' : `${ai.oldLowerBound ? '至少 ' : '约 '}${formatBytes(ai.oldBytes)}`;
     out.push(`AI 工具另有 ${fmtInt(ai.oldCount)} 个旧版本（${bytes}，仅已检查且当前版本已确认的版本根），本工具不批量删除，可在 Agent 入口逐根隔离；动手前还需核对 current/pin 与占用。`);
   }
   if (e) {
@@ -1760,7 +1728,7 @@ function buildBackupIdentity(health) {
     diskNumber: isNum(d.number) ? d.number : null,
     model: str(d.model) || null,
   })).filter(g => g.letters.length);
-  return { groups, note: '同盘分区互相复制不能抵御物理盘故障' };
+  return { groups, note: SAME_DISK_NOT_BACKUP };
 }
 
 function trendFindings(scan, facts, thresholds, historyTail) {
@@ -1874,7 +1842,7 @@ function analyze(scan, config, historyTail = null) {
     || ['本次分析未能生成结论，请查看覆盖范围中的错误说明。', '本轮为只读盘点；实际清理、入口修复、安装工具和设置修改均尚未执行。', '下一步每次只推进一种明确范围。'];
   const headline = safe('核心建议', () => buildHeadline(facts, sug.list, sug.ctx), null) || '先保护未提交工作，不要先做全局清理。';
   const keep = safe('勿动清单', () => buildKeep(facts, cfg), null) || [];
-  const backupIdentity = safe('备份身份', () => buildBackupIdentity(facts.health), { groups: [], note: '同盘分区互相复制不能抵御物理盘故障' });
+  const backupIdentity = safe('备份身份', () => buildBackupIdentity(facts.health), { groups: [], note: SAME_DISK_NOT_BACKUP });
   const [A, B] = cleanup.tiers;
   let coverage;
   try { coverage = buildCoverage(S, facts, extra); } catch (e) {
@@ -1919,5 +1887,5 @@ function analyze(scan, config, historyTail = null) {
 module.exports = {
   analyze, classifyDirty, taskStateLabel, measureState, preferredInstall, sectionInfo,
   fmtNum, fmtInt, fmtGiB, fmtMiB,
-  SECTION_IDS, SECTION_TITLES, ACTION_RISK, MANAGER_LABEL, BUILD_KIND_LABEL, buildBackupIdentity, trendFindings,
+  SECTION_IDS, SECTION_TITLES, MANAGER_LABEL, BUILD_KIND_LABEL, buildBackupIdentity, trendFindings,
 };

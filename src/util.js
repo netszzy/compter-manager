@@ -2,6 +2,15 @@
 // 共享底座：子进程、PowerShell 7、只读 Git、路径与 JSON 工具。
 // 所有采集器只能通过这里的 run/pwsh/git 访问外部程序，便于统一超时、编码和只读约束。
 
+// web/shared/ 是 ES 模块，后端经 require(esm) 引用，需要 Node 22.12 起的版本；更低版本只会报费解的
+// ERR_REQUIRE_ESM。本模块是服务、CLI、测试与回放脚本最先加载的内部模块，在这里给出明确原因。
+{
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  if (major < 22 || (major === 22 && minor < 12)) {
+    throw new Error(`需要 Node.js 22.12 或更高版本（当前 ${process.versions.node}）：web/shared 共享模块经 require(esm) 加载。`);
+  }
+}
+
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
@@ -344,7 +353,7 @@ function createContext({ config, phase, onEvent = () => {}, signal, previousScan
 
 module.exports = {
   ROOT, DIRS, CONFIG_PATH, PWSH, TOOL_VERSION,
-  run, runShim, pwsh, pwshJson, killTree, decode,
+  run, runShim, SAFE_ARG, pwsh, pwshJson, killTree, decode,
   git, GIT_READONLY_ARGS, GIT_READONLY_SUBCOMMANDS, gitFilterOverrides,
   expandPath, norm, procBase, isInside, exists, realpathSafe,
   readJson, writeJsonAtomic, loadConfig,

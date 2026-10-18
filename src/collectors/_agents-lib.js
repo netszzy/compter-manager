@@ -453,10 +453,8 @@ function parsePort(serverJs) {
 
 // ---------- 问题与状态 ----------
 
-const MANAGER_LABEL = {
-  npm: 'npm 全局', pnpm: 'pnpm', native: '原生', standalone: '独立安装',
-  'desktop-bundled': '桌面应用自带', unknown: '来源未知',
-};
+// 安装来源标签与分析层、报告共用一张表（web/shared/labels.js）
+const { MANAGER_LABEL } = require('../../web/shared/labels.js');
 
 function groupBy(list, keyFn) {
   const m = new Map();
