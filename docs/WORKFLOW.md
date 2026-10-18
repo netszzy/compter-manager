@@ -96,5 +96,6 @@ Claude Code 工作流 `pc-optimize` 默认跑 `fix --level safe`，只有显式�
 
 - 调整 Agent 列表、项目根目录、缓存目标、保护路径：改 `config/audit.config.json`。
 - 改 schema：先改 `docs/CONTRACT.md`，再改采集器、`tests/fixtures/scan.sample.json` 和消费方。
-- 测试：`node --test "tests/*.test.js"`（带引号的通配；本机 Node 下 `node --test tests/` 会报错）。
+- 测试：`node --test "tests/*.test.js"`（带引号的通配；本机 Node 下 `node --test tests/` 会报错），或 `npm test`。
+- 4.0 重构期间，每次结构改动后跑 `npm run golden -- check`（黄金回放，与 `.tmp/golden/out/baseline` 逐字节比较），见 [refactor-4.0-plan.md](refactor-4.0-plan.md) 第 6.1 节。
 - 版本记录：`CHANGELOG.md`。

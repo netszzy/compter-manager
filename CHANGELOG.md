@@ -1,5 +1,16 @@
 # 变更记录
 
+## 未发布：4.0 重构（进行中）
+
+规划见 [docs/refactor-4.0-plan.md](docs/refactor-4.0-plan.md)；已确认的决定：4.0 移除 `aggressive` 修复级别与 `playbook` 兼容入口，报告拆分暂缓，导航只做视觉分组，各阶段串行。
+
+**Phase 0 基线冻结**（行为不变）
+
+- 新增 `package.json`（无任何依赖、不设 `type`）：`engines.node >=22.12`，`npm test` 等价于 `node --test "tests/*.test.js"`；`util.TOOL_VERSION` 改为读取其中的 `version`，版本号在代码里只剩一处来源。
+- 新增 `scripts/golden-replay.js`：在冻结的巡检、配置、历史与时钟上重算分析、报告、交接、保护清单、动作可用性与一键修复挑选，结构重构前后逐字节比较（`npm run golden -- check`）。只写 `.tmp/golden/`。
+- 新增 `tests/architecture.test.js`：静态扫描依赖并按分层规则检查，现存 6 条违规登记在棘轮清单里，不许新增；Phase 2 清空。
+- `node --test` 289 → 293。
+
 ## 3.5.0（2026-10-18）
 
 **前端重设计：机检工作台**

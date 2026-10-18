@@ -22,7 +22,8 @@ const DIRS = {
 };
 const CONFIG_PATH = path.join(DIRS.config, 'audit.config.json');
 const PWSH = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe';
-const TOOL_VERSION = '3.5.0';
+// 版本号唯一来源是仓库根目录的 package.json（不含任何依赖，只承载版本与脚本）。
+const TOOL_VERSION = require('../package.json').version;
 
 // ---------- 子进程 ----------
 
