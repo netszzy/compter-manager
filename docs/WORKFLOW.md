@@ -69,6 +69,12 @@
 
 恢复能力的差异必须如实对待：缓存可重新下载但不能逐字节恢复；构建目录能重建的前提是源码、锁文件和工具链都在；同盘改名隔离不释放空间。
 
+### 3.4 新增：进程结束与 AI 旧版本隔离
+
+- **进程结束**（`process.end` / `process.force-end`）：只针对巡检 top 25 中的进程；计划阶段用 `Get-CimInstance Win32_Process` 复核 PID、`CreationDate`、名称与路径，执行前再核对一次（±2 秒）防 PID 复用。只允许用户目录与 `config.projectRoots` 内的程序；PID≤4、本工具自身/子进程、系统目录、系统关键进程、勿动名单一律拒绝。温和结束只调用 `CloseMainWindow()`，没有主窗口或 5 秒未退出即失败；强制结束才 `Kill()`。两者都逐字确认，**不可回滚**，不批量执行，不做服务控制。
+- **AI 旧版本隔离**（`ai.quarantine-old`）：只处理 `agents.ai.versions.roots` 中 `pinVerified=true` 且 `oldCount>0` 的非 Codex 根；计划阶段重读 current/pin、`planKeep`、`processesUnder`、占用检查；只移动旧版本（保留 current 与上一版）到 `<root>\.cm-quarantine\<时间戳>`，可回滚。没有 current/pin 证据的根不出现按钮；永久删除仍需 `quarantine.purge` 单独确认。
+- 仍然只读的部分：启动项、计划任务、服务、注册表、PATH、AI 会话正文/SQLite、电池；进程结束不会读取或持久化命令行。
+
 ## 第五段：落地优化（分级一键修复）
 
 巡检之后要真正动手时，统一使用分级**一键修复**（`src/autofix.js`，级别表见 [PLAYBOOK.md](PLAYBOOK.md)）：

@@ -16,6 +16,15 @@
 5. **数字口径**：容量统一字节整数（`*Bytes`），界面再换算 GiB/MiB（`util.toGiB`）。空间用实际分配口径：Node `fs.lstat(p, {bigint:true})` 的 `blocks * 512n`；去重键 `dev:ino`；`nlink` 判外部硬链接；不跟随 junction/symlink（`isSymbolicLink()` 为真即跳过并计数）。
 6. 时间统一 ISO 字符串（`new Date().toISOString()`）。
 
+### 0.1 修复层（3.4 起）
+
+采集层仍然严格只读；变更只能经 `src/actions/` 的单一入口：
+
+- 计划（只读重查现场）→ 逐字确认 → 服务端复核指纹 → 保护闸门 → 执行 → 核验 → 留痕。
+- 3.4 新增 `kind:'process'` 的进程结束动作；进程动作不进入自动批次，不可回滚，不读写文件目标，不经过路径保护闸门（由 `process.js` 自己的保护规则把关）。
+- `kind:'quarantine'` 的 AI 旧版本隔离仍走同卷移动 + 回滚；`ai.quarantine-old` 已纳入 `PURGEABLE`，永久删除仍需独立确认。
+- 任何动作都不得结束本工具自身、父进程或子进程；进程动作不得请求/持久化 `Win32_Process.CommandLine`。
+
 ## 1. 采集器接口
 
 ```js
@@ -94,7 +103,7 @@ Scan = {
   excludedPids: number[],                       // 本工具自身及其子进程
   groups: { id, name, processCount: number, workingSetBytes: number, privateBytes: number, cpuPct: number|null,  // 组内 CPU 全部读不到时为 null
             rootPids: number[], exeSamples: string[] }[],   // 按 config.processGroups + 父子链归组
-  top: { pid, ppid, name, exePath: string|null, workingSetBytes, privateBytes, cpuPct, group: string|null }[], // 按 private 前 25
+  top: { pid, ppid, name, exePath: string|null, createdAt: number|null, workingSetBytes, privateBytes, cpuPct, group: string|null }[], // 按 private 前 25；createdAt 为 Win32_Process.CreationDate（Unix ms，用于进程结束防 PID 复用）
   totals: { processCount: number, nodeCount: number, pythonCount: number },
   startup: {
     // source 取值固定为对 Mole 0.14.0 的 Mole.Core.Startup.StartupSource 枚举名（声明序 0..14，共 15 个源）：
@@ -182,7 +191,7 @@ CliAgent = {
   managementTools: { id, name, installed: boolean, path: string|null, version: string|null,
                      extra: object }[],    // version-center 的 extra: { shortcut, shortcutTarget, port, listening }
   pathDirs: { index: number, dir: string, scope: 'machine'|'user', exists: boolean }[],
-  ai: AiData|null               // 3.3 只读 AI 数据治理；采集失败为 null（旧巡检缺字段）
+  ai: AiData|null               // 3.3 只读采集；3.4 起旧版本可经 ai.quarantine-old 隔离（采集本身仍只读）
 }
 
 AiData = {
@@ -214,7 +223,7 @@ AiData = {
 }
 ```
 
-3.3 的 AI 数据**只读元数据**：`readdir`/`lstat`/读启动脚本（≤64KB），不解析 JSONL、不打开 SQLite。`current` 未确认时 `oldCount=0`，运行中版本即使目录名旧也 `keep=true`。旧版本/超龄会话只进 `findings` 与界面，**不进入** `cleanup` 分级，也没有动作。
+3.3 的 AI 数据**只读元数据**：`readdir`/`lstat`/读启动脚本（≤64KB），不解析 JSONL、不打开 SQLite。`current` 未确认时 `oldCount=0`，运行中版本即使目录名旧也 `keep=true`。3.4 起，`pinVerified=true && oldCount>0` 的版本根可由 `ai.quarantine-old` 逐根隔离（保留 current 与上一版、同卷可回滚、进入 `PURGEABLE`）；超龄会话仍只进 `findings` 与界面，**不进入** `cleanup` 分级，也没有动作。
 
 ### 2.5 git → GitData
 
@@ -379,7 +388,7 @@ Suggestion = {
 ```ts
 ActionDef = {
   id: string, title: string, suggestion: string, tier: 'A'|'B'|'C'|null,
-  kind: 'launch'|'export'|'quarantine'|'restore'|'cleanup'|'install'|'uninstall'|'purge'|'env',   // env（2.0）：改用户级环境变量
+  kind: 'launch'|'export'|'quarantine'|'restore'|'cleanup'|'install'|'uninstall'|'purge'|'env'|'process',   // env（2.0）：改用户级环境变量；process（3.4）：结束进程，高风险、不可回滚、不进自动批次
   risk: 'none'|'low'|'medium'|'high',
   guard?: 'invalid-git-marker',          // 2.0：用专用闸门 assertInvalidGitMarker 代替 assertMutable（执行与回滚都用）
   available(scan, config, params) → { ok: boolean, reason: string|null },
@@ -405,7 +414,7 @@ Plan = PlanBody & { planId, actionId, params, createdAt, expiresAt, fingerprint,
 
 生命周期（`src/actions/index.js`）：
 1. `createPlan(actionId, params)`：校验 `available`，调用 `plan`，计算 `fingerprint = hash({targets, commands, actionId, params})`，存内存并写 `logs/actions/plans/<planId>.json`（含 `actionId`、`title`，服务端据此判断是否变更型）。计划一次性：执行成功、漂移、过期即作废；服务重启后内存计划失效，需重新生成。
-2. `executePlan(planId, confirmText, io)`：计划存在且未过期 → 确认短语严格相等 → **先取全局互斥**（进程内标志 + `logs/actions/.lock`，pid 不存在或超过 3 小时视为陈旧）→ 重新 `plan` 并比对 fingerprint（不一致：「现场已变化，请重新生成计划」）→ 无 blocking 前置失败 → 逐目标 `guard.assertMutable` → 写执行记录 `logs/actions/<execId>.json`（started）→ `execute` → `verify` → 写最终记录；`finally` 释放锁。执行开始前的拒绝抛带 code 的 Error（NO_PLAN / EXPIRED / CONFIRM_MISMATCH / UNAVAILABLE / DRIFT / BLOCKED / GUARD_REJECTED / BUSY），不留执行记录。launch/export 类不取锁。
+2. `executePlan(planId, confirmText, io)`：计划存在且未过期 → 确认短语严格相等 → **先取全局互斥**（进程内标志 + `logs/actions/.lock`，pid 不存在或超过 3 小时视为陈旧）→ 重新 `plan` 并比对 fingerprint（不一致：「现场已变化，请重新生成计划」）→ 无 blocking 前置失败 → 逐目标 `guard.assertMutable`（`kind:'process'` 的目标 `path` 为 null，跳过路径闸门，由 `process.js` 的保护规则把关）→ 写执行记录 `logs/actions/<execId>.json`（started）→ `execute` → `verify` → 写最终记录；`finally` 释放锁。执行开始前的拒绝抛带 code 的 Error（NO_PLAN / EXPIRED / CONFIRM_MISMATCH / UNAVAILABLE / DRIFT / BLOCKED / GUARD_REJECTED / BUSY），不留执行记录。launch/export 类不取锁。
 3. `rollback(execId, confirmText, io)`：确认短语「回滚 <execId 前 6 位>」；对带 `undo` 且状态为 succeeded / verify-failed / failed 的记录有效（半途失败的隔离也要能恢复）；返回 `{ok, summary}`。
 4. `history()` / `getExecution(execId)`：读取执行记录。
 
@@ -518,6 +527,32 @@ await R.assess(rule, { folders, now, isAdmin, processNames, fsx })
 ### 6.7 电池派生 `src/rules/battery.js`（3.3）
 
 纯函数：`capacityHealth`、`healthPercent`、`powerFlow`、`isActivelyCharging`、`isCharged`、`powerWatts`、`batteryTime`、`statusLabel`/`statusCharging`、`severity`。输入 `number|null`，非法/缺失返回 `null` 或 `'unknown'`，不猜 0。采集侧的 `buildBattery` 见 §2.7；本模块不采样、不提权、不改电源设置。
+
+### 6.8 进程结束 `src/actions/process.js`（3.4）
+
+```js
+P.eligibility(proc, { config, scan, selfPid })
+// proc: { pid, name, exePath, createdAt }
+// → { ok, reason }：拒绝 PID≤4、自身/父进程/子进程、缺 createdAt、缺 exePath、
+//   Windows/Program Files/ProgramData、不在 processEndRoots/projectRoots/用户目录、
+//   系统关键名、config.protectedNames、巡检 protectedHits。
+P.candidates(scan, config, limit = 25)     // → [{ pid, name, createdAt }]
+P.inspect(env, pid)                        // 只读：{ ok, found, data:{pid,name,exe,created}, error }
+P.end(env, { pid, createdAt, force })      // 执行：先核对 CreationDate（±2s），再 CloseMainWindow() 或 Kill()
+```
+
+- 两个动作：`process.end`（温和）与 `process.force-end`（强制），`kind:'process'`、`risk:'high'`、`params {pid,name,createdAt}`。
+- 温和结束没有主窗口/5 秒未退出即失败，不自动升级为强制；强制结束是 `Process.Kill()`，仍受同一套保护。
+- 目标 `targets[].path` 为 `null`，不进入路径保护闸门；身份与保护在 `plan`/`execute` 重新核对。
+- 无 `undo`/`rollback`；核验只把「进程不存在」或「PID 已被不同 CreationDate 的进程复用」视为原进程已退出；查询失败不算通过。
+- `config.processEndRoots` 有值时替换默认的用户目录白名单（不是追加）；`config.projectRoots` 始终允许；系统目录、WindowsApps、系统关键进程、勿动名单始终拒绝。
+
+### 6.9 AI 旧版本隔离 `ai.quarantine-old`（3.4）
+
+- `params {rootId}`；`rootId` 必须是 `rules/aiData.VERSION_ROOTS` 中的非 `codex-standalone` 根。
+- 实例来自 `agents.ai.versions.roots` 中 `pinVerified=true && oldCount>0` 的根；`available` 只做纯巡检检查，`plan` 重读版本根/current/pin、`planKeep`、`processesUnder`、`lockCheck`。
+- 只移动旧版本（不是 current/上一版），目标 `<root>\.cm-quarantine\<stamp>\<name>`；同卷、可回滚；`PURGEABLE` 含 `ai.quarantine-old`，永久删除仍需 `quarantine.purge` 单独确认。
+- 没有 current/pin 证据的根不出现实例、不可用；运行中版本不会被列为旧版本。
 
 ## 7. 服务与界面
 

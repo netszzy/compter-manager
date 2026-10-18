@@ -27,6 +27,7 @@ const ACTION_RISK = {
   'entry.quarantine-wrapper': 'low', 'entry.quarantine-shadowed': 'low', 'entry.reinstall': 'medium', 'entry.remove-duplicate': 'medium',
   'cache.npm-clean': 'medium', 'cache.pip-purge': 'medium', 'cache.uv-prune': 'medium', 'cache.pnpm-prune': 'medium',
   'build.quarantine': 'medium', 'codex.quarantine-old': 'medium', 'quarantine.purge': 'high',
+  'ai.quarantine-old': 'medium', 'process.end': 'high', 'process.force-end': 'high',
   'tools.install-wiztree': 'medium', 'tools.install-procexp': 'medium',
   'git.quarantine-marker': 'medium', 'path.user-clean': 'medium',
 };
@@ -419,7 +420,7 @@ function buildCleanup(facts, cfg) {
   const sp = facts.space;
   const g = facts.git;
   const ki = knownItemContext(facts);
-  const bucket = { build: [], codex: [], targetsB: [], nodeModules: [] };
+  const bucket = { build: [], codex: [], ai: [], targetsB: [], nodeModules: [] };
 
   if (sp) {
     for (const t of sp.targets) {
@@ -484,6 +485,21 @@ function buildCleanup(facts, cfg) {
       countInto(B, sp.oldCodexState.unknown ? { known: false } : { known: true, bytes: sp.oldCodexBytes, lowerBound: sp.oldCodexState.lowerBound });
     }
 
+    // 3.4：Codex 之外的 AI 版本根也进入 B 级；每个根单独隔离，保留 current 与上一版。
+    const ai = facts.ai;
+    if (ai) {
+      for (const r of ai.oldRoots) {
+        if (!r || r.id === 'codex-standalone' || !(Number(r.oldCount) > 0)) continue;
+        const ms = { known: isNum(r.oldBytes), bytes: isNum(r.oldBytes) ? r.oldBytes : null, lowerBound: !!r.oldLowerBound };
+        bucket.ai.push({
+          id: `ai-old:${r.id}`, name: `${r.tool} 旧版本（${fmtInt(r.oldCount)} 个）`, path: r.root || null,
+          bytes: ms.bytes, actionId: 'ai.quarantine-old', lowerBound: ms.lowerBound, unknown: !ms.known,
+          note: '保留 current 与上一版；需确认没有进程从这些旧版本目录运行',
+        });
+        countInto(B, ms.known ? ms : { known: false });
+      }
+    }
+
     for (const s of sp.buildSummary) {
       const label = s.kind === 'node-modules' ? `${fmtInt(s.count)} 个 node_modules 目录` : `${fmtInt(s.count)} 个 Python 虚拟环境类目录`;
       const incomplete = s.complete === false ? '（扫描未完成，只是下界）' : '';
@@ -494,7 +510,7 @@ function buildCleanup(facts, cfg) {
       }
     }
   }
-  B.items.push(...bucket.build, ...bucket.nodeModules, ...bucket.codex, ...bucket.targetsB);
+  B.items.push(...bucket.build, ...bucket.nodeModules, ...bucket.codex, ...bucket.ai, ...bucket.targetsB);
 
   // C 级其余默认不动项：未提交工作、.git/数据库、模型与业务数据、代理远控沙箱服务。
   const cHead = [];
@@ -1467,6 +1483,13 @@ function buildSuggestions(facts, cleanup, scan, cfg) {
     actions.push(act('codex.quarantine-old', {},
       sp && sp.oldCodex.length ? `隔离 ${sp.oldCodex.length} 个旧 Codex 独立版（约 ${fmtGiB(sp.oldCodexBytes)}，保留当前版与上一版）` : '隔离旧 Codex 独立版',
       !!(sp && sp.oldCodex.length), noSpace || (sp.oldCodex.length ? null : '没有可隔离的旧版本（保留当前版与上一版）')));
+    // 3.4：Codex 之外的 AI 版本根，每个根单独隔离；没有确认 current/pin 的根不会出现在这里。
+    const aiOld = facts.ai ? facts.ai.oldRoots.filter(r => r && r.id !== 'codex-standalone') : [];
+    for (const r of aiOld) {
+      actions.push(act('ai.quarantine-old', { rootId: r.id },
+        `隔离 ${r.tool} 旧版本（${fmtInt(r.oldCount)} 个，${r.oldBytes == null ? '大小未知' : `${r.oldLowerBound ? '至少 ' : '约 '}${fmtGiB(r.oldBytes)}`}，保留 current 与上一版）`,
+        true));
+    }
     const uv = sp && sp.find('uv-cache');
     const uvFound = toolFound(facts, 'uv');
     actions.push(act('cache.uv-prune', {}, '运行 uv cache prune（只清理未引用缓存）',
@@ -1491,12 +1514,15 @@ function buildSuggestions(facts, cleanup, scan, cfg) {
     const bdText = !sp || !sp.buildDirs.length ? '没有发现的构建目录'
       : !eligible.length ? `${sp.buildDirs.length} 个构建目录都不满足隔离前置，无可计入项`
         : `${eligible.length} 个满足隔离前置的构建目录${elKnown.length ? about(bd, bdLower) : '大小未知'}（共扫描 ${sp.buildDirs.length} 个，其余不满足前置未计入）`;
+    const aiBytes = sumKnown(aiOld.map(r => r.oldBytes));
+    const aiLower = aiOld.some(r => r.oldLowerBound) || aiOld.some(r => !isNum(r.oldBytes));
+    const aiText = aiOld.length ? ` + ${aiOld.length} 个 AI 版本根的旧版本（${aiOld.some(r => isNum(r.oldBytes)) ? about(aiBytes, aiLower) : '大小未知'}）` : '';
     list.push({
       id: 'cache-b', letter: null, title: '第二轮条件性候选', order: 5,
       summary: sp
-        ? `${bdText}${sp.oldCodex.length ? ` + 旧 Codex 独立版${sp.oldCodexState.unknown ? '大小未知' : about(sp.oldCodexBytes, sp.oldCodexState.lowerBound)}` : ''}，合计${about(B.totalBytes, B.lowerBound)}；uv、pnpm 只走原管理器命令，收益不相加。`
+        ? `${bdText}${sp.oldCodex.length ? ` + 旧 Codex 独立版${sp.oldCodexState.unknown ? '大小未知' : about(sp.oldCodexBytes, sp.oldCodexState.lowerBound)}` : ''}${aiText}，合计${about(B.totalBytes, B.lowerBound)}；uv、pnpm 只走原管理器命令，收益不相加。`
         : '缓存与空间区块本次未采集，无法给出第二轮候选。',
-      rationale: '命中忽略规则不等于可以立即删除；构建目录隔离是移到同卷、仓库外的 .cm-quarantine（瞬时、可回滚，不会在仓库里留下未跟踪内容），不释放空间，观察无影响后才能经单独的永久删除动作释放；Next.js 的 .next 可能被运行中的服务读取，只能逐项确认。uv、pnpm 存在硬链接引用或未完成扫描，不能承诺回收量。',
+      rationale: '命中忽略规则不等于可以立即删除；构建目录隔离是移到同卷、仓库外的 .cm-quarantine（瞬时、可回滚，不会在仓库里留下未跟踪内容），不释放空间，观察无影响后才能经单独的永久删除动作释放；Next.js 的 .next 可能被运行中的服务读取，只能逐项确认。AI 旧版本只隔离旧目录，保留 current 与上一版；没有确认 current/pin 的版本根不会出现在这里。uv、pnpm 存在硬链接引用或未完成扫描，不能承诺回收量。',
       recommended: false, risk: maxRisk(actions), actions,
     });
   }

@@ -14,6 +14,7 @@ const TRAITS = {
   'cache.pnpm-prune': { writesDisk: true, needsIdle: 'packageManager' },
   'build.quarantine': { writesDisk: true },
   'codex.quarantine-old': { writesDisk: true },
+  'ai.quarantine-old': { writesDisk: true },
   'git.quarantine-marker': { writesDisk: true },
   'entry.quarantine-wrapper': { writesDisk: true },
   'entry.quarantine-shadowed': { writesDisk: true },

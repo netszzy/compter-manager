@@ -563,6 +563,7 @@ function analyzeProcesses(raw, { config, selfPid }) {
     ppid: p.ppid,
     name: p.name || '',
     exePath: p.exe || null,
+    createdAt: Number.isFinite(Number(p.created)) ? Number(p.created) : null,
     workingSetBytes: Number(p.ws) || 0,
     privateBytes: Number(p.priv) || 0,
     cpuPct: cpuPctOf(p),

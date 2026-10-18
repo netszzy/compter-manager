@@ -22,7 +22,7 @@ const DIRS = {
 };
 const CONFIG_PATH = path.join(DIRS.config, 'audit.config.json');
 const PWSH = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe';
-const TOOL_VERSION = '3.3.0';
+const TOOL_VERSION = '3.4.0';
 
 // ---------- 子进程 ----------
 

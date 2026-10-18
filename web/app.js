@@ -745,6 +745,8 @@
   const RESCAN_HINT = [
     [/^entry\./, ['agents', 'devenv']],
     [/^(cache|build|codex|quarantine)\./, ['space']],
+    [/^ai\./, ['agents']],
+    [/^process\./, ['processes']],
     [/^tools\./, ['agents']],
   ];
 
@@ -1549,6 +1551,13 @@
           { key: 'versions', label: '目录数', num: true, render: r => fmtNum((r.versions || []).length) },
           { key: 'old', label: '旧版本', num: true, render: r => (r.versions || []).length === 0 ? '—' : r.pinVerified ? fmtNum(r.oldCount || 0) : '未判定' },
           { key: 'oldBytes', label: '旧版本大小', num: true, render: r => !r.pinVerified || !(r.oldCount > 0) ? '—' : r.oldBytes == null ? '未知' : fmtBytes(r.oldBytes, r.oldLowerBound) },
+          { key: 'act', label: '操作', render: r => {
+            if (r.id === 'codex-standalone') return h('span', { class: 'small muted' }, '在空间页');
+            if (!r.pinVerified || !(r.oldCount > 0)) return '';
+            const btn = h('button', { class: 'btn small', disabled: !isLatest() || drawerBusy }, '隔离旧版本');
+            btn.addEventListener('click', () => startAction('ai.quarantine-old', { rootId: r.id }, `隔离 ${r.tool} 旧版本`));
+            return btn;
+          } },
           { key: 'note', label: '判定', render: r => (r.versions || []).length === 0 ? h('span', { class: 'small muted' }, '空版本根，无需判定') : r.pinVerified ? '' : h('span', { class: 'small muted' }, r.pinReason || '当前版本未确认，不判定旧版本') },
         ], vs, { id: 'ai-versions' })));
         if (missingRoots > 0) root.append(h('p', { class: 'small muted' }, `另有 ${missingRoots} 个版本根不存在或无法确认，未列出。`));
@@ -1610,13 +1619,30 @@
       { key: 'privateBytes', label: '私有提交', num: true, render: r => fmtBytes(r.privateBytes) },
       { key: 'cpuPct', label: 'CPU', num: true, render: r => r.cpuPct == null ? '未知' : fmtPct(r.cpuPct) },
     ], d.groups || [], { id: 'groups' })));
-    root.append(h('div', { class: 'section' }, sectionHead('私有内存前 25'), table([
+    const endAction = S.actionMap.get('process.end');
+    const forceAction = S.actionMap.get('process.force-end');
+    const endMap = new Map(((endAction && endAction.instances) || []).filter(i => i.available.ok).map(i => [i.params.pid, i.params]));
+    const forceMap = new Map(((forceAction && forceAction.instances) || []).filter(i => i.available.ok).map(i => [i.params.pid, i.params]));
+    const endCell = r => {
+      const p = endMap.get(r.pid);
+      if (!p) return h('span', { class: 'muted small' }, '—');
+      const b = (label, params, cls) => {
+        const btn = h('button', { class: `btn small ${cls || ''}`, disabled: !isLatest() || drawerBusy }, label);
+        btn.addEventListener('click', () => startAction(params.force ? 'process.force-end' : 'process.end', params, `${label} ${r.name} (${r.pid})`));
+        return btn;
+      };
+      const f = forceMap.get(r.pid);
+      return h('div', { class: 'chips' }, b('结束', p), f ? b('强制', f, 'danger') : null);
+    };
+    root.append(callout('warn', '进程结束是不可回滚动作：只在逐项计划 + 逐字确认后执行，不批量、不结束本工具自身/父进程与系统关键进程。温和结束没有主窗口时会失败，可改用「强制」。', I.shield));
+    root.append(h('div', { class: 'section' }, sectionHead('私有内存前 25', '允许结束的进程才有操作按钮'), table([
       { key: 'name', label: '进程' }, { key: 'pid', label: 'PID', num: true }, { key: 'ppid', label: '父 PID', num: true },
       { key: 'group', label: '归组' },
       { key: 'privateBytes', label: '私有提交', num: true, render: r => fmtBytes(r.privateBytes) },
       { key: 'workingSetBytes', label: '工作集', num: true, render: r => fmtBytes(r.workingSetBytes) },
       { key: 'cpuPct', label: 'CPU', num: true, render: r => r.cpuPct == null ? '' : fmtPct(r.cpuPct) },
       { key: 'exePath', label: '程序', render: r => pathText(r.exePath) },
+      { key: 'end', label: '操作', render: endCell },
     ], d.top || [], { id: 'top' })));
     const st = d.startup || {};
     const protectedSet = new Set((d.protectedHits || []).map(x => `${x.kind}:${x.name}`.toLowerCase()));

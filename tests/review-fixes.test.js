@@ -163,7 +163,7 @@ test('永久删除入口由动作目录下发，界面不再自己抄清单', as
   const list = await A.listActions(null, U.loadConfig());
   const purgeable = list.actions.filter(a => a.purgeable === true).map(a => a.id).sort();
   assert.deepEqual(purgeable, [...catalog.PURGEABLE].sort(), '/api/actions 的 purgeable 必须与动作目录的 PURGEABLE 一致');
-  assert.deepEqual(purgeable, ['build.quarantine', 'codex.quarantine-old']);
+  assert.deepEqual(purgeable, ['ai.quarantine-old', 'build.quarantine', 'codex.quarantine-old']);
 });
 
 test('提权路径的两个 SHA-256 失配分支都必须拒绝启动 UAC', async () => {

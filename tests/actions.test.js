@@ -15,6 +15,8 @@ const G = require('../src/actions/guard');
 const Q = require('../src/actions/quarantine');
 const H = require('../src/actions/_util');
 const catalog = require('../src/actions/catalog');
+const P = require('../src/actions/process');
+const AI = require('../src/rules/aiData');
 
 const ROOT = path.join(U.DIRS.tmp, 'test-actions', `run-${process.pid}-${U.randomId(3)}`);
 const BASE_CONFIG = U.loadConfig();
@@ -176,12 +178,12 @@ async function wrapperFixture(dir) {
 
 // ---------- 目录与一致性 ----------
 
-test('listActions：25 个动作（2.0 新增 git.quarantine-marker、path.user-clean）与分析层 id/风险一致，带可用性与实例', async () => {
+test('listActions：28 个动作（2.0 新增 git.quarantine-marker、path.user-clean；3.4 新增进程结束与 AI 旧版本隔离）与分析层 id/风险一致，带可用性与实例', async () => {
   const dir = await caseDir('list');
   const fx = await wrapperFixture(dir);
   const out = await A.listActions(fx.scan, clone(BASE_CONFIG));
   assert.equal(out.scanId, fx.scan.id);
-  assert.equal(out.actions.length, 25);
+  assert.equal(out.actions.length, 28);
   const analysis = require('../src/analysis');
   for (const a of out.actions) {
     assert.equal(analysis.ACTION_RISK[a.id], a.risk, `风险不一致：${a.id}`);
@@ -808,4 +810,115 @@ test('guard 按巡检里的注册表登记保护 WSL 发行版数据目录（不
   assert.ok(parent.some(h => h.kind === 'protected'), '包含发行版目录的上级也要拒绝');
   const other = G.staticCheck(String.raw`D:\vm\other\build`, { config: cfg, scan });
   assert.ok(!other.some(h => h.kind === 'protected'), '无关目录不受影响');
+});
+
+test('process.end / force-end：PID 与创建时间核对、逐字确认、核验退出、不可回滚', async () => {
+  const dir = await caseDir('process-end');
+  const CREATED = 1700000000000;
+  const scan = scanOf({
+    processes: {
+      top: [{ pid: 1234, name: 'dummy.exe', exePath: 'C:\\Users\\x\\dummy.exe', createdAt: CREATED, privateBytes: 1 }],
+      excludedPids: [], protectedHits: [],
+    },
+  });
+  const config = clone(BASE_CONFIG);
+  config.processEndRoots = ['C:\\Users\\x'];
+  let ended = false;
+  const pwshJson = async script => {
+    if (script.includes('CloseMainWindow') || script.includes('$proc.Kill()')) {
+      ended = true;
+      return { ok: true, data: { ok: true, pid: 1234 }, error: null };
+    }
+    if (script.includes('Win32_Process')) {
+      return { ok: true, data: ended ? { found: false } : { found: true, pid: 1234, name: 'dummy.exe', exe: 'C:\\Users\\x\\dummy.exe', created: CREATED }, error: null };
+    }
+    throw new Error(`打桩：未预期的 pwshJson：${script.slice(0, 60)}`);
+  };
+  const d = depsFor(dir, { scan, config, pwshJson });
+
+  const plan = await A.createPlan('process.end', { pid: 1234, name: 'dummy.exe', createdAt: CREATED }, d);
+  assert.equal(plan.blocked, false, JSON.stringify(plan.prechecks));
+  assert.equal(plan.confirmPhrase, '结束进程 dummy.exe (1234)');
+  assert.equal(plan.targets[0].path, null, '进程目标不进入文件保护闸门');
+  assert.match(plan.backup, /不做备份/);
+  assert.match(plan.rollback, /不可回滚/);
+  const rec = await A.executePlan(plan.planId, plan.confirmPhrase, mkio(), d);
+  assert.equal(rec.status, 'succeeded', JSON.stringify(rec.verify));
+  assert.equal(rec.undo, null, '进程结束没有 undo');
+  assert.equal(ended, true);
+
+  ended = false;
+  const fp = await A.createPlan('process.force-end', { pid: 1234, name: 'dummy.exe', createdAt: CREATED }, d);
+  assert.equal(fp.confirmPhrase, '强制结束进程 dummy.exe (1234)');
+  const fr = await A.executePlan(fp.planId, fp.confirmPhrase, mkio(), d);
+  assert.equal(fr.status, 'succeeded', JSON.stringify(fr.verify));
+
+  await assert.rejects(
+    A.createPlan('process.end', { pid: 1234, name: 'dummy.exe', createdAt: CREATED - 5000 }, d),
+    /UNAVAILABLE|巡检记录/,
+    '参数里的创建时间必须与巡检一致',
+  );
+  await assert.rejects(A.createPlan('process.end', { pid: 4, name: 'System', createdAt: CREATED }, d), /pid 参数无效/);
+});
+
+test('process 保护：系统关键进程、系统目录、勿动名单与自身进程都拒绝', () => {
+  const cfg = { processEndRoots: ['C:\\Users\\x'], projectRoots: [], protectedNames: [{ pattern: 'clash|vpn', reason: '代理' }] };
+  const scan = scanOf({ processes: { top: [], excludedPids: [77], protectedHits: [{ kind: 'service', name: 'vpnhelper.exe', reason: '代理服务' }] } });
+  const p = over => P.eligibility({ pid: 1234, name: 'app.exe', exePath: 'C:\\Users\\x\\app.exe', createdAt: 1, ...over }, { config: cfg, scan });
+  assert.equal(p({ name: 'csrss.exe', exePath: 'C:\\Users\\x\\csrss.exe' }).ok, false);
+  assert.match(p({ exePath: 'C:\\Windows\\System32\\app.exe' }).reason, /系统目录/);
+  assert.match(p({ name: 'vpnhelper.exe' }).reason, /勿动|代理/);
+  assert.match(p({ pid: 77 }).reason, /自身/);
+  assert.match(p({ exePath: 'D:\\other\\app.exe' }).reason, /允许结束的目录/);
+  assert.equal(p({}).ok, true);
+
+  // 查询失败不是「进程不存在」：found=null 必须让上层判为未知，不能当作已退出。
+  return Promise.all([
+    P.inspect({ pwshJson: async () => ({ ok: true, data: { found: null, error: 'WMI 失败' } }) }, 1),
+    P.inspect({ pwshJson: async () => ({ ok: true, data: { found: false } }) }, 1),
+  ]).then(([bad, gone]) => {
+    assert.equal(bad.ok, false);
+    assert.equal(bad.found, null);
+    assert.equal(gone.ok, true);
+    assert.equal(gone.found, false);
+  });
+});
+
+test('ai.quarantine-old：按 current/pin 隔离旧版本，保留 current，可回滚', async () => {
+  const dir = await caseDir('ai-quarantine');
+  const localapp = path.join(dir, 'localapp');
+  const root = path.join(localapp, 'cursor-agent', 'versions');
+  for (const v of ['1.0.0', '1.1.0', '1.2.0']) await writeFile(path.join(root, v, 'agent.exe'), 'x');
+  const script = path.join(localapp, 'cursor-agent', 'cursor-agent.ps1');
+  await writeFile(script, '$p = Join-Path $PSScriptRoot "versions\\1.2.0\\agent.exe"\n& $p');
+  const oldLocal = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = localapp;
+  try {
+    const aiRoot = { id: 'cursor-agent', tool: 'Cursor Agent', root, pinVerified: true, current: '1.2.0', oldCount: 1, oldBytes: 1, versions: [] };
+    const scan = scanOf({
+      agents: { ai: { versions: { roots: [aiRoot], oldCount: 1, oldBytes: 1, pinUnknown: [] } } },
+      processes: { top: [], excludedPids: [], protectedHits: [] },
+    });
+    const config = clone(BASE_CONFIG);
+    config.ai = { ...(config.ai || {}), versionKeep: 2 };
+    const d = depsFor(dir, { scan, config, guard: { ...quietGuard(), assertMutable: async () => {} } });
+
+    const plan = await A.createPlan('ai.quarantine-old', { rootId: 'cursor-agent' }, d);
+    assert.equal(plan.blocked, false, JSON.stringify(plan.prechecks));
+    assert.equal(plan.confirmPhrase, '隔离 AI 旧版本（cursor-agent）');
+    assert.deepEqual(plan.targets.map(t => path.basename(t.path)), ['1.0.0']);
+    const rec = await A.executePlan(plan.planId, plan.confirmPhrase, mkio(), d);
+    assert.equal(rec.status, 'succeeded', JSON.stringify(rec.verify));
+    assert.equal(await U.exists(path.join(root, '1.0.0')), false);
+    assert.equal(await U.exists(path.join(root, '1.1.0')), true);
+    assert.equal(await U.exists(path.join(root, '1.2.0')), true);
+    const quarantined = path.join(root, Q.QUAR_TAG);
+    assert.equal(await U.exists(quarantined), true);
+
+    const rb = await A.rollback(rec.id, `回滚 ${rec.id.slice(0, 6)}`, mkio(), d);
+    assert.equal(rb.ok, true, rb.summary);
+    assert.equal(await U.exists(path.join(root, '1.0.0')), true);
+  } finally {
+    if (oldLocal == null) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = oldLocal;
+  }
 });

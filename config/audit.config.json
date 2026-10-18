@@ -563,6 +563,11 @@
     "sessionMaxFiles": 2000,
     "sessionMaxDirs": 800
   },
+  "processEndRoots": [
+    "%USERPROFILE%",
+    "%LOCALAPPDATA%",
+    "%APPDATA%"
+  ],
   "buildScan": {
     "roots": [
       "E:\\cc",

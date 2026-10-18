@@ -1,5 +1,29 @@
 # 变更记录
 
+## 3.4.0（2026-10-18）
+
+项目定位从「只读巡检」调整为「只读巡检 + 分级修复」。采集层仍严格只读；新增的变更仍只能经计划、逐字确认、指纹复核、保护闸门、执行与核验。可修复机制的全量再梳理见 [docs/MOLE-3.4-repair.md](docs/MOLE-3.4-repair.md)。
+
+**进程结束（首批，高风险、逐项确认、不可回滚）**
+
+- 新增 `src/actions/process.js`：进程保护、候选筛选、PID + `CreationDate` 身份核对、温和/强制结束。`process.end` 只调用 `CloseMainWindow()`；没有主窗口或 5 秒未退出就失败，不自动升级为强制。`process.force-end` 才调用 `Kill()`。
+- 保护规则：PID≤4、本工具自身/父进程/子进程、读不到程序路径、Windows/Program Files/ProgramData、`config.processEndRoots`/`projectRoots`/用户目录之外、系统关键进程、`config.protectedNames`、巡检 `protectedHits` 一律拒绝；不读取/不持久化命令行，不做服务控制、不批量执行。
+- 动作目录新增 `process.end`/`process.force-end`（`kind:'process'`、high risk、`params {pid,name,createdAt}`）；目标 `path:null`，不进入路径闸门；无 `undo`/`rollback`；核验只把「进程不存在」或「PID 已被不同 CreationDate 复用」视为原进程已退出。
+- 进程采集 `processes.top[]` 新增 `createdAt`（`Win32_Process.CreationDate`，Unix ms），用于防 PID 复用；其余采集保持只读。
+
+**AI 旧版本隔离（可回滚）**
+
+- 新增 `ai.quarantine-old`：只处理 `agents.ai.versions.roots` 中 `pinVerified=true && oldCount>0` 的非 `codex-standalone` 根；计划阶段重读 current/pin、`planKeep`、`processesUnder`、占用检查；只移动旧版本（保留 current 与上一版）到 `<root>\.cm-quarantine\<时间戳>`；`PURGEABLE` 已纳入，永久删除仍需 `quarantine.purge` 单独确认。
+- 分析层新增 B 级 AI 旧版本条目与「第二轮条件性候选」动作；`ACTION_RISK`、`skipReasons` 同步。没有 current/pin 证据的根不出现按钮。
+- 窗口：进程页前 25 行对允许结束的进程显示「结束/强制」；Agent 页版本根在有旧版本且 current 已确认时显示「隔离旧版本」。
+
+**文档与验证**
+
+- 新增 `docs/MOLE-3.4-repair.md`（Mole 可修复机制逐项处置、下一批候选、明确不做）；README/CONTRACT/WORKFLOW/CHANGELOG 与版本 3.4.0 同步；状态栏文案改为「巡检与分级修复」。
+- 新增 3 个动作层测试：进程结束的 PID/创建时间核对、确认短语、核验退出、不可回滚；进程保护；AI 旧版本保留 current/上一版、隔离与回滚。`listActions` 由 25 个动作更新为 28 个，`PURGEABLE` 一致性测试同步。
+- 真机受控验证：用本项目派生的 `node.exe` 子进程实测 `P.inspect`/`P.end`：错误创建时间被拒（「PID 已被复用，拒绝结束」），正确创建时间强制结束后进程不存在；未在真实业务进程上执行结束动作。
+- `node --test "tests/*.test.js"`：**289/289** 通过，0 失败 0 跳过；全部 JS `node --check` 通过。
+
 ## 3.3.0（2026-10-18）
 
 对照 `E:\cc\Mole` 0.14.0 逆向成果包的 findings 04–14，把适用机制吸收进巡检台的只读边界。逐项取舍见 [docs/MOLE-3.3.md](docs/MOLE-3.3.md)。

@@ -460,7 +460,7 @@ test('分级合计：下界与未知不能显示成精确值或 0', () => {
   assert.match(R.renderMarkdown({ ...u, analysis: c }, config), /第二轮条件性候选：至少 /);
 });
 
-test('AI 数据：旧版本/未确认版本/超龄会话是只读发现，不进入 A/B 清理分级', () => {
+test('AI 数据：旧版本/未确认版本/超龄会话的只读发现与勿动清单', () => {
   const s = sample();
   s.sections.agents.data.ai = {
     tools: [
@@ -509,6 +509,31 @@ test('AI 数据：旧版本/未确认版本/超龄会话是只读发现，不进
   const partial = A.analyze(t, config);
   assert.equal(byId(partial, 'ai-versions-partial').severity, 'info');
   assert.match(byId(partial, 'ai-versions-partial').detail, /未知，不是 0/);
+});
+
+test('AI 旧版本进入 B 级并给出 ai.quarantine-old 动作（Codex 独立版仍走自己的动作）', () => {
+  const s = sample();
+  s.sections.agents.data.ai = {
+    tools: [],
+    versions: {
+      roots: [
+        { id: 'codex-app-server', tool: 'Codex', root: 'C:\\Users\\netsz\\.codex\\packages\\app-server-daemon\\releases', exists: true,
+          pinVerified: true, current: '0.163.0-x', currentSource: 'current-link', oldCount: 2, oldBytes: U.GiB, oldLowerBound: false, oldUnknown: 0, versions: [] },
+      ],
+      oldCount: 2, oldBytes: U.GiB, oldLowerBound: false, oldUnknown: 0, pinUnknown: [],
+    },
+    sessions: { claude: { files: 0, bytes: 0, staleFiles: 0, staleBytes: 0, retentionDays: 90, truncated: false },
+      codex: { files: 0, bytes: 0, staleFiles: 0, staleBytes: 0, retentionDays: 120, complete: true } },
+  };
+  const a = A.analyze(s, config);
+  const item = a.cleanup.tiers[1].items.find(i => i.id === 'ai-old:codex-app-server');
+  assert.ok(item, 'AI 旧版本应进入 B 级');
+  assert.equal(item.actionId, 'ai.quarantine-old');
+  assert.equal(item.bytes, U.GiB);
+  assert.ok(!a.cleanup.tiers[1].items.some(i => i.id === 'ai-old:codex-standalone'), '不重复 Codex 独立版');
+  const cb = sug(a, 'cache-b');
+  assert.ok(cb.actions.some(x => x.actionId === 'ai.quarantine-old' && x.params.rootId === 'codex-app-server'));
+  assert.equal(byId(a, 'ai-old-versions').severity, 'medium');
 });
 
 test('电池：健康度/循环次数与低电量产生发现；未检测到电池不产生发现', () => {

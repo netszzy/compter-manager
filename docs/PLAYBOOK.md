@@ -6,6 +6,8 @@
 
 **3.0 兼容契约**：`playbook safe` 不再有独立执行器，单一调用链为 `runPlaybook` → `runFix('safe')`。窗口移除独立优化预案面板，只保留「一键修复」。API / CLI 保留 `playbook safe`，两句确认均可用：`执行安全优化`、`执行安全修复`；内部统一传给 `fix` 的安全级确认短语。CLI JSON 采用 `kind: 'fix'` 形状，不再含 `resolved`、`appeared`、`remaining`；新报告写 `*-fix-safe.md`，不再写 `*-optimize-safe.md`。旧优化记录保留为历史文件。
 
+**3.4 补充**：`process.end` / `process.force-end` 与 `ai.quarantine-old` 永远是逐项确认，不进入任何自动级别。进程结束不可回滚，AI 旧版本隔离可回滚；两者都不会被 `playbook` / `fix --level` 批量执行。
+
 ## 一、怎么跑
 
 | 入口 | 预演（只读） | 执行 |

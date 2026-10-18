@@ -26,7 +26,7 @@ const LEVEL_SUMMARY = {
   aggressive: '标准级的动作不再要求所在建议被推荐（仍只限可完整回滚的隔离/导出）；卸载、安装、清理、永久删除、改注册表照样不做。',
 };
 // 这些类型永远需要逐项确认，任何级别都不进自动批次。
-const MANUAL_KINDS = new Set(['install', 'uninstall', 'cleanup', 'purge', 'env', 'registry', 'service']);
+const MANUAL_KINDS = new Set(['install', 'uninstall', 'cleanup', 'purge', 'env', 'registry', 'service', 'process']);
 
 // 动作 → 级别、理由、回滚方式、执行后要复扫的阶段。没有登记的动作一律 manual。
 const POLICY = {

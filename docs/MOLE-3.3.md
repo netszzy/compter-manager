@@ -1,5 +1,7 @@
 # Mole 0.14.0 新成果整合台账（compter_manager 3.3）
 
+> 3.4 追加：旧版本已可由 `ai.quarantine-old` 逐根隔离，进程结束见 `docs/MOLE-3.4-repair.md`。本文保留 3.3 当时的「只读」取舍。
+
 本文件记录 2026-10-18 对 `E:\cc\Mole` 成果包 **findings 04–14** 的逐项对照与取舍。
 目标不是把对方的界面或规则表搬过来，而是把**可复用的机制语义**落进本项目的只读边界里。
 
@@ -52,7 +54,7 @@
 
 ### 2.2 没有吸收什么
 
-- **清理/恢复动作**：`AIDataCleaner`、`AIRecoveryProtocol`、`AIRecoveryStore`、SQLite compaction。这些是变更链；本工具没有 AI 清理动作，也不写恢复副本。旧版本/超龄会话只作为只读发现，不提供批量删除入口。
+- **清理/恢复动作**：`AIDataCleaner`、`AIRecoveryProtocol`、`AIRecoveryStore`、SQLite compaction。这些是变更链；本工具没有 AI 清理动作，也不写恢复副本。旧版本/超龄会话在 3.3 只作为只读发现，不提供批量删除入口；3.4 起旧版本可逐根隔离（仍不删会话）。
 - **会话正文解析**：对方读 Claude transcript 的 cwd/首句/时间；本工具**只读文件元数据**，不打开 JSONL。因此没有孤儿会话判定，只统计超龄文件。这是有意的隐私边界，不是遗漏。
 - **`AIReleaseGate` / `AIThresholds` 未解码常量**：没有可验证语义，不猜。
 
