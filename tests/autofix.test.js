@@ -87,12 +87,14 @@ function fakeAnalysis(actions, findings = []) {
 const WRAP = c => ({ actionId: 'entry.quarantine-wrapper', params: { command: c }, label: `隔离 ${c}` });
 
 function harness({ pre, rescans = [], exec = {}, rollbackOk = true }) {
-  const calls = { scans: [], exec: [], rollback: [], plans: [] };
+  const calls = { scans: [], scanOptions: [], exec: [], rollback: [], plans: [], planOptions: [] };
   let n = 0;
   const mkScan = (phases, analysis, status = 'ok') => ({ id: `scan-${++n}`, sections: Object.fromEntries(phases.map(p => [p, { status }])), analysis });
   const scanner = {
-    async runScan({ phases }) {
+    async runScan(options) {
+      const { phases } = options;
       calls.scans.push(phases);
+      calls.scanOptions.push(options);
       if (calls.scans.length === 1) return mkScan(phases, pre);
       const r = rescans.shift();
       if (r === 'throw') throw new Error('扫描崩了');
@@ -101,8 +103,9 @@ function harness({ pre, rescans = [], exec = {}, rollbackOk = true }) {
     },
   };
   const actions = {
-    async createPlan(id, params) {
+    async createPlan(id, params, options) {
       calls.plans.push([id, params]);
+      calls.planOptions.push(options);
       const blocked = exec[params.command] === 'blocked';
       return { planId: `p-${params.command}`, confirmPhrase: `隔离 ${params.command} 失效入口`, blocked, summary: 's', targets: [{ path: `C:\\bin\\${params.command}.cmd` }],
         prechecks: blocked ? [{ name: '锁', blocking: true, ok: false, detail: '被占用' }] : [] };
@@ -134,6 +137,10 @@ test('runFix --dry-run：只复扫与生成计划，不执行；条目带级别�
   const r = await run(h, 'safe', { dryRun: true });
   assert.equal(h.calls.exec.length, 0);
   assert.deepEqual(h.calls.scans, [['devenv', 'agents', 'git']]);
+  assert.equal(h.calls.scanOptions[0].persist, false, '临时复扫不进 runs/history');
+  assert.equal(h.calls.planOptions[0].ephemeralPlan, true, '预演计划不注册/落盘');
+  assert.equal(r.beforeScanPersisted, false);
+  assert.equal(r.items[0].planId, null, '未注册的预演计划不暴露可执行 ID');
   assert.equal(r.items.length, 1);
   assert.equal(r.items[0].level, 'safe');
   assert.match(r.items[0].rollbackHow, /改回原名|回滚/);
@@ -148,6 +155,9 @@ test('runFix：执行→复扫核验通过保留；核验失败与复扫出现�
   const regress = fakeAnalysis([], [{ id: 'agents-new-broken', section: 'agents', severity: 'medium', title: '新的失效入口', paths: ['C:\\x'] }]);
   const h = harness({ pre, exec: { b: 'verify-failed', d: 'blocked' }, rescans: [pre, regress] });
   const r = await run(h, 'safe', { confirmText: '执行安全修复', expect: pre.suggestions[0].actions.map(a => ({ actionId: a.actionId, params: a.params })) });
+  assert.equal(r.beforeScanPersisted, true);
+  assert.equal(h.calls.scanOptions[0].persist, true, '执行前复扫保留为正式巡检');
+  assert.equal(h.calls.planOptions[0].ephemeralPlan, false, '执行计划正常注册');
   assert.deepEqual(r.items.map(x => x.status), ['succeeded', 'healed', 'healed', 'skipped-blocked']);
   assert.deepEqual(h.calls.exec.map(e => e[1]), ['隔离 a 失效入口', '隔离 b 失效入口', '隔离 c 失效入口'], '用计划自己的确认短语执行');
   assert.deepEqual(h.calls.rollback, [['abcdefb', '回滚 abcdef'], ['abcdefc', '回滚 abcdef']]);

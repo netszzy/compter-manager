@@ -202,7 +202,7 @@ async function runFix(levelArg, o = {}) {
   const startedAt = U.nowIso();
   const preScan = ['devenv', 'agents', 'git'];
   log(`自动修复（${LEVEL_TITLE[level]}级）：先只读复扫 ${preScan.join('、')}，按现场重新判断。`);
-  const before = await scanner.runScan({ phases: preScan, onEvent: o.onEvent, signal: o.signal, incremental: true, trigger: 'autofix-rescan' });
+  const before = await scanner.runScan({ phases: preScan, onEvent: o.onEvent, signal: o.signal, incremental: true, trigger: 'autofix-rescan', persist: !o.dryRun });
   if (o.signal && o.signal.aborted) throw new Error('已取消');
   const defs = await catalogMap();
   const sel = select(level, before.analysis, defs, before);
@@ -213,12 +213,13 @@ async function runFix(levelArg, o = {}) {
     for (const p of picks.filter(x => !ok.has(expectKey(x)))) deferred.push({ ...p, suggestionTitle: '预演后新出现', why: '预演之后才出现，没有给你看过计划，本次未执行', advice: '重新预演，确认后再执行' });
     picks = picks.filter(x => ok.has(expectKey(x)));
   }
-  log(`复扫完成（巡检 ${before.id}）：自动修复 ${picks.length} 项，需你决定 ${deferred.length} 项。`);
+  const scanLabel = o.dryRun ? `临时复扫完成（未保存，巡检 ${before.id}）` : `复扫完成（巡检 ${before.id}）`;
+  log(`${scanLabel}：自动修复 ${picks.length} 项，需你决定 ${deferred.length} 项。`);
 
   const planned = [];
   for (const p of picks) {
     try {
-      const plan = await actions.createPlan(p.actionId, p.params, { ...deps, scan: before });
+      const plan = await actions.createPlan(p.actionId, p.params, { ...deps, scan: before, ephemeralPlan: !!o.dryRun });
       planned.push({ ...p, plan });
       log(`  计划 ${p.actionId} ${JSON.stringify(p.params)}：${plan.blocked ? '有阻断项，跳过' : '前置检查通过'}`);
     } catch (e) {
@@ -229,10 +230,10 @@ async function runFix(levelArg, o = {}) {
 
   const result = {
     kind: 'fix', level, levelTitle: LEVEL_TITLE[level], confirmPhrase: CONFIRM[level] || null, dryRun: !!o.dryRun,
-    startedAt, finishedAt: null, beforeScanId: before.id, afterScanId: null, aborted: null,
+    startedAt, finishedAt: null, beforeScanId: before.id, beforeScanPersisted: !o.dryRun, afterScanId: null, aborted: null,
     items: planned.map(x => ({
       actionId: x.actionId, params: x.params, label: x.label, risk: x.risk, kind: x.kind, level: x.level, levelWhy: x.levelWhy, rollbackHow: x.rollbackHow,
-      planId: x.plan ? x.plan.planId : null, blocked: x.plan ? x.plan.blocked : null, error: x.error || null,
+      planId: x.plan && !o.dryRun ? x.plan.planId : null, blocked: x.plan ? x.plan.blocked : null, error: x.error || null,
       summary: x.plan ? x.plan.summary : null,
       targets: x.plan ? x.plan.targets.map(t => t.path || t.label) : [],
       failedChecks: x.plan ? x.plan.prechecks.filter(c => c.blocking && !c.ok).map(c => `${c.name}：${c.detail}`) : [],

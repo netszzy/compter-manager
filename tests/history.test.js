@@ -114,3 +114,12 @@ test('seedIfMissing：history.jsonl 不存在时用现有巡检补齐；已存�
   assert.deepEqual((await H.read({ file })).map(e => e.id), ['20261015-080000', '20261015-090000'], '按时间正序');
   assert.equal(await H.seedIfMissing(scanner, file), 0);
 });
+
+test('readForScan 预演模式：history 不存在时从现有 runs 内存取数，不创建文件', async () => {
+  const file = path.join(DIR, 'preview', 'history.jsonl');
+  const scans = [analyzed('20261015-090000'), analyzed('20261015-080000')];
+  const scanner = { listRuns: async () => scans.map(s => ({ id: s.id })), loadScan: async id => scans.find(s => s.id === id) };
+  const rows = await H.readForScan(scanner, { limit: 1, file, persist: false });
+  assert.deepEqual(rows.map(e => e.id), ['20261015-090000'], '仍按历史时间顺序取最近记录');
+  assert.equal(fs.existsSync(file), false, '预演不得创建 history.jsonl');
+});

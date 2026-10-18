@@ -68,7 +68,7 @@ async function main() {
     const res = await F.runFix(level, { dryRun: has('--dry-run'), confirmText: opt('--confirm') || '', expect, io,
       onEvent: ev => { if (ev.type === 'phase') process.stderr.write(`  [复扫] ${ev.title}\n`); } });
     out({
-      level: res.level, dryRun: res.dryRun, confirmPhrase: res.confirmPhrase, beforeScanId: res.beforeScanId, afterScanId: res.afterScanId, aborted: res.aborted,
+      level: res.level, dryRun: res.dryRun, confirmPhrase: res.confirmPhrase, beforeScanId: res.beforeScanId, beforeScanPersisted: res.beforeScanPersisted, afterScanId: res.afterScanId, aborted: res.aborted,
       items: res.items.map(x => ({ actionId: x.actionId, params: x.params, level: x.level, risk: x.risk, rollback: x.rollbackHow, status: x.status, blocked: x.blocked,
         failedChecks: x.failedChecks, execId: x.execId, result: x.resultSummary, rescan: x.rescan, healed: x.healed, targets: x.targets })),
       deferred: res.deferred.map(d => `[${F.LEVEL_TITLE[d.level] || d.level}] ${d.label || d.actionId}：${d.why}`),
@@ -119,7 +119,7 @@ async function main() {
         onEvent: ev => { if (ev.type === 'phase') process.stderr.write(`  [复扫] ${ev.title}\n`); } });
       out({
         playbook: 'safe', kind: 'fix', level: 'safe', dryRun: res.dryRun, confirmPhrase: F.CONFIRM.safe,
-        beforeScanId: res.beforeScanId, afterScanId: res.afterScanId, aborted: res.aborted,
+        beforeScanId: res.beforeScanId, beforeScanPersisted: res.beforeScanPersisted, afterScanId: res.afterScanId, aborted: res.aborted,
         items: res.items.map(x => ({ actionId: x.actionId, params: x.params, level: x.level, risk: x.risk, rollback: x.rollbackHow,
           status: x.status, blocked: x.blocked, failedChecks: x.failedChecks, execId: x.execId, result: x.resultSummary,
           rescan: x.rescan, healed: x.healed, targets: x.targets })),

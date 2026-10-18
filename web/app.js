@@ -1047,7 +1047,8 @@
     runFixJob({ level, dryRun: true }, area, async res => {
       if (!res) return;
       const runnable = (res.items || []).filter(x => !x.blocked && !x.error);
-      area.append(h('h4', null, `将自动修复（${runnable.length} 项，基于巡检 ${res.beforeScanId}）`), fixItemsTable(res.items));
+      const scanLabel = res.beforeScanPersisted === false ? `临时复扫 ${res.beforeScanId}（未保存）` : `巡检 ${res.beforeScanId}`;
+      area.append(h('h4', null, `将自动修复（${runnable.length} 项，基于${scanLabel}）`), fixItemsTable(res.items));
       area.append(h('h4', null, `需要你逐项决定（${(res.deferred || []).length} 项，不会自动执行）`), deferredTable(res.deferred));
       await refreshState();
       S.viewingId = S.latestId;

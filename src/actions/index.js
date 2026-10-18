@@ -271,7 +271,8 @@ async function prunePlans(env) {
 }
 
 /**
- * 生成计划（只读）：校验可用性 → def.plan 重查现场 → 计算指纹与阻断状态 → 存内存并落盘。
+ * 生成计划（只读）：校验可用性 → def.plan 重查现场 → 计算指纹与阻断状态。
+ * 常规计划会存内存并落盘；ephemeralPlan 仅返回预演结果，不注册可执行计划或写计划文件。
  * @returns {Promise<object>} Plan
  */
 async function createPlan(actionId, params, deps = {}) {
@@ -298,10 +299,12 @@ async function createPlan(actionId, params, deps = {}) {
     fingerprint: fingerprintOf(def.id, p, body),
     blocked: failedBlocking(body).length > 0,
   };
-  // 存副本：调用方改动返回值不能影响服务端保存的计划。
-  plans.set(plan.planId, JSON.parse(JSON.stringify(plan)));
-  await U.writeJsonAtomic(path.join(env.dirs.plans, `${plan.planId}.json`), plan);
-  await prunePlans(env).catch(() => {});
+  if (deps.ephemeralPlan !== true) {
+    // 存副本：调用方改动返回值不能影响服务端保存的计划。
+    plans.set(plan.planId, JSON.parse(JSON.stringify(plan)));
+    await U.writeJsonAtomic(path.join(env.dirs.plans, `${plan.planId}.json`), plan);
+    await prunePlans(env).catch(() => {});
+  }
   return plan;
 }
 

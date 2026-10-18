@@ -692,6 +692,16 @@ test('export.protect-list：只写 reports/，不占互斥锁，内容含有改�
   await assert.rejects(A.createPlan('export.protect-list', { scanId: '../evil' }, d), /scanId 参数无效/);
 });
 
+test('预演计划只返回计算结果：不注册可执行计划，也不写 plans 文件', async () => {
+  const dir = await caseDir('ephemeral-plan');
+  const scan = scanOf({ git: { repos: [{ path: 'E:\\fixture\\dirty-repo', dirty: true, trackedChanges: 1, untrackedEntries: 0, conflicts: 0, isLinkedWorktree: false, branch: 'main', ahead: 0 }], invalidMarkers: [] } });
+  const d = depsFor(dir, { scan, ephemeralPlan: true });
+  const plan = await A.createPlan('export.protect-list', { scanId: scan.id }, d);
+  assert.ok(plan.planId);
+  assert.equal(fs.existsSync(path.join(d.dirs.actions, 'plans')), false, '没有创建计划目录/文件');
+  await assert.rejects(A.executePlan(plan.planId, '', mkio(), d), e => e.code === 'NO_PLAN', '预演结果不能直接执行');
+});
+
 // ---------- 保护闸门 ----------
 
 test('guard.assertMutable：拒绝盘根、用户目录、受保护路径、系统目录、浅路径与相对路径', async () => {

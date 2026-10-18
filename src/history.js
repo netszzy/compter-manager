@@ -66,18 +66,34 @@ async function append(scan, file = FILE()) {
 }
 
 /** history.jsonl 还不存在时，用现有 runs/<id>/scan.json 补齐（按时间正序）。只读巡检产物，只写 history.jsonl。 */
-async function seedIfMissing(scanner, file = FILE()) {
-  try { await fsp.access(file); return 0; } catch { /* 不存在才补 */ }
+async function rowsFromRuns(scanner) {
   const runs = (await scanner.listRuns()).slice().reverse();
-  const lines = [];
+  const rows = [];
   for (const r of runs) {
     const scan = await scanner.loadScan(r.id);
-    if (scan && scan.analysis && !scan.analysis.error) lines.push(JSON.stringify(metricsOf(scan)));
+    if (scan && scan.analysis && !scan.analysis.error) rows.push(metricsOf(scan));
   }
-  if (!lines.length) return 0;
+  return rows;
+}
+
+async function seedIfMissing(scanner, file = FILE()) {
+  try { await fsp.access(file); return 0; } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  const rows = await rowsFromRuns(scanner);
+  if (!rows.length) return 0;
   await fsp.mkdir(path.dirname(file), { recursive: true });
-  await fsp.writeFile(file, lines.join('\n') + '\n', { encoding: 'utf8', flag: 'wx' }).catch(() => {});
-  return lines.length;
+  await fsp.writeFile(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n', { encoding: 'utf8', flag: 'wx' }).catch(e => { if (e.code !== 'EEXIST') throw e; });
+  return rows.length;
+}
+
+/** 扫描分析用历史；预演时只从现有文件或 runs 内存读取，不创建 history.jsonl。 */
+async function readForScan(scanner, { limit = 100, file = FILE(), persist = true } = {}) {
+  if (persist) {
+    await seedIfMissing(scanner, file);
+    return read({ limit, file });
+  }
+  try { await fsp.access(file); return read({ limit, file }); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  const rows = await rowsFromRuns(scanner);
+  return limit > 0 ? rows.slice(-limit) : rows;
 }
 
 /** 读全部历史（损坏的行跳过）；limit 取最近 N 条，按时间正序返回。 */
@@ -158,4 +174,4 @@ function renderTrend(entries, { limit = 10 } = {}) {
   return L.join('\n');
 }
 
-module.exports = { FILE, metricsOf, append, read, seedIfMissing, compare, previousOf, renderTrend, fmtDelta };
+module.exports = { FILE, metricsOf, append, read, seedIfMissing, readForScan, compare, previousOf, renderTrend, fmtDelta };

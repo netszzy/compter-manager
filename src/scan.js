@@ -64,8 +64,9 @@ async function pruneRuns(keep) {
  * @param {string[]} [o.phases]  只跑部分阶段；未跑的阶段沿用上一次巡检结果（标记 reused）。
  * @param {(ev:object)=>void} [o.onEvent]
  * @param {AbortSignal} [o.signal]
+ * @param {boolean} [o.persist=true] false 时只返回内存结果，不写 runs/history 或触发轮换。
  */
-async function runScan({ phases, onEvent = () => {}, signal, incremental = true, elevatedReliability = false, trigger = 'cli' } = {}) {
+async function runScan({ phases, onEvent = () => {}, signal, incremental = true, elevatedReliability = false, trigger = 'cli', persist = true } = {}) {
   const config = U.loadConfig();
   const loadedPrevious = await latestScan();
   const previous = loadedPrevious && !loadedPrevious.loadError ? loadedPrevious : null;
@@ -118,27 +119,28 @@ async function runScan({ phases, onEvent = () => {}, signal, incremental = true,
 
   try {
     const history = require('./history');
-    await history.seedIfMissing(module.exports);
-    scan.analysis = require('./analysis').analyze(scan, config, await history.read({ limit: 100 }));
+    scan.analysis = require('./analysis').analyze(scan, config, await history.readForScan(module.exports, { limit: 100, persist }));
   } catch (e) {
     scan.analysis = { error: String(e && e.stack || e) };
   }
   scan.finishedAt = U.nowIso();
   scan.durationMs = Date.now() - started.getTime();
 
-  const dir = path.join(U.DIRS.runs, scan.id);
-  await U.writeJsonAtomic(path.join(dir, 'scan.json'), scan);
-  await U.writeJsonAtomic(path.join(dir, 'summary.json'), summarize(scan));
-  try {
-    const report = require('./report');
-    await fsp.writeFile(path.join(dir, 'report.md'), report.renderMarkdown(scan, config), 'utf8');
-    await fsp.writeFile(path.join(dir, 'handoff.md'), report.renderHandoff(scan, config), 'utf8');
-  } catch (e) {
-    onEvent({ type: 'log', phase: 'report', message: `报告生成失败：${e.message}` });
+  if (persist) {
+    const dir = path.join(U.DIRS.runs, scan.id);
+    await U.writeJsonAtomic(path.join(dir, 'scan.json'), scan);
+    await U.writeJsonAtomic(path.join(dir, 'summary.json'), summarize(scan));
+    try {
+      const report = require('./report');
+      await fsp.writeFile(path.join(dir, 'report.md'), report.renderMarkdown(scan, config), 'utf8');
+      await fsp.writeFile(path.join(dir, 'handoff.md'), report.renderHandoff(scan, config), 'utf8');
+    } catch (e) {
+      onEvent({ type: 'log', phase: 'report', message: `报告生成失败：${e.message}` });
+    }
+    // 历史趋势：只追加一行关键指标到 runs/history.jsonl，不受轮换影响；写失败不影响巡检结果
+    try { await require('./history').append(scan); } catch (e) { onEvent({ type: 'log', phase: 'history', message: `历史指标写入失败：${e.message}` }); }
+    await pruneRuns((config.app && config.app.keepRuns) || 20);
   }
-  // 历史趋势：只追加一行关键指标到 runs/history.jsonl，不受轮换影响；写失败不影响巡检结果
-  try { await require('./history').append(scan); } catch (e) { onEvent({ type: 'log', phase: 'history', message: `历史指标写入失败：${e.message}` }); }
-  await pruneRuns((config.app && config.app.keepRuns) || 20);
   onEvent({ type: 'done', scanId: scan.id });
   return scan;
 }
