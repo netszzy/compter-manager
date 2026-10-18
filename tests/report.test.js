@@ -179,3 +179,17 @@ test('分析层文案中的路径包成行内代码，避免反斜杠被当成�
   assert.equal(R.mdText('已有 `C:\\x` 不再处理'), '已有 `C:\\x` 不再处理');
   assert.equal(R.mdText(null), '');
 });
+
+test('在场状态行：只陈述事实，未采集与已采集分开表达', () => {
+  const md1 = chapter(R.renderMarkdown(sample(), config), 1);
+  assert.match(md1, /在场状态（只读）/);
+  assert.match(md1, /未采集；只作事实记录，不据此暂停任务或降级结论/);
+
+  const s = sample();
+  s.sections.system.data.presence = { away: true, sessionLocked: true, displayOn: false, limits: [] };
+  const md2 = chapter(R.renderMarkdown(s, config), 1);
+  assert.match(md2, /锁屏（推断），熄屏；判定为不在场/);
+
+  s.sections.system.data.presence = { away: null, sessionLocked: null, displayOn: null, limits: ['x'] };
+  assert.match(chapter(R.renderMarkdown(s, config), 1), /锁屏状态未知，亮屏状态未知；是否在场未知/);
+});

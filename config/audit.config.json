@@ -16,6 +16,7 @@
   "thresholds": {
     "diskFreeWarnPct": 15,
     "diskFreeWarnGiB": 60,
+    "diskFreeRecoverFactor": 1.5,
     "buildDirMinBytes": 524288000,
     "tempOldDays": 30,
     "processGroupWarnMiB": 3072,

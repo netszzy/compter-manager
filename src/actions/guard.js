@@ -7,6 +7,7 @@ const fsp = fs.promises;
 const os = require('os');
 const path = require('path');
 const U = require('../util');
+const RULES = require('../rules');
 const { PRIORITY_EXT } = require('./_measure');
 
 // 只有这两类可以由动作定义按目标显式放行（例如 E:\.pnpm-store 深度为 1；本工具自己的隔离区位于受保护目录内）。
@@ -125,6 +126,8 @@ function staticCheck(p, { config, scan }) {
   }
   const depth = depthOf(np);
   if (depth < 3) hit('shallow', `路径层级只有 ${depth} 级（至少需要 3 级）`);
+  // 规则层的通用否决（包数据根 / scoop current / Steam 库根 / 密钥存储）：kind 不可被 allow 豁免。
+  for (const v of RULES.ruleVetoes(np)) hits.push(v);
   return hits;
 }
 

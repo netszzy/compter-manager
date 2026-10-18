@@ -365,12 +365,14 @@
           "startupFolder": [
             {
               "scope": "user",
+              "source": "UserStartupFolder",
               "name": "AIUsageDashboardDesktop.lnk",
               "target": null,
               "enabled": true
             },
             {
               "scope": "user",
+              "source": "UserStartupFolder",
               "name": "Clash Verge.lnk",
               "target": "C:\\Program Files\\Clash Verge\\clash-verge.exe",
               "enabled": false
@@ -379,38 +381,110 @@
           "runKeys": [
             {
               "hive": "HKCU",
+              "source": "UserRun",
               "name": "GameViewer",
               "command": "\"C:\\Program Files (x86)\\GameViewer\\GameViewer.exe\" --autostart",
               "enabled": true
             },
             {
               "hive": "HKLM",
+              "source": "MachineRun",
               "name": "RayLink",
               "command": "\"C:\\Program Files\\RayLink\\RayLink.exe\" -autorun",
               "enabled": true
             }
           ],
+          "runOnce": [
+            {
+              "scope": "machine",
+              "source": "MachineRunOnce",
+              "name": "msedge_cleanup_{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+              "command": "\"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\155.0.4283.60\\Installer\\setup.exe\" --msedgewebview --delete-old-versions --on-logon",
+              "enabled": null
+            }
+          ],
+          "policyRun": [],
+          "winlogon": [
+            {
+              "scope": "machine",
+              "source": "MachineWinlogon",
+              "name": "Userinit",
+              "present": true,
+              "command": "C:\\WINDOWS\\system32\\userinit.exe,",
+              "enabled": null
+            },
+            {
+              "scope": "machine",
+              "source": "MachineWinlogon",
+              "name": "Shell",
+              "present": true,
+              "command": "explorer.exe",
+              "enabled": null
+            },
+            {
+              "scope": "user",
+              "source": "UserWinlogon",
+              "name": "Shell",
+              "present": false,
+              "command": null,
+              "enabled": null
+            }
+          ],
+          "packagedTasks": [
+            {
+              "scope": "user",
+              "source": "PackagedTask",
+              "name": "StartTerminalOnLoginTask",
+              "packageFamilyName": "Microsoft.WindowsTerminal_8wekyb3d8bbwe",
+              "packageFullName": "Microsoft.WindowsTerminal_1.25.2733.0_x64__8wekyb3d8bbwe",
+              "applicationId": "App",
+              "displayName": "ms-resource:AppName",
+              "flags": null,
+              "manifestEnabled": false,
+              "target": "C:\\Program Files\\WindowsApps\\Microsoft.WindowsTerminal_1.25.2733.0_x64__8wekyb3d8bbwe",
+              "state": 0,
+              "enabled": false
+            },
+            {
+              "scope": "user",
+              "source": "PackagedTask",
+              "name": "TranslucentTB",
+              "packageFamilyName": "28017CharlesMilette.TranslucentTB_v826wp6bftszj",
+              "packageFullName": "28017CharlesMilette.TranslucentTB_2026.2.0.0_x64__v826wp6bftszj",
+              "applicationId": "TranslucentTB",
+              "displayName": "TranslucentTB",
+              "flags": null,
+              "manifestEnabled": true,
+              "target": "C:\\Program Files\\WindowsApps\\28017CharlesMilette.TranslucentTB_2026.2.0.0_x64__v826wp6bftszj",
+              "state": 2,
+              "enabled": null
+            }
+          ],
           "scheduledTasks": [
             {
               "path": "\\",
+              "source": "ScheduledTask",
               "name": "ClaudeQuotaWidget",
               "state": "Disabled",
               "actions": "wscript.exe //B //Nologo widget.vbs"
             },
             {
               "path": "\\",
+              "source": "ScheduledTask",
               "name": "CodexLogGuard",
               "state": "Disabled",
               "actions": "pwsh.exe -File guard.ps1"
             },
             {
               "path": "\\",
+              "source": "ScheduledTask",
               "name": "tyj-daily-update",
               "state": "Ready",
               "actions": "pwsh.exe -File update.ps1"
             },
             {
               "path": "\\",
+              "source": "ScheduledTask",
               "name": "FundSelectorRefresh",
               "state": "Ready",
               "actions": "pwsh.exe -File refresh.ps1"

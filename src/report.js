@@ -4,6 +4,7 @@
 
 const U = require('./util');
 const AN = require('./analysis');
+const PRESENCE = require('./rules/presence');
 
 const { fmtNum, fmtInt, fmtGiB, fmtMiB, measureState, sectionInfo, taskStateLabel, MANAGER_LABEL, BUILD_KIND_LABEL } = AN;
 
@@ -224,6 +225,7 @@ function chSystem(scan, a) {
       ['PowerShell', sys.pwsh ? `${sys.pwsh.version || '未知'}（${sys.pwsh.path || '路径未知'}）` : '未知'],
       ['本次启动时间', `${localTime(os.lastBootTime)}${isNum(os.uptimeHours) ? `，已运行约 ${fmtNum(os.uptimeHours, 1)} 小时` : ''}`],
       ['管理员权限', sys.isAdmin === true ? '是' : sys.isAdmin === false ? '否（本次以普通权限巡检）' : '未知'],
+      ['在场状态（只读）', `${PRESENCE.describe(sys.presence)}；只作事实记录，不据此暂停任务或降级结论`],
     ];
     out.push(...table(['项目', '本次结果'], rows), '');
     if (isNum(mem.freeBytes) && isNum(mem.totalBytes) && mem.totalBytes > 0) {

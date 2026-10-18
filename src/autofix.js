@@ -13,6 +13,7 @@ const fsp = require('fs').promises;
 const U = require('./util');
 const defaultScanner = require('./scan');
 const defaultActions = require('./actions');
+const SK = require('./rules/skipReasons');
 
 const LEVELS = ['off', 'safe', 'standard', 'aggressive'];
 const LEVEL_TITLE = { off: '关闭', safe: '安全', standard: '标准', aggressive: '激进', manual: '逐项确认' };
@@ -99,7 +100,7 @@ function policyTable(defs) {
   const rows = [];
   for (const d of defs.filter(x => x.kind !== 'launch' && x.id !== 'pane.trial-checklist')) {
     const lv = levelOf(d);
-    rows.push({ actionId: d.id, title: d.title, kind: d.kind, risk: d.risk, level: lv.level, levelTitle: LEVEL_TITLE[lv.level], why: lv.why, rollback: lv.rollback });
+    rows.push({ actionId: d.id, title: d.title, kind: d.kind, risk: d.risk, level: lv.level, levelTitle: LEVEL_TITLE[lv.level], why: lv.why, rollback: lv.rollback, traits: SK.traitsOf(d.id, d.kind) });
     // 按条目的例外单列一行，CLI / 界面的分级表里能看到
     if (d.id === 'build.quarantine') {
       rows.push({ actionId: d.id, title: `${d.title}（Next.js 的 .next）`, kind: d.kind, risk: d.risk, level: 'manual', levelTitle: LEVEL_TITLE.manual,
@@ -121,7 +122,8 @@ function select(level, analysis, defsMap, scan = null) {
       if (def && (def.kind === 'launch' || def.id === 'pane.trial-checklist')) continue; // 打开窗口、试点清单不是修复
       const lv = itemOverride(def, a.params, scan) || levelOf(def);
       const item = { suggestionId: s.id, suggestionTitle: s.title, actionId: a.actionId, params: a.params || {}, label: a.label,
-        risk: def ? def.risk : 'unknown', kind: def ? def.kind : 'unknown', level: lv.level, levelWhy: lv.why, rollbackHow: lv.rollback, rescan: lv.rescan || [] };
+        risk: def ? def.risk : 'unknown', kind: def ? def.kind : 'unknown', level: lv.level, levelWhy: lv.why, rollbackHow: lv.rollback, rescan: lv.rescan || [],
+        traits: SK.traitsOf(a.actionId, def ? def.kind : 'unknown') };
       if (a.available !== false && admits(level, lv, s.recommended)) { picks.push(item); continue; }
       const why = !def ? '动作目录里没有这个动作'
         : a.available === false ? `暂不可用：${a.reason || '前置条件不满足'}`
@@ -133,7 +135,10 @@ function select(level, analysis, defsMap, scan = null) {
       const advice = lv.level === 'manual' ? (a.reason && /由你决定/.test(a.reason) ? a.reason.replace(/^由你决定：/, '') : (s.recommended ? '确有需要再单独生成计划确认' : `暂缓${firstClause ? `：${firstClause}` : ''}`))
         : a.available === false ? '前置条件满足后重新预演'
           : `需要时用 fix --level ${lv.level} 纳入，或单独生成计划确认`;
-      deferred.push({ ...item, why, advice });
+      const dcode = SK.deferCode({ def, availableFalse: a.available === false, level, itemLevel: lv.level, recommended: !!s.recommended });
+      const ds = SK.SKIP[dcode] || { zh: dcode, advice: '' };
+      deferred.push({ ...item, why, advice, skip: { code: dcode, reason: ds.zh, advice: ds.advice,
+        writesDisk: !!item.traits.writesDisk, needsIdle: item.traits.needsIdle || null } });
     }
   }
   return { picks, deferred };
@@ -233,6 +238,7 @@ async function runFix(levelArg, o = {}) {
     startedAt, finishedAt: null, beforeScanId: before.id, beforeScanPersisted: !o.dryRun, afterScanId: null, aborted: null,
     items: planned.map(x => ({
       actionId: x.actionId, params: x.params, label: x.label, risk: x.risk, kind: x.kind, level: x.level, levelWhy: x.levelWhy, rollbackHow: x.rollbackHow,
+      traits: x.traits || SK.traitsOf(x.actionId, x.kind), skip: null,
       planId: x.plan && !o.dryRun ? x.plan.planId : null, blocked: x.plan ? x.plan.blocked : null, error: x.error || null,
       summary: x.plan ? x.plan.summary : null,
       targets: x.plan ? x.plan.targets.map(t => t.path || t.label) : [],
@@ -241,7 +247,17 @@ async function runFix(levelArg, o = {}) {
     })),
     deferred, reportPath: null,
   };
-  if (o.dryRun) { result.finishedAt = U.nowIso(); return result; }
+  const applySkips = () => {
+    const grace = Number(af.recentGraceHours) || 0;
+    const recent = o.recentActions || {};
+    for (const [i, x] of planned.entries()) {
+      const item = result.items[i];
+      item.skip = SK.classify({ status: item.status, failedChecks: item.failedChecks || [], targetCount: item.targets.length,
+        traits: item.traits, lastRunAt: recent[expectKey(x)] || null, now: Date.now(), graceHours: grace });
+    }
+    result.skips = groupSkips(result.items, result.deferred);
+  };
+  if (o.dryRun) { applySkips(); result.finishedAt = U.nowIso(); return result; }
 
   let current = before;
   for (const [i, x] of planned.entries()) {
@@ -292,6 +308,7 @@ async function runFix(levelArg, o = {}) {
       item.status = 'verify-failed';
     }
   }
+  applySkips();
   result.afterScanId = current.id;
   result.finishedAt = U.nowIso();
   result.reportPath = await writeReport(result, o.reportsDir);
@@ -300,6 +317,19 @@ async function runFix(levelArg, o = {}) {
 }
 
 const esc = s => String(s == null ? '' : s).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+/** 按原因码聚合：执行项 + 待决定项，供报告与界面统一展示「这次为什么没做」。 */
+function groupSkips(items = [], deferred = []) {
+  const g = new Map();
+  for (const x of [...items, ...deferred]) {
+    const s = x && x.skip; if (!s || !s.code) continue;
+    const cur = g.get(s.code) || { code: s.code, reason: s.reason, advice: s.advice, writesDisk: !!s.writesDisk, needsIdle: s.needsIdle || null, actions: [] };
+    if (cur.actions.length < 8) cur.actions.push(x.label || x.actionId);
+    cur.count = (cur.count || 0) + 1;
+    g.set(s.code, cur);
+  }
+  return [...g.values()].sort((a, b) => b.count - a.count);
+}
+
 const STATUS = {
   succeeded: '成功（已复扫核验）', failed: '失败', 'verify-failed': '核验未通过', healed: '已自愈回滚', 'heal-failed': '自动回滚失败',
   'skipped-blocked': '跳过（有阻断项）', 'skipped-error': '跳过（计划失败）', 'skipped-aborted': '未执行（本批已停止）', rejected: '被拒绝（未改动）', planned: '未执行',
@@ -336,6 +366,14 @@ function renderReport(r) {
     }
     L.push('');
   }
+  L.push('## 为什么没做（按原因归类）', '');
+  if (!(r.skips || []).length) L.push('本批没有额外的未执行分类。', '');
+  else {
+    L.push('| 原因 | 条数 | 涉及动作 | 默认建议 | 是否写盘 |', '|---|---|---|---|---|');
+    for (const g of r.skips)
+      L.push(`| ${esc(g.reason)} ×${g.count} | ${g.count} | ${esc(g.actions.join('、'))}${g.actions.length < g.count ? ' …' : ''} | ${esc(g.advice)} | ${g.writesDisk ? '是' : '否'} |`);
+    L.push('');
+  }
   L.push('## 回滚', '');
   const rb = r.items.filter(x => x.execId && x.status === 'succeeded' && x.kind !== 'export');
   if (!rb.length) L.push('本次没有保留下来的改动需要回滚。', '');
@@ -360,4 +398,4 @@ function levels() {
   return LEVELS.map(id => ({ id, title: LEVEL_TITLE[id], summary: LEVEL_SUMMARY[id], confirmPhrase: CONFIRM[id] || null }));
 }
 
-module.exports = { itemOverride, NEXT_BUILD_WHY, expectKey, LEVELS, LEVEL_TITLE, CONFIRM, MANUAL_KINDS, POLICY, levelOf, admits, select, regressions, policyTable, runFix, renderReport, levels, configLevel, normalizeLevel };
+module.exports = { itemOverride, groupSkips, NEXT_BUILD_WHY, expectKey, LEVELS, LEVEL_TITLE, CONFIRM, MANUAL_KINDS, POLICY, levelOf, admits, select, regressions, policyTable, runFix, renderReport, levels, configLevel, normalizeLevel };

@@ -1,5 +1,22 @@
 # 变更记录
 
+## 3.1.0（2026-10-18）
+
+新增只读规则层 `src/rules/`，把对 Mole 0.14.0 的静态逆向结论落成可复用的判定与目录（分析报告与数据见 `E:\cc\Mole`）。
+
+- `pathguard.js`：纯函数删除守卫，语义取自对方 `Mole.Core.Safety.PathGuard` 的 20 个校验器（缓存四根、回收站 `$R/$I` 顶层配对、管理员白名单、个人目录/桌面 `.lnk`、MSIX 包家族、scoop `current` 与 Steam shadercache、协议/Classes/NativeMessagingHosts/Uninstall 注册表坐标、密钥存储）。默认拒绝，每条拒绝带英文 `code`（回溯用）与中文 `reason`；不碰磁盘、不提权。
+- `cleanRules.js`：19 字段清理目录（`Id/Section/Label/Root/Pattern/…/MinAgeDays/BlockingProcesses/Safety/FilePatterns/KeepDirectories/OwnerLock/RequiresAdmin/ExternalRoot/Trim/WholeChildren/KeepChildren/QuitTargetsAreOneApp`），枚举取值经对对方元数据 Constant 表实测证实为声明序；目录内容为本项目自有判断，未复制第三方策展表。`validate()` 自检枚举合法性、pattern 形态与「需提权者必须 ReviewOnly」。
+- `assess.js`：只读评估。通配单层展开、`keepDirectories` 保留、`minAgeDays` 只计超龄内容、`filePatterns` 白名单；结果标注为下界并聚合限制（层级/条目数上限、跳过链接、不可读计数），不把未知记成 0。
+- 磁盘低容量告警改为**迟滞双阈值**（`src/rules/diskPolicy.js`，语义取自 Mole `DiskSpaceAlertPolicy`）：告警线沿用配置的 15% / 60 GiB 不变，新增恢复线 = 告警线 × `thresholds.diskFreeRecoverFactor`（缺省 1.5）；上次已告警的盘必须越过恢复线才解除，消除临界抖动导致的提示闪烁。"上次状态"由既有 `runs/history.jsonl` 的 volumes 按同一阈值重算，不新增落盘状态；历史里没有这块盘按未知处理。`held` 为真时告警文案说明"已回到告警线之上但未到恢复线"；把 `diskFreeRecoverFactor` 设为 1 即退回旧的一次性判定。本机 8 块盘新旧判定逐盘比对一致。
+- 执行前硬闸：`src/actions/guard.js` 的 `staticCheck()` 接入 `ruleVetoes()`，新增四类不可被 `allow` 豁免的拒绝 kind —— `packaged`（包数据根）、`scoopCurrent`（scoop 在用版本）、`steamLibrary`（`steamapps` 库根）、`secret`（密钥/凭据存储）。判定为纯路径函数，只否决不放行，普通项目目录零命中；`tests/rules-veto.test.js` 7 例含"allow 也绕不过"的断言。
+- `node src/cli.js rules [--scan ID] [--admin]` 输出各规则状态、字节与阻塞原因；进程占用取自既有 `processes.top[].name`（不含命令行）。无巡检记录时明确记为「未做占用判定」而非放行。
+- `src/collectors/processes.js` 的 `startup` 补齐 4 类启动源（`runOnce` HKCU/HKLM/HKLM32、`policyRun` 策略托管项单独成组、`winlogon` 的 Userinit/Shell、`packagedTasks` 走 AppModel Repository + AppxManifest 的 startupTask 扩展 + SystemAppData 的 State），并给每项加 `source`，取值严格对齐 Mole 的 15 个 `StartupSource` 枚举名；`StartupApproved` 扩到 RunOnce 且新增 `startupApprovedOpened`，只有确认键存在才允许「无记录=启用」。策略项与 Winlogon 没有禁用标志 → `enabled` 恒 `null` 并记限制，绝不当作"禁用"或"没有"。全程只读（`OpenSubKey(...,$false)`，区分 AccessDenied 与键不存在）。
+- 修复分类层 `src/rules/skipReasons.js`：动作 traits（`writesDisk / needsIdle / requiresAdmin`）+ 稳定跳过码（`notNeeded|busy|requiresAdmin|restartPending|recentlyDone|manual|levelHigher|unavailable|…`）。`fix` 的 `items[]`/`deferred[]` 各带 `skip`，结果新增 `skips` 聚合，报告新增「为什么没做（按原因归类）」，`--policy` 标注写盘与待空闲；`config.autoFix.recentGraceHours` 缺省 0，不接数据源时与 3.0 行为一致。
+- `src/rules/knownItems.js`（已知大资产标签，语义取自 Mole `AnalyzeKnownItems` 九类）：只回答"这是什么"，不改 `tier`、不给 `actionId`、不进 `ruleVetoes`。接线仅两处文字——清理分级条目的 `knownItem` 与说明尾部 `；识别为X`，勿动清单里的 `（识别为X）`；`%LOCALAPPDATA%\wsl` 与登记发行版目录的一层容器都能认出，向上超过两层不算容器，避免把 `C:\Users` 说成 WSL 数据。`isDirectory` 未知时只走不依赖形态或名字唯一的分支，缺 `.vbox` 子项清单就不判定。
+- `src/rules/presence.js` + `system` 区块 `presence` 字段（只读在场事实，语义取自 Mole `DisplayPresence`）：新增 `Get-Process -Name LogonUI` 与 `root\wmi WmiMonitorBasicDisplayParams.Active` 两步独立只读查询；`sessionLocked/displayOn/away` 三值，未知不等于未锁屏、不等于熄屏，来源没上报与查询失败各自只说一遍。**不据此暂停任何任务、不降级任何发现**（巡检在进程外触发，服务内没有可暂停的采样循环）；报告系统表新增「在场状态（只读）」一行，旧巡检无该字段显示「未采集」。
+- 未改动 `scan.json`（仍 schema 2）、动作闸门与执行链；`tests/rules.test.js` 17 例覆盖归一化、四类根、回收站、scoop/Steam/MSIX、注册表坐标、密钥存储、目录自检与 7 种评估状态，全部使用假 fs；`tests/rules-known-items.test.js` 7 例、`tests/rules-presence.test.js` 6 例（含"导出面没有严重度/暂停/动作"的权限断言）、`tests/collectors-sys.test.js` 5 例在场采集与 `tests/report.test.js` 1 例，`node --test "tests/*.test.js"` 245/245。
+
+
 ## 3.0.0（2026-10-18）
 
 把一次性巡检窗口升级为可重复、可增量、可对照历史的本机治理运行时；保留只读采集、127.0.0.1、空闲退出与既有动作闸门。

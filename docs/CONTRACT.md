@@ -79,7 +79,10 @@ Scan = {
              freePct: number, diskNumber: number|null }[],
   physicalDisks: { number: number, model: string, busType: string|null, mediaType: string|null,
                    sizeBytes: number, letters: string[] }[],
-  sharedDiskGroups: string[][]     // 同一物理盘上的多个盘符，如 [["E:","F:"],["D:","K:"]]
+  sharedDiskGroups: string[][],    // 同一物理盘上的多个盘符，如 [["E:","F:"],["D:","K:"]]
+  presence: { sessionLocked: boolean|null, displayOn: boolean|null, away: boolean|null, limits: string[] } | null
+  // null=本次没跑过这两步（未采集）；字段为 null=跑了但来源没上报（未知，不等于相反状态）。
+  // 只读事实，不参与任何暂停或降级判定。
 }
 ```
 
@@ -94,11 +97,31 @@ Scan = {
   top: { pid, ppid, name, exePath: string|null, workingSetBytes, privateBytes, cpuPct, group: string|null }[], // 按 private 前 25
   totals: { processCount: number, nodeCount: number, pythonCount: number },
   startup: {
-    startupFolder: { scope: 'user'|'common', name: string, target: string|null,
-                     enabled: boolean|null }[],   // StartupApproved：true 启用，false 任务管理器已禁用，null 读不到或首字节未知；无记录且键可读为 true。旧巡检可能没有该字段
-    runKeys: { hive: 'HKCU'|'HKLM'|'HKLM32', name: string, command: string, enabled: boolean|null }[],
-    scheduledTasks: { path: string, name: string, state: string, actions: string }[],   // 非 \Microsoft\ 任务。state 为 Windows 枚举名 Disabled/Ready/Running/Queued；界面与报告再译成中文，未知值原样保留
-    services: { name, displayName, status, startType }[]   // PathName 不在 %SystemRoot% 下，且运行中或自动启动（Defender 等不在系统目录的微软服务也会出现）
+    // source 取值固定为对 Mole 0.14.0 的 Mole.Core.Startup.StartupSource 枚举名（声明序 0..14，共 15 个源）：
+    // UserRun MachineRun MachineRun32 UserStartupFolder CommonStartupFolder PackagedTask ScheduledTask Service
+    // UserRunOnce MachineRunOnce MachineRunOnce32 UserPolicyRun MachinePolicyRun UserWinlogon MachineWinlogon
+    // 采集全部只读（OpenSubKey(path, $false) / 读属性 / Get-AppxPackage 兜底），不写任何值。
+    startupFolder: { scope: 'user'|'common', source: string, name: string, target: string|null,
+                     enabled: boolean|null }[],   // StartupApproved：true 启用，false 任务管理器已禁用，null 读不到或首字节未知；无记录且键可读为 true。旧巡检可能没有 source/enabled 字段
+    runKeys: { hive: 'HKCU'|'HKLM'|'HKLM32', source: string, name: string, command: string, enabled: boolean|null }[],
+    runOnce: { scope: 'user'|'machine'|'machine32', source: string, name: string, command: string, enabled: boolean|null }[],
+        // HKCU/HKLM/HKLM(WOW6432Node)\CurrentVersion\RunOnce。enabled 取 StartupApproved\RunOnce 首字节；
+        // 该键未确认存在时记 null（机器 32 位项按同一 HKLM 键，未观察到 RunOnce32 视图）。
+    policyRun: { scope: 'user'|'machine', source: string, name: string, command: string, enabled: null }[],
+        // HKCU/HKLM\CurrentVersion\Policies\Explorer\Run。策略托管项单独成组，不并入 runKeys，报告里也须与普通 Run 分开；
+        // 该来源没有任务管理器禁用标志（Mole 对 source>=11 拒绝改写），enabled 恒为 null，不写成 true。
+    winlogon: { scope: 'user'|'machine', source: string, name: 'Userinit'|'Shell', present: boolean, command: string|null, enabled: null }[],
+        // HKLM/HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon，只取值与是否存在（present 是事实），永不写。
+    packagedTasks: { scope: 'user', source: string, name: string, packageFamilyName: string|null, packageFullName: string|null,
+                     applicationId: string|null, displayName: string|null, flags: string|null, manifestEnabled: boolean|null,
+                     target: string|null, state: number|null, enabled: boolean|null }[],
+        // UWP 启动任务：HKCU\...\AppModel\Repository\Packages 的子键 + 包内 AppxManifest.xml 的 windows.startupTask 扩展；
+        // Repository 读不到或某包没有 PackageRootFolder 时用只读的 Get-AppxPackage 兜底，两条路都失败只记 limits，不记成「没有启动任务」。
+        // target 是包根目录（不是可执行命令）。name=TaskId；state 取 SystemAppData\<包家庭名>\<TaskId> 的 State DWORD；
+        // enabled 只认 0=禁用、1=启用，2/3/4 或读不到记 null；manifestEnabled 是清单默认值，不代表本机状态；
+        // displayName 的 ms-resource: 形式未解析（不加载 Shell）。
+    scheduledTasks: { path: string, source: string, name: string, state: string, actions: string }[],   // 非 \Microsoft\ 任务。state 为 Windows 枚举名 Disabled/Ready/Running/Queued；界面与报告再译成中文，未知值原样保留
+    services: { name, displayName, status, startType }[]   // PathName 不在 %SystemRoot% 下，且运行中或自动启动（Defender 等不在系统目录的微软服务也会出现）。本数组每项隐含 source='Service'，未带该字段
   },
   protectedHits: { kind: 'startup'|'runKey'|'task'|'service'|'process', name: string, reason: string }[]  // 命中 config.protectedNames
 }
@@ -256,6 +279,8 @@ Measure = {
 
 阈值（`config.thresholds`）：`hddPowerOnWarnHours`（默认 20000）、`hddTempWarnC`（55）、`ssdTempWarnC`（70）、`gpuTempWarnC`（85）。
 
+- 磁盘低容量迟滞（3.1）：`diskFacts` 用 `src/rules/diskPolicy.js` 判定，语义取自 Mole 的 `DiskSpaceAlertPolicy`（它有预警线与恢复线两条）。告警线沿用 `thresholds.diskFreeWarnPct` / `diskFreeWarnGiB`（任一不达标即告警，与 3.0 一致）；恢复线 = 两条线同乘 `diskFreeRecoverFactor`（缺省 1.5），**上一次已告警时必须越过恢复线才解除**，防止容量在临界值来回抖动导致提示反复出现/消失。"上一次是否告警"由 `analyze(scan, config, historyTail)` 传入的历史趋势行按同一阈值重算得到，不新增任何落盘状态；该盘符不在历史里时按未知处理（等同一次性判定），绝不当成"上次没告警"。每个 volume 事实带 `low / held / recovered / prevAlerted / recoverPctGiB`；`held` 为真时 `disk-low-*` 的 detail 会说明"已回到告警线之上但未到恢复线"。`diskFreeRecoverFactor = 1` 即退回 3.0 的一次性语义。
+
 ## 3. 分析层 `src/analysis.js`
 
 `analyze(scan, config, historyTail?) → Analysis`，纯函数、同步、不访问磁盘（便于测试）。必须容忍任一 Section 为 error/skipped/data=null。分析增加 `backupIdentity` 与 `trend`；趋势发现并入 `findings`，历史计数不得把 `trend-*` 算作当前态高/中/低风险。
@@ -359,6 +384,8 @@ Plan = PlanBody & { planId, actionId, params, createdAt, expiresAt, fingerprint,
 - `git.quarantine-marker`（quarantine / medium，参数 `{ path: <标记所在目录> }`，确认短语「隔离无效 .git 标记」）：主仓库 `worktree list` 登记的路径不给动作。核验：原 `.git` 已空出、隔离后存在、目录没有变成仓库。回滚改回原名，原位置已有新 `.git` 则拒绝。
 - `path.user-clean`（env / medium，无参数，确认短语「清理用户级 PATH」）：只读写 `HKCU\Environment\Path`（`DoNotExpandEnvironmentNames` 读取原值，保留原类型 REG_SZ/REG_EXPAND_SZ）。只删空条目、与系统级或前面条目重复的条目、确实不存在的目录；含无法展开变量、相对路径、盘符不存在、无法确认的条目一律保留。执行前先写 `reports/<stamp>-user-path-backup.json`（`wx`），写入前在同一 pwsh 进程里复读，与计划时原值不符就不写；写后广播 `WM_SETTINGCHANGE`。回滚写回原值，若执行后 PATH 又被改过则拒绝（不覆盖）。系统级 PATH 永远不动。
 
+- 规则层否决（3.1）：`staticCheck()` 末尾追加 `src/rules/index.js` 的 `ruleVetoes(path)`，命中四类不可豁免的 kind：`packaged`（UWP/MSIX 包的数据根，只能动包内子项）、`scoopCurrent`（scoop 在用的 `apps\<app>\current`）、`steamLibrary`（`…\steamapps` 库根）、`secret`（密钥/凭据存储目录）。这些 kind **不在 `BYPASSABLE` 里**，动作里写 `allow: ['protected','shallow']` 也绕不过；要放宽必须显式改 `BYPASSABLE` 并过评审。判定是纯路径函数，不加放行语义：范围之外的路径一律不产生命中，普通项目目录（`E:\...\.next`、`runs/`）不受影响。
+
 ## 6. 优化预案 `src/playbook.js`
 
 - 3.0 `playbook safe` 是 `fix --level safe` 的兼容别名，窗口不再显示独立「优化预案」面板。
@@ -376,6 +403,8 @@ Plan = PlanBody & { planId, actionId, params, createdAt, expiresAt, fingerprint,
 - `regressions(before, after, sections, expect)`：复扫区块里新出现、级别升高或新增对象的非 info 发现；本动作改名后的路径与 `entry-disabled-<命令>` 视为预期。
 - `runFix(level, { dryRun, confirmText, expect, io, onEvent, signal, scanner, actions, deps, reportsDir, config })`：校验短语 → 复扫 devenv/agents/git → `select` →（`expect` 过滤：预演后才出现的不执行）→ 逐个 `createPlan` →（dryRun 返回）→ 逐个 `executePlan`（各计划自己的短语；指纹、闸门、互斥照常）→ 动作自身核验失败，或按 `rescan` 复扫失败/出现回归 → 自动 `rollback`（`回滚 <id前6位>`）并记 `healed.reason`（自愈）；自动回滚失败 → `heal-failed` 并停止本批其余动作（`aborted`）。`config.autoFix.rescanAfterEach = false` 时只看动作自身核验。
 - 结果 `{ kind:'fix', level, dryRun, confirmPhrase, beforeScanId, afterScanId, aborted, items[{actionId, params, label, risk, kind, level, levelWhy, rollbackHow, planId, blocked, targets, failedChecks, status, execId, verify, resultSummary, rescan{scanId, ok, regressions}, healed{reason, rolledBack, summary}}], deferred, reportPath }`；`status ∈ planned/succeeded/failed/verify-failed/healed/heal-failed/skipped-blocked/skipped-error/skipped-aborted/rejected`。非预演写 `reports/<stamp>-fix-<level>.md` 与同名 `.json`。
+- 动作 traits（3.1）：`src/rules/skipReasons.js` 的 `traitsOf(actionId, kind)` 给每个动作标注 `{ writesDisk, needsIdle: 'installer'|'packageManager'|null, requiresAdmin }`；未登记但 kind 属于 cleanup/uninstall/install/purge 或 id 含 quarantine/purge/cache 时兜底为「写盘」，宁可多提示也不默认无害。`select()` 的 picks/deferred 与 `policyTable()` 每行都带 `traits`；`--policy` 行打印「写盘 / 待安装器空闲 / 需管理员」。
+- 跳过分类（3.1）：`classify({status, failedChecks, targetCount, traits, lastRunAt, now, graceHours})` 把既有 `status` 与阻断文案映射为稳定码（`notNeeded|busy|requiresAdmin|restartPending|recentlyDone|planFailed|rejected|verifyFailed|healed|healFailed|aborted|unplanned|done`），`deferCode()` 给待决定项（`unavailable|manual|levelOff|levelHigher|notRecommended|missingAction`）。每个 `items[]` 与 `deferred[]` 带 `skip: {code, reason, advice, writesDisk, needsIdle}`，结果新增 `skips: [{code, reason, advice, writesDisk, needsIdle, actions[], count}]`，报告新增「为什么没做（按原因归类）」表。`config.autoFix.recentGraceHours`（缺省 0 = 关闭）配合注入的 `o.recentActions`（`actionKey → ISO 时间`）才会把已完成项降级为 `recentlyDone`；不接历史数据源时行为与 3.0 完全一致。
 - CLI：`node src/cli.js fix --level safe|standard [--dry-run] [--confirm 短语 --expect JSON] [--policy]`；有 failed/heal-failed/aborted 时退出码 4。
 
 ## 6.2 历史趋势 `src/history.js`（3.0 扩展）
@@ -383,6 +412,42 @@ Plan = PlanBody & { planId, actionId, params, createdAt, expiresAt, fingerprint,
 - 文件 `runs/history.jsonl`：每次完整或局部巡检写完 scan.json 后追加一行，不参与 `runs/<id>` 的 20 次轮换；损坏行读取时跳过。
 - 行格式以 `schema: 2` 起始：`{ schema, id, at, phases, freshness:{sectionId: freshness}, spaceReusedIds:string[], findings{high,medium,low,total}, dirtyRepos, brokenEntries, tierABytes, tierBBytes, volumes[{letter, freeBytes, sizeBytes}], health{maxHddPowerOnHours, unhealthyDisks, diskEventErrors, diskEventWarnings, maxGpuTempC} }`（缺失为 null；旧行缺少 `sizeBytes` 时读作 null；`findings.high/medium/low` 排除 `trend-*`，`total` 是全部发现数）。
 - `metricsOf(scan)`、`append(scan, file?)`、`read({limit, file})`、`compare(a, b)`、`previousOf(list, id)`、`seedIfMissing(scanner, file?)`（文件不存在时用现有巡检补齐）、`renderTrend(list)`。CLI `node src/cli.js trend [--limit N]`。
+
+## 6.3 规则层 `src/rules/`（3.1）
+
+只读层，不参与采集与执行；动作层若要用它，必须在真正执行前再跑一次判定（最后一道闸）。
+
+```js
+const R = require('./rules');
+R.validateCatalog()                                  // → [] 或问题列表，非空即拒绝加载目录
+R.assessDeletion(kind, target, { folders, allowList, secretMarkers })
+  // kind: cache | cacheContainer | recycle | admin | adminCache | personal | leftover | package | external
+  //       | registryUninstall | registryProtocol | registryClasses | registryNativeHost
+  // → { allowed: true, path, ... } 或 { allowed: false, code, reason }（code 英文可回溯，reason 中文）
+await R.assess(rule, { folders, now, isAdmin, processNames, fsx })
+  // → { id, label, section, status, bytes, files, candidates[], reasons[], limits[], safety, requiresAdmin, minAgeDays }
+  // status: ready | review | blocked | empty（fsx 可注入假 fs，测试不触真实磁盘）
+```
+
+执行前硬闸：`src/actions/guard.js` 的 `staticCheck()` 末尾接入 `R.ruleVetoes()`（见 §5）；`assess` 只做只读预评估，不是执行许可。
+约束：`status` 不为 `ready` 时动作层不得删除；`limits` 是下界声明而非错误；`bytes` 只统计 `minAgeDays` 超龄内容；
+`keepDirectories` 命中的子树不计量也不删除；进程名只来自内存中的 `processes.top[].name`，命令行永不参与。
+
+### 6.4 已知大资产标签 `src/rules/knownItems.js`（3.1）
+
+逆向自 Mole 的 `AnalyzeKnownItems`，九类：WSL 发行版数据 / Docker WSL 磁盘 / 手机备份 / 本地 AI 模型权重 / 休眠文件 / 分页文件 / Windows.old / VirtualBox 虚拟机 / Hyper-V 虚拟硬盘。
+
+- 权限边界：**只回答"这是什么"**。可清性归属仍然是 `config.spaceTargets` 的 `category`/`tier` 与 `assessDeletion()`；本模块不产生命中、不改 `actionId`、不改 tier，也不参与 `ruleVetoes`。接线点只有两处文字：`cleanup.tiers[].items[].knownItem` 与说明文本 `；识别为X`，以及勿动清单里的 `（识别为X）`。
+- 三值口径：`isDirectory` 为 `null`（形态未知）时只走不依赖形态或名字唯一（`ext4.vhdx`、`Windows.old`）的分支；`VirtualBox VMs` 必须有子项清单且含 `.vbox` 才判定，缺清单返回未识别而不是猜。
+- 容器关系：登记的发行版目录（devenv 从注册表读到的 `basePath`）与装它的一层容器都算 WSL 数据；向上最多两层，超过就不算，避免把 `C:\Users` 整片说成 WSL。
+
+### 6.5 在场事实 `src/rules/presence.js`（3.1）
+
+逆向自 Mole 的 `DisplayPresence`（`WM_POWERBROADCAST`/`PBT_POWERSETTINGCHANGE` 的 DWORD 在 `POWERBROADCAST_SETTING` 偏移 20；`WM_WTSSESSION_CHANGE` 的 `WTS_SESSION_LOCK/UNLOCK`）。本工程当前没有原生消息循环，因此：
+
+- 采集：`system` 区块增加两个只读查询——`Get-Process -Name LogonUI`（锁屏推断依据）与 `root\wmi` 的 `WmiMonitorBasicDisplayParams.Active`（显示器电源状态）。两步各自独立成败，失败写 `errors`+`limits`。
+- 语义：`sessionLocked`/`displayOn`/`away` 全为三值。查询失败或来源没上报一律 `null`，**未知不等于未锁屏、也不等于熄屏**；"来源没上报"的 limit 只由本模块写，查询失败的说法由采集步骤写，同一件事不写两遍。
+- 权限边界：本模块不导出严重度、暂停或动作决策；巡检由任务计划程序在进程外触发，服务内只有窗口空闲退出计时器，没有可暂停的采样循环，所以**在场与否不参与任何暂停或降级**。将来接消息源时用 `applyMessage(state, msg)` 这个纯 reducer，不改判定口径；它只认 `GUID_MONITOR_POWER_ON`，其他电源设置变更（合盖、电源方案等）不驱动亮屏与否。
 
 ## 7. 服务与界面
 

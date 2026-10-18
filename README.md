@@ -4,7 +4,7 @@
 你在窗口里确认计划后才执行变更，并且隔离优先、可回滚、全程留痕。
 
 - 技术栈：Node 24 标准库 + PowerShell 7 + 系统自带 Edge（应用窗口模式）。零第三方依赖。
-- 版本 3.0.0（契约 schema 2；变更见 [CHANGELOG.md](CHANGELOG.md)）。
+- 版本 3.1.0（契约 schema 2；变更见 [CHANGELOG.md](CHANGELOG.md)）。
 - 流程说明：[docs/WORKFLOW.md](docs/WORKFLOW.md)；模块契约：[docs/CONTRACT.md](docs/CONTRACT.md)；源规格：[docs/source-report-2026-10-15.md](docs/source-report-2026-10-15.md)。
 
 ## 启动
@@ -64,6 +64,12 @@ node src/cli.js playbook safe --confirm 执行安全优化
 ```
 
 也接受 `--confirm 执行安全修复`。这个别名采用 `fix` JSON 形状，不再返回 `resolved/appeared/remaining`，新报告统一是 `*-fix-safe.md`；历史 `*-optimize-safe.md` 保留。
+
+也支持清理目录的只读评估（不删除任何东西，逐条给出能不能清、大概多少、被什么挡住）：
+
+```bash
+node src/cli.js rules
+```
 
 单个动作：`actions` 列出可用动作，`plan <动作> --params <JSON>` 只生成计划，`do <动作> --params <JSON> --confirm <短语>` 生成并执行，`history` 看执行记录，`rollback <执行ID> --confirm "回滚 <ID前6位>"` 回滚。
 

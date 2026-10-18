@@ -1,9 +1,10 @@
 'use strict';
-// 系统与磁盘：一次 pwsh 调用取 OS / 注册表版本 / CPU / 内存条 / PowerShell / 管理员 / 卷 / 分区 / 物理盘。
+// 系统与磁盘：一次 pwsh 调用取 OS / 注册表版本 / CPU / 内存条 / PowerShell / 管理员 / 卷 / 分区 / 物理盘 / 在场只读事实。
 // 不用 Win32_Processor.CurrentClockSpeed（本机恒等于 MaxClockSpeed，是假值，见 MACHINE.md §4）。
 
 const U = require('../util');
 const H = require('./_sys-helpers');
+const PRESENCE = require('../rules/presence');
 
 const PS_SYSTEM = H.PS_STEP_FRAME + String.raw`
 Step 'os' 'Get-CimInstance Win32_OperatingSystem' {
@@ -75,11 +76,20 @@ if (-not $out.Contains('disks')) {
 Step 'physicalDisks' 'Get-PhysicalDisk（MediaType）' {
   $out.media = @(Get-PhysicalDisk | ForEach-Object { [ordered]@{ deviceId = "$($_.DeviceId)"; mediaType = "$($_.MediaType)" } })
 }
+Step 'logonUi' 'Get-Process -Name LogonUI（只读：锁屏推断依据）' {
+  $lu = @(Get-Process -Name LogonUI -ErrorAction SilentlyContinue)
+  $out.logonUi = [ordered]@{ present = ($lu.Count -gt 0); count = $lu.Count }
+}
+Step 'monitor' 'Get-CimInstance root\wmi WmiMonitorBasicDisplayParams（只读：显示器电源状态）' {
+  $mon = @(Get-CimInstance -Namespace 'root/wmi' -ClassName WmiMonitorBasicDisplayParams -ErrorAction SilentlyContinue)
+  $out.monitor = [ordered]@{ count = $mon.Count; active = @($mon | ForEach-Object { [bool]$_.Active }) }
+}
 $out | ConvertTo-Json -Depth 6 -Compress
 `;
 
 const COMMAND_SUMMARY = 'pwsh -NoProfile: Get-CimInstance Win32_OperatingSystem/Win32_Processor/Win32_PhysicalMemory; '
-  + 'Get-ItemProperty HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion; Get-Volume; Get-Partition; Get-Disk; Get-PhysicalDisk';
+  + 'Get-ItemProperty HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion; Get-Volume; Get-Partition; Get-Disk; Get-PhysicalDisk; '
+  + 'Get-Process -Name LogonUI; Get-CimInstance root\\wmi WmiMonitorBasicDisplayParams';
 
 const STEP_LIMITS = {
   os: 'Win32_OperatingSystem 查询失败：系统版本、内存总量与可用量、启动时间未知',
@@ -94,6 +104,8 @@ const STEP_LIMITS = {
   disks: 'Get-Disk 查询失败，物理盘信息改用 Win32_DiskDrive（接口类型口径不同）',
   'disks-fallback': '物理盘型号、接口与容量未知',
   physicalDisks: 'Get-PhysicalDisk 查询失败：SSD/HDD 介质类型未知',
+  logonUi: 'LogonUI 进程查询失败：锁屏状态未知，未知不等于未锁屏',
+  monitor: '显示器电源状态查询失败：亮屏与否未知，不能当成熄屏',
 };
 
 const MEDIA_UNKNOWN = new Set(['', 'unspecified', 'unknown', '0']);
@@ -191,6 +203,14 @@ function buildSystemData(raw, nowMs = Date.now()) {
     .sort(([a], [b]) => (diskSize.get(b) || 0) - (diskSize.get(a) || 0) || a - b)
     .map(([, ls]) => ls.slice());
 
+  // 在场事实：两步都在但来源没上报时记为未知；两步都没跑到就整体记 null（未采集），不伪装成"未知"。
+  const luStep = steps.get('logonUi');
+  const moStep = steps.get('monitor');
+  const presence = (luStep || moStep) ? PRESENCE.derivePresence({
+    logonUi: luStep && luStep.ok && raw.logonUi ? { ok: true, present: raw.logonUi.present === true } : { ok: false },
+    monitor: moStep && moStep.ok && raw.monitor ? { ok: true, count: Number(raw.monitor.count) || 0, active: H.arr(raw.monitor.active) } : { ok: false },
+  }) : null;
+
   const data = {
     os: {
       caption: H.nonEmpty(os.caption),
@@ -209,6 +229,7 @@ function buildSystemData(raw, nowMs = Date.now()) {
     volumes,
     physicalDisks,
     sharedDiskGroups,
+    presence,
   };
   return { data, problems };
 }
@@ -228,6 +249,7 @@ async function run(ctx) {
     ctx.addError(p.step, p.error);
     ctx.addLimit(p.limit);
   }
+  if (data.presence) for (const l of data.presence.limits) ctx.addLimit(l);
   ctx.progress(100, `卷 ${data.volumes.length} 个，物理盘 ${data.physicalDisks.length} 块`);
   return data;
 }

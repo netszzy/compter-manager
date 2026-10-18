@@ -3,6 +3,8 @@
 // 纯函数、同步、不访问磁盘；任一区块缺失或出错只降级并写进 coverage，不抛异常。
 
 const U = require('./util');
+const DP = require('./rules/diskPolicy');
+const KI = require('./rules/knownItems');
 
 const SECTION_IDS = ['system', 'processes', 'devenv', 'agents', 'git', 'space', 'health'];
 const SECTION_TITLES = {
@@ -10,7 +12,7 @@ const SECTION_TITLES = {
   agents: 'Agent 安装与入口', git: '项目、Git 与 Worktree', space: '缓存与空间', health: '硬件健康',
 };
 const DEFAULT_THRESHOLDS = {
-  diskFreeWarnPct: 15, diskFreeWarnGiB: 60, processGroupWarnMiB: 3072,
+  diskFreeWarnPct: 15, diskFreeWarnGiB: 60, diskFreeRecoverFactor: 1.5, processGroupWarnMiB: 3072,
   hddPowerOnWarnHours: 20000, hddTempWarnC: 55, ssdTempWarnC: 70, gpuTempWarnC: 85,
 };
 const SEVERITIES = ['high', 'medium', 'low', 'info'];
@@ -106,12 +108,16 @@ const act = (actionId, params, label, available, reason = null) =>
 
 // ---------- 事实提取（每个区块各自容错） ----------
 
-function diskFacts(sys, th) {
+function diskFacts(sys, th, historyTail = null) {
   if (!sys) return null;
   const vols = objs(sys.volumes).filter(v => typeof v.letter === 'string' && isNum(v.sizeBytes) && v.sizeBytes > 0 && isNum(v.freeBytes)).map(v => {
     const pct = isNum(v.freePct) ? v.freePct : Math.round((v.freeBytes / v.sizeBytes) * 1000) / 10;
     const freeGiB = U.toGiB(v.freeBytes);
-    return Object.assign({}, v, { pct, freeGiB, low: pct < th.diskFreeWarnPct || freeGiB < th.diskFreeWarnGiB });
+    // 迟滞：上一次已在告警，就要越过恢复线才解除（恢复线 = 告警线 × diskFreeRecoverFactor）
+    const prev = DP.prevAlertedFrom(historyTail, v.letter, th);
+    const st = DP.evaluate({ sizeBytes: v.sizeBytes, freeBytes: v.freeBytes }, th, prev);
+    return Object.assign({}, v, { pct, freeGiB, low: st.alert, held: st.held, recovered: st.recovered,
+      prevAlerted: prev, recoverPctGiB: st.recoverPctGiB });
   });
   const groups = (Array.isArray(sys.sharedDiskGroups) ? sys.sharedDiskGroups : [])
     .map(g => (Array.isArray(g) ? g.map(String) : [])).filter(g => g.length > 1);
@@ -295,7 +301,8 @@ function devFacts(dev) {
   if (!dev) return null;
   const tools = {};
   for (const t of objs(dev.tools)) if (t.id) tools[t.id] = t;
-  return { tools };
+  // wsl 透传给已知大资产分类：注册表登记的发行版数据目录才是 WSL 磁盘的真实位置。
+  return { tools, wsl: dev.wsl || null };
 }
 
 // devenv 未采集时返回 null（未知），否则返回是否找到。
@@ -360,11 +367,21 @@ function reasonsFor(u, ms) {
   return why;
 }
 
+/** 已知大资产的目录上下文：环境变量之外，把注册表登记的发行版目录与配置里声明为 WSL 的目标一起喂进去。 */
+function knownItemContext(facts) {
+  const wsl = facts && facts.dev && facts.dev.wsl;
+  const distros = Array.isArray(wsl && wsl.distros) ? wsl.distros.map(d => d && d.basePath) : [];
+  const targets = facts && facts.space && Array.isArray(facts.space.targets)
+    ? facts.space.targets.filter(t => t && t.category === 'wsl').map(t => t.path) : [];
+  return KI.context(process.env, { wslDataPaths: [...distros, ...targets].filter(Boolean) });
+}
+
 function buildCleanup(facts, cfg) {
   const out = emptyCleanup();
   const [A, B, C] = out.tiers;
   const sp = facts.space;
   const g = facts.git;
+  const ki = knownItemContext(facts);
   const bucket = { build: [], codex: [], targetsB: [], nodeModules: [] };
 
   if (sp) {
@@ -476,6 +493,13 @@ function buildCleanup(facts, cfg) {
   }
   const others = C.items.filter(i => !sessions.includes(i));
   C.items = [...sessions, ...cHead, ...others, ...cTail];
+  // 已知大资产标签：只补"这是什么"，不改 tier、不改 actionId、不参与可清性与删除判定。
+  for (const it of [...A.items, ...B.items, ...C.items]) {
+    const known = KI.classify(it.path, { context: ki });
+    if (known.kind === null) continue;
+    it.knownItem = known.kind;
+    it.note = KI.noteWith(it.note, known);
+  }
   finishTier(A);
   finishTier(B);
   delete C.knownItems;
@@ -503,7 +527,9 @@ function diskFindings(d, th, add) {
     add({
       id: `disk-low-${v.letter}`, severity: 'medium', category: 'space', section: 'system',
       title: `${v.letter} 剩余空间偏低：约 ${fmtGiB(v.freeBytes)}（${v.pct}%）`,
-      detail: `低于提示阈值（可用比例低于 ${th.diskFreeWarnPct}% 或可用低于 ${th.diskFreeWarnGiB} GiB）。先按实际分配口径定位大目录，再按批次申请清理，不按「看起来很大」直接删除。`,
+      detail: v.held
+        ? `上一次已在告警，本次回到告警线（${th.diskFreeWarnPct}% 或 ${th.diskFreeWarnGiB} GiB）之上但还没到恢复线（${v.recoverPctGiB.pct}% 或 ${v.recoverPctGiB.gib} GiB，当前 ${v.freeGiB} GiB），所以先保持提示、不反复抖动。先按实际分配口径定位大目录，再按批次申请清理，不按「看起来很大」直接删除。`
+        : `低于提示阈值（可用比例低于 ${th.diskFreeWarnPct}% 或可用低于 ${th.diskFreeWarnGiB} GiB）。先按实际分配口径定位大目录，再按批次申请清理，不按「看起来很大」直接删除。`,
       paths: [`${v.letter}\\`],
     });
   }
@@ -1442,7 +1468,13 @@ function buildKeep(facts, cfg) {
     items.push('不按进程名或「后台很多」批量结束 node.exe／python.exe／MCP 进程');
     keep.push({ title: '代理、远控、Hyper-V/WSL、沙箱与业务服务', items });
   }
-  if (prot.data.length) keep.push({ title: '其他保护路径（模型、业务数据、WSL、规则源）', items: prot.data });
+  if (prot.data.length) {
+    const ki = knownItemContext(facts);
+    keep.push({
+      title: '其他保护路径（模型、业务数据、WSL、规则源）',
+      items: prot.data.map(p => { const l = KI.labelOf(p, ki); return l ? `${p}（识别为 ${l}）` : p; }),
+    });
+  }
   if (prot.system.length) keep.push({ title: '系统与应用安装目录', items: prot.system });
   if (g && g.invalid.length) keep.push({ title: '无效 .git 标记（不删除；只允许原地改名隔离）', items: g.invalid.map(m => m.path) });
   return keep;
@@ -1569,7 +1601,7 @@ function analyze(scan, config, historyTail = null) {
   };
 
   const facts = {
-    disk: safe('磁盘', () => diskFacts(S.system.data, th), null),
+    disk: safe('磁盘', () => diskFacts(S.system.data, th, historyTail), null),
     git: safe('Git', () => gitFacts(S.git.data), null),
     entry: safe('入口', () => entryFacts(S.agents.data, cfg), null),
     space: safe('空间', () => spaceFacts(S.space.data), null),

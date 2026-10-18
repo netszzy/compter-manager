@@ -19,6 +19,7 @@ process.env.UV_THREADPOOL_SIZE = process.env.UV_THREADPOOL_SIZE || '16';
 //                                                   自动修复（2.0）：按级别一次确认，逐个执行后复扫核验，失败或意外新发现自动回滚，写修复报告
 //   node src/cli.js fix --policy                    打印自动修复分级表（动作 → 级别 → 回滚方式）
 //   node src/cli.js trend [--limit N]               历史趋势（runs/history.jsonl）与上次相比的变化
+//   node src/cli.js rules [--scan ID] [--admin]      只读评估清理目录：每条规则当前能否清、大概多少、被什么挡住
 
 const path = require('path');
 const U = require('./util');
@@ -56,11 +57,43 @@ async function main() {
     out(H.renderTrend(await H.read(), { limit: n }));
     return;
   }
+  if (cmd === 'rules') {
+    const R = require('./rules');
+    const issues = R.validateCatalog();
+    if (issues.length) { out({ error: '清理目录自检未通过', issues }); process.exitCode = 4; return; }
+    let processNames = [], from = null, limits = [];
+    const id = opt('--scan');
+    try {
+      const scan = await pick(id);
+      from = scan.id;
+      const d = scan.sections && scan.sections.processes && scan.sections.processes.data;
+      if (d && Array.isArray(d.top)) processNames = d.top.map(p => p && p.name).filter(Boolean);
+      else limits.push('该巡检没有 processes 区块，未做进程占用判定');
+    } catch (e) {
+      limits.push(`未读取到巡检进程快照（${e.message}），本次不做占用判定`);
+    }
+    const isAdmin = has('--admin');
+    const rows = await R.assessAll(R.RULES, { folders: R.knownFolders(), now: Date.now(), isAdmin, processNames });
+    out({
+      from, isAdmin, processSamples: processNames.length,
+      totals: { rules: rows.length, bytes: rows.reduce((a, r) => a + r.bytes, 0) },
+      limits: [...new Set(rows.flatMap(r => r.limits).concat(limits))],
+      rules: rows.map(r => ({
+        id: r.id, label: r.label, section: r.section, status: r.status, bytes: r.bytes, files: r.files,
+        reasons: r.reasons, safety: r.safety, requiresAdmin: r.requiresAdmin, minAgeDays: r.minAgeDays,
+      })),
+    });
+    return;
+  }
   if (cmd === 'fix') {
     const F = require('./autofix');
     if (has('--policy')) {
       const C = require('./actions/catalog');
-      for (const r of F.policyTable(C.DEFS)) out(`${r.levelTitle.padEnd(4, '　')}  ${r.actionId}  [${r.risk}/${r.kind}]  回滚：${r.rollback}  理由：${r.why}`);
+      for (const r of F.policyTable(C.DEFS)) {
+        const t = r.traits || {};
+        const mark = [t.writesDisk ? '写盘' : null, t.needsIdle ? `待${t.needsIdle === 'installer' ? '安装器' : '包管理器'}空闲` : null, t.requiresAdmin ? '需管理员' : null].filter(Boolean).join('、') || '不写盘';
+        out(`${r.levelTitle.padEnd(4, '　')}  ${r.actionId}  [${r.risk}/${r.kind}]  ${mark}  回滚：${r.rollback}  理由：${r.why}`);
+      }
       return;
     }
     const level = opt('--level') || F.configLevel(U.loadConfig());
@@ -70,8 +103,10 @@ async function main() {
     out({
       level: res.level, dryRun: res.dryRun, confirmPhrase: res.confirmPhrase, beforeScanId: res.beforeScanId, beforeScanPersisted: res.beforeScanPersisted, afterScanId: res.afterScanId, aborted: res.aborted,
       items: res.items.map(x => ({ actionId: x.actionId, params: x.params, level: x.level, risk: x.risk, rollback: x.rollbackHow, status: x.status, blocked: x.blocked,
-        failedChecks: x.failedChecks, execId: x.execId, result: x.resultSummary, rescan: x.rescan, healed: x.healed, targets: x.targets })),
-      deferred: res.deferred.map(d => `[${F.LEVEL_TITLE[d.level] || d.level}] ${d.label || d.actionId}：${d.why}`),
+        failedChecks: x.failedChecks, execId: x.execId, result: x.resultSummary, rescan: x.rescan, healed: x.healed, targets: x.targets,
+        traits: x.traits, skip: x.skip })),
+      deferred: res.deferred.map(d => `[${F.LEVEL_TITLE[d.level] || d.level}] ${d.label || d.actionId}：${d.why}${d.skip ? `（分类：${d.skip.code}${d.skip.writesDisk ? '，写盘' : ''}）` : ''}`),
+      skips: res.skips || [],
       reportPath: res.reportPath,
       next: res.dryRun && res.level !== 'off' ? `确认后执行：node src/cli.js fix --level ${res.level} --confirm ${res.confirmPhrase} --expect '${JSON.stringify(res.items.filter(x => !x.blocked && !x.error).map(x => ({ actionId: x.actionId, params: x.params })))}'` : undefined,
     });

@@ -123,6 +123,68 @@ test('system.run：pwsh 整体失败返回 null 并记录限制', async t => {
   assert.equal(ctx.evidence[0].exitCode, 1);
 });
 
+// ---------- system：在场只读事实 ----------
+
+test('system.buildSystemData：两步可用时给出三值在场事实', () => {
+  const raw = systemRaw();
+  raw.steps = raw.steps.concat([step('logonUi'), step('monitor')]);
+  raw.logonUi = { present: false, count: 0 };
+  raw.monitor = { count: 1, active: [true] };
+  const { data, problems } = system.buildSystemData(raw, Date.now());
+  assert.deepEqual(problems, []);
+  assert.deepEqual({ away: data.presence.away, lock: data.presence.sessionLocked, disp: data.presence.displayOn },
+    { away: false, lock: false, disp: true });
+  assert.deepEqual(data.presence.limits, []);
+
+  raw.logonUi = { present: true, count: 1 };
+  raw.monitor = { count: 1, active: [false] };
+  assert.equal(system.buildSystemData(raw, Date.now()).data.presence.away, true);
+});
+
+test('system.buildSystemData：旧巡检没跑过这两步时记为未采集，不伪装成未知', () => {
+  const { data, problems } = system.buildSystemData(systemRaw(), Date.now());
+  assert.equal(data.presence, null);
+  assert.deepEqual(problems, [], '步骤缺失不算出错');
+});
+
+test('system.run：显示器来源没上报时写清"未知不等于熄屏"', async t => {
+  const raw = systemRaw();
+  raw.steps = raw.steps.concat([step('logonUi'), step('monitor')]);
+  raw.logonUi = { present: false, count: 0 };
+  raw.monitor = { count: 0, active: [] };
+  const orig = U.pwshJson;
+  U.pwshJson = async () => ({ ok: true, data: raw, res: okRes, error: null });
+  t.after(() => { U.pwshJson = orig; });
+  const ctx = U.createContext({ config: {}, phase: 'system' });
+  const data = await system.run(ctx);
+  assert.equal(data.presence.displayOn, null);
+  assert.deepEqual(ctx.errors, []);
+  assert.ok(ctx.limits.some(l => /不能当成熄屏/.test(l)), ctx.limits.join(' | '));
+});
+
+test('system.run：logonUi 步骤失败记 error+limit，在场整体未知', async t => {
+  const raw = systemRaw();
+  raw.steps = raw.steps.concat([step('logonUi', false, 'Access denied'), step('monitor')]);
+  raw.monitor = { count: 1, active: [true] };
+  const orig = U.pwshJson;
+  U.pwshJson = async () => ({ ok: true, data: raw, res: okRes, error: null });
+  t.after(() => { U.pwshJson = orig; });
+  const ctx = U.createContext({ config: {}, phase: 'system' });
+  const data = await system.run(ctx);
+  assert.equal(data.presence.sessionLocked, null);
+  assert.equal(data.presence.displayOn, true);
+  assert.equal(data.presence.away, null, '锁屏未知时不能宣布在场');
+  assert.deepEqual(ctx.errors.map(e => e.step), ['logonUi']);
+  assert.ok(ctx.limits.some(l => /未知不等于未锁屏/.test(l)));
+  assert.ok(!ctx.limits.some(l => /锁屏来源没有返回可用结果/.test(l)), '查询失败只说一遍');
+});
+
+test('安全：在场两步只读，且不出现写动词', () => {
+  assert.match(system.PS_SYSTEM, /Get-Process -Name LogonUI/);
+  assert.match(system.PS_SYSTEM, /WmiMonitorBasicDisplayParams/);
+  assert.ok(!/Add-Type|Register-PowerLine|\.SendKeys/.test(system.PS_SYSTEM), '不注册消息循环，不注入输入');
+});
+
 // ---------- processes ----------
 
 const WA = 'C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1007.9446.0_x64__abc\\app\\';
@@ -349,6 +411,172 @@ test('安全：脚本不取 CommandLine、不调用 Save()、不用 powershell.e
     assert.ok(!/powershell\.exe/i.test(s));
     assert.ok(!/\b(Set-|Remove-|Stop-|Start-Process|New-Item|Register-|Unregister-|Disable-|Enable-)/.test(s), '只读脚本');
   }
+});
+
+// ---------- processes：Mole StartupSource 的四个新增只读源 ----------
+
+const NEW_STEP_NAMES = ['runOnce', 'policyRun', 'winlogon', 'packagedTasks'];
+
+function newSourcesRaw() {
+  return {
+    steps: ['identity', 'startupFolder', 'runKeys', 'runOnce', 'policyRun', 'winlogon', 'startupApproved', 'packagedTasks', 'scheduledTasks', 'services'].map(n => step(n)),
+    isAdmin: true,
+    startupFolder: [{ scope: 'common', name: 'Tool.lnk', target: 'C:\\tool.exe' }],
+    runKeys: [{ hive: 'HKCU', name: 'GameViewer', command: 'C:\\gv.exe' }],
+    runOnce: [
+      { hive: 'HKCU', name: 'One', command: 'C:\\one.exe --token=abcdefghij123456' },
+      { hive: 'HKLM', name: 'Two', command: 'C:\\two.exe' },
+      { hive: 'HKLM32', name: 'Three', command: 'C:\\three.exe' },
+    ],
+    runOnceErrors: [{ hive: 'HKLM32', path: 'Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\RunOnce', reason: 'NotFound' }],
+    policyRun: [{ hive: 'HKLM', name: 'ManagedByPolicy', command: 'C:\\policy.exe' }],
+    policyRunErrors: [{ hive: 'HKCU', path: 'Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run', reason: 'UnauthorizedAccessException' }],
+    winlogon: [
+      { hive: 'HKLM', name: 'Userinit', present: true, command: 'C:\\WINDOWS\\system32\\userinit.exe,' },
+      { hive: 'HKLM', name: 'Shell', present: true, command: 'explorer.exe' },
+      { hive: 'HKCU', name: 'Shell', present: false, command: null },
+    ],
+    winlogonErrors: [],
+    startupApproved: [
+      { hive: 'HKCU', kind: 'Run', name: 'GameViewer', b0: 2 },
+      { hive: 'HKCU', kind: 'RunOnce', name: 'One', b0: 3 },
+    ],
+    startupApprovedOpened: ['HKCU:Run', 'HKCU:StartupFolder', 'HKCU:RunOnce'],
+    startupApprovedDenied: [],
+    packagedTasks: [
+      { package: 'Demo.App_1.0.0.0_x64__abcdefghij123', familyName: 'Demo.App_abcdefghij123', applicationId: 'App', name: 'StartupTask', displayName: 'ms-resource:AppName', flags: '', manifestEnabled: true, root: 'C:\\Program Files\\WindowsApps\\Demo.App_1.0.0.0_x64__abcdefghij123', statePresent: true, state: 1, stateError: null },
+      { package: 'Other.App_2.0.0.0_x64__xyz1234567890', familyName: 'Other.App_xyz1234567890', applicationId: 'App', name: 'OtherTask', manifestEnabled: false, root: 'C:\\WindowsApps\\Other', statePresent: true, state: 2, stateError: null },
+      { package: 'Lost.App_1.0.0.0_x64__lostlostlo1', familyName: 'Lost.App_lostlostlo1', applicationId: 'App', name: 'LostTask', root: 'C:\\WindowsApps\\Lost', statePresent: false, state: null, stateError: 'UnauthorizedAccessException' },
+    ],
+    packagedTaskErrors: [{ stage: 'state', name: 'Lost.App_lostlostlo1\\LostTask', reason: 'UnauthorizedAccessException' }],
+    packagedTasksNoRoot: 2, packagedTasksNoManifest: 3, packagedTasksManifestErrors: 1,
+    tasks: [{ path: '\\', name: 'DemoTask', state: 'Ready', actions: 'x' }],
+    services: [],
+  };
+}
+
+test('processes.buildStartup：四个新源单独成组，source 只用 Mole 的 StartupSource 枚举名', () => {
+  const { startup } = processes.buildStartup(newSourcesRaw(), { SystemRoot: 'C:\\Windows' });
+  assert.deepEqual(Object.keys(startup), ['startupFolder', 'runKeys', 'runOnce', 'policyRun', 'winlogon', 'packagedTasks', 'scheduledTasks', 'services']);
+  assert.deepEqual(startup.runOnce.map(r => r.source), ['UserRunOnce', 'MachineRunOnce', 'MachineRunOnce32']);
+  assert.deepEqual(startup.runOnce.map(r => r.scope), ['user', 'machine', 'machine32']);
+  assert.deepEqual(startup.policyRun.map(r => r.source), ['MachinePolicyRun'], '策略 Run 单独成组，不并入 runKeys');
+  assert.equal(startup.runKeys.length, 1, '普通 Run 仍然只有它自己那一条');
+  assert.deepEqual(startup.winlogon.map(r => r.source), ['MachineWinlogon', 'MachineWinlogon', 'UserWinlogon']);
+  assert.deepEqual(startup.winlogon.map(r => r.present), [true, true, false], '值是否存在是事实，读不到不写成存在');
+  assert.deepEqual(startup.packagedTasks.map(r => r.source), ['PackagedTask', 'PackagedTask', 'PackagedTask']);
+  assert.deepEqual(startup.startupFolder.map(r => r.source), ['CommonStartupFolder']);
+  assert.deepEqual(startup.runKeys.map(r => r.source), ['UserRun']);
+  assert.deepEqual(startup.scheduledTasks.map(r => r.source), ['ScheduledTask']);
+  // 除 services（既有断言钉住其键集合）外，每项的 source 必须落在 15 个枚举名内
+  for (const [key, list] of Object.entries(startup)) {
+    if (key === 'services') continue;
+    for (const item of list) {
+      assert.ok(processes.MOLE_STARTUP_SOURCES.includes(item.source), `${key} 的 source=${item.source} 不在 Mole 枚举里`);
+    }
+  }
+  assert.equal(startup.runOnce[0].command.includes('***'), true, 'RunOnce 参数同样脱敏');
+  assert.equal(startup.packagedTasks[0].packageFamilyName, 'Demo.App_abcdefghij123');
+  assert.equal(startup.packagedTasks[0].flags, null, '清单里没有 Flags 属性时保持未知，不编造');
+});
+
+test('processes.buildStartup：RunOnce 用 StartupApproved\\RunOnce，键没打开时只记 null 且不编造启用', () => {
+  const raw = newSourcesRaw();
+  const { startup, startupLimits } = processes.buildStartup(raw, { SystemRoot: 'C:\\Windows' });
+  assert.deepEqual(startup.runOnce.map(r => r.enabled), [false, null, null], 'HKLM/HKLM32 的 StartupApproved\\RunOnce 没确认存在过 -> 未知');
+  assert.deepEqual(startup.policyRun.map(r => r.enabled), [null], '策略托管项没有禁用标志');
+  assert.deepEqual(startup.winlogon.map(r => r.enabled), [null, null, null]);
+  assert.deepEqual(startup.packagedTasks.map(r => r.enabled), [true, null, null], 'State 1=启用、2 未证实、读不到为 null');
+  assert.deepEqual(startup.packagedTasks.map(r => r.state), [1, 2, null]);
+  assert.ok(startupLimits.some(l => l.includes('策略 Run 键无法打开') && l.includes('HKCU') && l.includes('AccessDenied')), startupLimits.join('\n'));
+  assert.ok(startupLimits.some(l => l.includes('RunOnce 键不存在') && l.includes('HKLM32')));
+  assert.ok(startupLimits.some(l => l.includes('StartupApproved\\RunOnce') && l.includes('记为未知')));
+  assert.ok(startupLimits.some(l => l.includes('单独成组') && l.includes('Policies\\Explorer\\Run')));
+  assert.ok(startupLimits.some(l => l.includes('不写任何值') && l.includes('Winlogon')));
+  assert.ok(startupLimits.some(l => l.includes('6 个包定位不到 AppxManifest.xml')));
+  assert.ok(startupLimits.some(l => l.includes('1 个打包启动任务读不到 SystemAppData 的 State')));
+  assert.ok(startupLimits.some(l => l.includes('1 个打包启动任务的 State 取值不在已证实集合')));
+});
+
+test('processes.buildStartup：打包启动任务的 State 缺失或类型未知时不折成 0（禁用）', () => {
+  const raw = newSourcesRaw();
+  raw.packagedTasks = [
+    { package: 'A_1.0.0.0_x64__aaaaaaaaaaaaa', familyName: 'A_aaaaaaaaaaaaa', name: 'T', root: 'C:\\a', statePresent: false, state: 0 },
+    { package: 'B_1.0.0.0_x64__bbbbbbbbbbbb', familyName: 'B_bbbbbbbbbbbb', name: 'T', root: 'C:\\b', statePresent: true, state: 'not-a-number' },
+    { package: 'C_1.0.0.0_x64__cccccccccccc', familyName: 'C_cccccccccccc', name: 'T', root: 'C:\\c', statePresent: true, state: 3 },
+  ];
+  const { startup, startupLimits } = processes.buildStartup(raw, { SystemRoot: 'C:\\Windows' });
+  assert.deepEqual(startup.packagedTasks.map(p => p.state), [null, null, 3]);
+  assert.deepEqual(startup.packagedTasks.map(p => p.enabled), [null, null, null]);
+  assert.ok(startupLimits.some(l => l.includes('2 个打包启动任务读不到 SystemAppData 的 State')));
+  assert.ok(startupLimits.some(l => l.includes('1 个打包启动任务的 State 取值不在已证实集合')));
+});
+
+test('processes.packagedEnabledFromState：只认 0/1，其余一律未知', () => {
+  assert.equal(processes.packagedEnabledFromState(0), false);
+  assert.equal(processes.packagedEnabledFromState(1), true);
+  assert.equal(processes.packagedEnabledFromState(2), null);
+  assert.equal(processes.packagedEnabledFromState(3), null);
+  assert.equal(processes.packagedEnabledFromState(4), null);
+  assert.equal(processes.packagedEnabledFromState(-1), null);
+  assert.equal(processes.packagedEnabledFromState(null), null);
+  assert.equal(processes.packagedEnabledFromState(''), null);
+  assert.equal(processes.packagedEnabledFromState('1'), true, 'ConvertTo-Json 偶尔给字符串数字');
+  assert.equal(processes.packagedEnabledFromState(true), null, '布尔不是 DWORD，不猜');
+});
+
+test('processes.run：打桩 runner 采集新四源；步骤失败时 addError + addLimit，既有源不受影响', async t => {
+  const startupRaw = newSourcesRaw();
+  const scripts = [];
+  const orig = U.pwshJson;
+  U.pwshJson = async s => {
+    scripts.push(s);
+    return { ok: true, data: /Start-Sleep/.test(s) ? { ...processRaw(), selfPid: process.pid + 1 } : startupRaw, res: okRes, error: null };
+  };
+  t.after(() => { U.pwshJson = orig; });
+  const ctx = U.createContext({ config: CONFIG, phase: 'processes' });
+  const data = await processes.run(ctx);
+  assert.equal(scripts.length, 2, '新源仍走同一次 pwsh，不额外起进程');
+  assert.deepEqual(data.startup.runOnce.map(r => r.name), ['One', 'Two', 'Three']);
+  assert.deepEqual(data.startup.policyRun.map(r => r.name), ['ManagedByPolicy']);
+  assert.equal(data.startup.policyRun[0].enabled, null);
+  assert.deepEqual(data.startup.winlogon.map(r => r.name), ['Userinit', 'Shell', 'Shell']);
+  assert.deepEqual(data.startup.packagedTasks.map(r => r.enabled), [true, null, null]);
+  assert.ok(ctx.limits.some(l => l.includes('策略 Run 键无法打开')), '权限拒绝必须落到 limits');
+  assert.ok(!ctx.errors.length, '步骤都成功时不记 error');
+});
+
+test('processes.run：新源步骤失败时记为未知，不写成「没有该来源的启动项」', async t => {
+  const startupRaw = newSourcesRaw();
+  // 步骤失败 = 该步没有产出任何条目：真实 pwsh 里 $out.<键> 不会被赋值，这里按同一形状删掉。
+  for (const k of ['runOnce', 'runOnceErrors', 'policyRun', 'policyRunErrors', 'winlogon', 'winlogonErrors',
+    'packagedTasks', 'packagedTaskErrors', 'packagedTasksNoRoot', 'packagedTasksNoManifest', 'packagedTasksManifestErrors']) {
+    delete startupRaw[k];
+  }
+  startupRaw.steps = ['identity', 'startupFolder', 'runKeys', 'startupApproved', 'scheduledTasks', 'services'].map(n => step(n))
+    .concat(NEW_STEP_NAMES.map(n => step(n, false, 'Access to the registry key is denied.')));
+  const orig = U.pwshJson;
+  U.pwshJson = async s => ({ ok: true, data: /Start-Sleep/.test(s) ? { ...processRaw(), selfPid: process.pid + 1 } : startupRaw, res: okRes, error: null });
+  t.after(() => { U.pwshJson = orig; });
+  const ctx = U.createContext({ config: CONFIG, phase: 'processes' });
+  const data = await processes.run(ctx);
+  for (const name of NEW_STEP_NAMES) {
+    assert.ok(ctx.errors.some(e => e.step === name), `${name} 要记 error`);
+    assert.ok(ctx.limits.some(l => l.includes(name) || l.includes('未知')), `${name} 要记 limit`);
+    assert.deepEqual(data.startup[name], [], `${name} 失败后是空数组加限制说明，不编造条目`);
+  }
+  assert.equal(data.startup.startupFolder.length, 1, '局部失败不影响其余源');
+});
+
+test('安全：新增四个源仍是只读注册表查询，不写值、不调用 powershell.exe', () => {
+  const src = processes.PS_STARTUP;
+  for (const name of NEW_STEP_NAMES) {
+    assert.match(src, new RegExp(`Step '${name}' 'Reg|Step '${name}' 'Get`), `${name} 步骤要有 Step 标记与命令形状`);
+  }
+  assert.ok(!/OpenSubKey\([^)]*\$true/.test(src), '绝不以可写方式打开注册表');
+  assert.ok(!/\.SetValue\(/i.test(src) && !/New-ItemProperty|Set-ItemProperty|Remove-ItemProperty/i.test(src), '不写注册表值');
+  assert.ok(/Get-AppxPackage/.test(src) && /PackageRootFolder/.test(src), '打包任务保留 Get-AppxPackage 只读兜底');
+  assert.ok(/Policies\\Explorer\\Run/.test(src) && /CurrentVersion\\RunOnce/.test(src) && /Winlogon/.test(src));
 });
 
 // ---------- devenv：解析 ----------
