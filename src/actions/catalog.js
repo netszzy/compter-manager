@@ -2,7 +2,6 @@
 // 动作注册表：加载顺序决定 DEFS 顺序（/api/actions 与 ACTION_IDS 依赖它），改动前后必须跑黄金回放。
 // 定义本体在 actions/defs/*.js，共享辅助在 actions/_shared.js。
 const { DEFS, def } = require('./registry');
-const U = require('../util');
 const AM = require('../rules/actionMeta');
 const { EXEC_ID_RE, SCAN_ID_RE, badParams, expandVars, no, planUserPath, urlWhitelist, userPathIssues } = require('./_shared');
 // 按族注册（顺序与原文件一致）：

@@ -116,7 +116,7 @@ function select(level, analysis, defsMap, scan = null) {
           : lv.level === 'manual' ? `逐项确认：${lv.why}`
             : level === 'off' ? '自动修复已关闭（autoFix.level = off）'
               : rank(lv.level) > rank(level) ? `属于「${LEVEL_TITLE[lv.level]}」级，高于本次的「${LEVEL_TITLE[level]}」级`
-                : '所在建议不是当前推荐项（激进级才不要求推荐）';
+                : '所在建议不是当前推荐项（安全级只做推荐建议里的动作；standard 级不要求推荐）';
       const firstClause = String(s.rationale || '').split(/[。；]/)[0];
       const advice = lv.level === 'manual' ? (a.reason && /由你决定/.test(a.reason) ? a.reason.replace(/^由你决定：/, '') : (s.recommended ? '确有需要再单独生成计划确认' : `暂缓${firstClause ? `：${firstClause}` : ''}`))
         : a.available === false ? '前置条件满足后重新预演'

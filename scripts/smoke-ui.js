@@ -42,6 +42,18 @@ async function main() {
   const profile = path.join(TMP, `edge-${stamp}`);
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(profile, { recursive: true });
+  // --with-data：把最近一次真实巡检复制进临时数据目录，用来覆盖"有数据"的视图分支
+  // （空数据只验证空状态；带数据的渲染路径完全不同）。只读源目录，不改 runs/。
+  if (process.argv.includes('--with-data')) {
+    const srcRuns = path.join(ROOT, 'runs');
+    const latest = fs.existsSync(srcRuns)
+      ? fs.readdirSync(srcRuns).filter(n => /^\d{8}-\d{6}$/.test(n)).sort().pop()
+      : null;
+    if (!latest) { console.error('--with-data：runs/ 里没有可用的巡检'); process.exit(2); }
+    fs.mkdirSync(path.join(dataDir, 'runs'), { recursive: true });
+    fs.cpSync(path.join(srcRuns, latest), path.join(dataDir, 'runs', latest), { recursive: true });
+    console.log(`已复制巡检 ${latest} 到临时数据目录`);
+  }
 
   const server = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), '--port', String(PORT)], {
     cwd: ROOT, env: { ...process.env, CM_DATA_DIR: dataDir }, stdio: ['ignore', 'pipe', 'pipe'],
@@ -113,6 +125,7 @@ async function main() {
             len: view ? view.textContent.trim().length : -1,
             danger: danger ? danger.textContent.slice(0, 160) : null,
             title: (document.querySelector('#viewTitle') || {}).textContent || null,
+            bg: getComputedStyle(document.body).backgroundColor,
           });
         })()`,
         returnByValue: true,
@@ -121,6 +134,8 @@ async function main() {
       results.push(info);
       if (info.danger) errors.push(`路由 ${route} 渲染出错：${info.danger}`);
       if (!(info.len > 4)) errors.push(`路由 ${route} 内容为空（${info.len} 字符）`);
+      // @import 的样式表不出现在 document.styleSheets 里，用 body 背景色判断 CSS 是否真的生效
+      if (!info.bg || /rgba\(0, 0, 0, 0\)|transparent/.test(info.bg)) errors.push(`样式未生效（body 背景 ${info.bg}）`);
     }
 
     done = true;

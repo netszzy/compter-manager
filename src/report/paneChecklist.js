@@ -1,6 +1,5 @@
 'use strict';
 // Pane 试点清单（Phase 3 自 actions/_render.js 迁出）：与保护清单共用表格转义。
-const U = require('../util');
 const H = require('../actions/_util');
 const { esc, table } = require('./protectList');
 

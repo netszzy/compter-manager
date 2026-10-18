@@ -1,7 +1,7 @@
 // 视图：进程（Phase 5 自 app.js 迁出，正文未改）。
 // 所有依赖经 ctx 注入：视图之间不互相调用，只读共享状态对象。
 export function createProcessesView(ctx) {
-  const { I, S, analysis, callout, chip, dat, drawerBusy, fmtBytes, fmtPct, fmtTime, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table } = ctx;
+  const { I, S, TASK_STATE_LABEL, analysis, callout, chip, dat, drawerBusy, fmtBytes, fmtPct, fmtTime, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table } = ctx;
 
   function viewProcesses() {
     const root = h('div', null, sectionMeta('processes'));

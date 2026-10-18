@@ -1,7 +1,7 @@
 // 视图：下一步建议（Phase 5 自 app.js 迁出，正文未改）。
 // 所有依赖经 ctx 注入：视图之间不互相调用，只读共享状态对象。
 export function createNextView(ctx) {
-  const { I, S, actionButtonLabel, analysis, callout, chip, empty, fixPanel, h, isLatest, startAction } = ctx;
+  const { I, RISK_LABEL, S, actionButtonLabel, analysis, callout, chip, empty, fixPanel, h, isLatest, startAction } = ctx;
 
   function viewNext() {
     const a = analysis();

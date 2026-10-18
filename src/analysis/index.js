@@ -1,4 +1,5 @@
 'use strict';
+const { version: ENGINE_VERSION } = require('../../package.json');
 const { SECTION_IDS, SECTION_TITLES } = require('../../web/shared/sections.js');
 const { SAME_DISK_NOT_BACKUP } = require('../../web/shared/copy.js');
 const { BUILD_KIND_LABEL, DEFAULT_THRESHOLDS, MANAGER_LABEL, SEVERITIES, taskStateLabel } = require('./constants.js');
@@ -119,7 +120,7 @@ function analyze(scan, config, historyTail = null, availability = null) {
   return {
     generatedAt: U.nowIso(),
     // 生成这份结论的分析引擎版本（只增不改，schema 仍为 2）：旧快照据此提示「由 x.y 版分析生成」。
-    engineVersion: require('../../package.json').version,
+    engineVersion: ENGINE_VERSION,
     headline,
     counts,
     conclusions,

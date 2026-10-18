@@ -11,11 +11,11 @@ export const meta = {
 }
 
 const ROOT = 'E:/cc/compter_manager'
-// 级别只能由调用方显式给出 standard；其余一律按 safe。aggressive 不从工作流开放。
+// 级别只能由调用方显式给出 standard；其余一律按 safe。4.0 起只有 off/safe/standard。
 const LEVEL = args && args.level === 'standard' ? 'standard' : 'safe'
 const PHRASE = LEVEL === 'standard' ? '执行标准修复' : '执行安全修复'
 const RULES = `这是用户的真实工作机。你唯一允许执行的变更命令是 \`node src/cli.js fix --level ${LEVEL} --confirm ${PHRASE} --expect <预演清单>\`（只做本级别允许的可回滚隔离改名与导出，且只限预演展示过的动作；每项执行后工具自动复扫，核验失败自动回滚）。
-禁止：单独调用 node src/cli.js do / rollback / playbook、改用其他 --level、任何卸载/安装/清理缓存/永久删除、停止进程、改注册表/PATH/计划任务/服务、git 写操作。
+禁止：单独调用 node src/cli.js do / rollback、改用其他 --level、任何卸载/安装/清理缓存/永久删除、停止进程、改注册表/PATH/计划任务/服务、git 写操作。
 外部命令用 PowerShell 7（C:/Program Files/PowerShell/7/pwsh.exe -NoProfile），永不用 powershell.exe。不读取凭据与会话数据库内容。`
 
 const PREVIEW = {

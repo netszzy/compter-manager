@@ -21,6 +21,13 @@
 - 文档归位：`upgrade-3.0.md`、`MOLE-3.3.md`、`MOLE-3.4-repair.md`、`source-report-2026-10-15.md` 移到 `docs/history/`；`PLAYBOOK.md` 归档为 `docs/history/PLAYBOOK-3.x.md`；`CONTRACT.md`、`README.md`、`WORKFLOW.md` 同步移除 4.0 已删的兼容面。
 - 未做：`http/routes.js` 路由表、`http/jobs.js` 任务运行器、`commands/*.js` CLI 命令表（`server.js` 与 `cli.js` 仍是分支式实现）。
 
+**代码审阅修复（2026-10-19，open-code-review 委托模式）**
+
+- 高：视图拆分漏注入两个标签表——`next.js` 的 `RISK_LABEL` 与 `processes.js` 的 `TASK_STATE_LABEL`。空数据下不触发，带真实巡检时整页渲染失败（被 `render()` 的 try/catch 折成错误提示）。已补齐 ctx 注入，并把「带数据冒烟」变成常规能力（`node scripts/smoke-ui.js --with-data`）。
+- 中：`scripts/smoke-ui.js` 增加两项真实断言——首屏后清空导航噪声、用 body 背景色判断 CSS 是否生效（`@import` 的样式表不出现在 `document.styleSheets` 里，按表数量断言会误报）。
+- 低：删除拆分后两处未使用的 require（`catalog.js`、`paneChecklist.js`）；`autofix.js` 的跳过理由仍提「激进级」，改为当前的两级说明；`dropPlan` 增加 16 位十六进制 id 校验（避免成为路径拼接入口）；`engineVersion` 的版本读取提到模块顶部。
+- 审阅同时核对了四处巨石的完整性：按顶层名字集合比对拆分前后（catalog 93 个、report 80 个、analysis 98 个、processes 40 个），除 Phase 1 已删的 `ACTION_RISK` 等与脚本正文噪声外无丢失。
+
 **契约形状测试**
 
 - 新增 `tests/contract.test.js`（4 例）：Scan/Section、Analysis、Action 列表、Plan 的字段与类型；v1 巡检允许缺区块，但已有的必须完整。

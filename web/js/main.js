@@ -1149,11 +1149,11 @@ import { createReportView } from './views/report.js';
   // 视图实例（Phase 5：web/js/views/*.js）
   const { viewHealth } = createHealthView({ chip, dat, drawerBusy, empty, fmtNum, fmtTime, h, isLatest, kv, render, requestElevatedReliability, sectionBrief, sectionHead, sectionMeta, table });
   const { viewOverview } = createOverviewView({ I, ROUTES, S, SEV_ORDER, analysis, callout, chip, dat, empty, fmtBytes, fmtDur, fmtNum, fmtPct, freshnessChip, h, icon, render, sec, sectionHead, sectionStatusChip, sevChip, table, totalText, trendPanel });
-  const { viewNext } = createNextView({ I, S, actionButtonLabel, analysis, callout, chip, empty, fixPanel, h, isLatest, startAction });
+  const { viewNext } = createNextView({ I, RISK_LABEL, S, actionButtonLabel, analysis, callout, chip, empty, fixPanel, h, isLatest, startAction });
   const { viewSystem } = createSystemView({ I, callout, dat, fmtBytes, fmtNum, fmtPct, fmtTime, h, kv, meter, render, sectionBrief, sectionHead, sectionMeta, table });
   const { viewDevenv } = createDevenvView({ callout, chip, dat, h, kv, pathText, render, sectionBrief, sectionHead, sectionMeta, table });
   const { viewAgents } = createAgentsView({ agentStatusChip, chip, dat, drawerBusy, fmtBytes, fmtNum, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table });
-  const { viewProcesses } = createProcessesView({ I, S, analysis, callout, chip, dat, drawerBusy, fmtBytes, fmtPct, fmtTime, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table });
+  const { viewProcesses } = createProcessesView({ I, S, TASK_STATE_LABEL, analysis, callout, chip, dat, drawerBusy, fmtBytes, fmtPct, fmtTime, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table });
   const { viewGit } = createGitView({ S, callout, chip, dat, fmtBytes, fmtNum, h, kv, pathText, render, sectionBrief, sectionHead, sectionMeta, table });
   const { viewSpace } = createSpaceView({ FRESHNESS_LABEL, analysis, callout, chip, completenessChip, dat, fmtBytes, fmtNum, fmtTime, freshnessChip, h, itemBytes, kv, measureView, pathText, render, safeHttpUrl, sectionBrief, sectionHead, sectionMeta, table, totalText });
   const { viewHistory } = createHistoryView({ S, api, callout, checkList, chip, empty, fmtTime, h, kv, render, showRollback, startAction, statusChip, table });
