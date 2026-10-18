@@ -15,6 +15,10 @@ let lastAllocated = null;
 /**
  * 分配巡检编号（YYYYMMDD-HHmmss）。已有同名 run 目录或本进程刚分配过，就等到下一秒再取。
  * 不改格式：所有正则、历史数据与前端链接都依赖这 15 个字符。
+ *
+ * 局限：这里只防「同一进程」和「已有目录」两种冲突。两个进程在同一秒各自启动、
+ * 且都还没写出 runs/<id>/ 时仍可能撞号（服务端用 busyConflict 串行化扫描，CLI 没有锁）。
+ * 单人本机工具按「别同时开两个 scan」使用；真要彻底消除，得把编号目录改成 wx 预留。
  */
 async function allocateScanId(started = new Date()) {
   let d = new Date(started.getTime());
