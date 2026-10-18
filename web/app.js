@@ -121,17 +121,17 @@
   };
 
   const ROUTES = [
-    { id: 'overview', title: '总览', icon: I.home },
-    { id: 'next', title: '下一步建议', icon: I.bulb },
-    { id: 'system', title: '系统与磁盘', icon: I.drive, section: 'system' },
-    { id: 'devenv', title: '开发环境', icon: I.code, section: 'devenv' },
-    { id: 'agents', title: 'Agent 入口', icon: I.cmd, section: 'agents' },
-    { id: 'processes', title: '进程与启动项', icon: I.diag, section: 'processes' },
-    { id: 'git', title: '项目与 Git', icon: I.folder, section: 'git' },
-    { id: 'space', title: '缓存与空间', icon: I.pie, section: 'space' },
-    { id: 'health', title: '硬件健康', icon: I.heart, section: 'health' },
-    { id: 'history', title: '执行记录', icon: I.history },
-    { id: 'report', title: '报告与交接', icon: I.doc },
+    { id: 'overview', title: '总览', short: '总览', icon: I.home },
+    { id: 'next', title: '下一步建议', short: '建议', icon: I.bulb },
+    { id: 'system', title: '系统与磁盘', short: '系统', icon: I.drive, section: 'system' },
+    { id: 'devenv', title: '开发环境', short: '开发', icon: I.code, section: 'devenv' },
+    { id: 'agents', title: 'Agent 入口', short: 'Agent', icon: I.cmd, section: 'agents' },
+    { id: 'processes', title: '进程与启动项', short: '进程', icon: I.diag, section: 'processes' },
+    { id: 'git', title: '项目与 Git', short: 'Git', icon: I.folder, section: 'git' },
+    { id: 'space', title: '缓存与空间', short: '空间', icon: I.pie, section: 'space' },
+    { id: 'health', title: '硬件健康', short: '健康', icon: I.heart, section: 'health' },
+    { id: 'history', title: '执行记录', short: '记录', icon: I.history },
+    { id: 'report', title: '报告与交接', short: '报告', icon: I.doc },
   ];
 
   const sec = name => (S.scan && !S.scan.loadError && S.scan.sections && S.scan.sections[name]) || null;
@@ -172,7 +172,7 @@
    * cols: [{key, label, num, render(row), sort(row), cls}]；opts: {id, empty, expand(row), rowKey(row)}
    */
   function table(cols, rows, opts = {}) {
-    const wrap = h('div', { class: 'table-wrap' });
+    const wrap = h('div', { class: 'table-wrap' + (opts.wrapClass ? ` ${opts.wrapClass}` : '') });
     const id = opts.id;
     const tableEl = h('table', { class: 'grid' });
     const draw = () => {
@@ -301,7 +301,7 @@
     if (!a) return null;
     const findings = (a.findings || []).filter(f => f.section === sectionId)
       .slice().sort((x, y) => (SEV_ORDER[x.severity] ?? 9) - (SEV_ORDER[y.severity] ?? 9));
-    const row = (f, withDetail) => h('li', null,
+    const row = (f, withDetail) => h('li', { class: withDetail ? '' : 'compact' },
       sevChip(f.severity),
       h('div', null,
         h('div', { class: 'finding-title' }, f.title),
@@ -427,9 +427,13 @@
   function buildNav() {
     const nav = $('#nav');
     nav.textContent = '';
-    for (const r of ROUTES) {
-      nav.append(h('li', null, h('a', { href: `#/${r.id}`, id: `nav-${r.id}` }, icon(r.icon), h('span', null, r.title), h('span', { class: 'badge', id: `badge-${r.id}`, hidden: true }))));
-    }
+    ROUTES.forEach((r, i) => {
+      nav.append(h('li', null, h('a', { href: `#/${r.id}`, id: `nav-${r.id}`, title: r.title },
+        h('span', { class: 'nav-index', 'aria-hidden': 'true' }, String(i + 1).padStart(2, '0')),
+        icon(r.icon),
+        h('span', { class: 'nav-title' }, r.short || r.title),
+        h('span', { class: 'badge', id: `badge-${r.id}`, hidden: true }))));
+    });
   }
 
   function setBadge(id, n, neutral) {
@@ -443,7 +447,9 @@
 
   function updateChrome() {
     const route = ROUTES.find(r => r.id === S.route) || ROUTES[0];
+    const routeIndex = String(ROUTES.findIndex(r => r.id === route.id) + 1).padStart(2, '0');
     $('#viewTitle').textContent = route.title;
+    if ($('#viewKicker')) $('#viewKicker').textContent = `模块 ${routeIndex} / ${route.id.toUpperCase()}`;
     for (const r of ROUTES) {
       const a = $(`#nav-${r.id}`);
       if (!a) continue;
@@ -452,19 +458,25 @@
     }
     const meta = $('#scanMeta');
     meta.textContent = '';
+    const metaChip = (label, value, tone) => h('span', { class: `meta-chip ${tone || ''}` },
+      h('span', { class: 'meta-k' }, label), h('span', { class: 'meta-v' }, value));
     if (!S.scan) {
-      meta.textContent = '还没有巡检记录，点击「重新巡检」开始只读巡检。';
+      meta.append(h('span', { class: 'meta-empty' }, '还没有巡检记录，点击「重新巡检」开始只读巡检。'));
     } else if (S.scan.loadError) {
-      meta.textContent = `无法读取巡检 ${S.scan.id || ''}：${S.scan.loadError}`;
+      meta.append(metaChip('读取失败', `${S.scan.id || ''} ${S.scan.loadError}`, 'danger'));
     } else {
       const sections = Object.values(S.scan.sections || {});
       const okCount = sections.filter(s => s.status === 'ok').length;
       const reused = sections.filter(s => s.reusedFrom || ['volume-stable-reuse', 'mixed'].includes(s.freshness)).length;
-      meta.append(
-        `巡检 ${S.scan.id}`, '　',
-        `${fmtTime(S.scan.startedAt)}`, '　',
-        `耗时 ${fmtDur(S.scan.durationMs)}`, '　',
-        `${okCount}/${sections.length} 个阶段完全成功${reused ? `（其中 ${reused} 个阶段含沿用数据）` : ''}`);
+      const chips = [
+        metaChip('巡检', S.scan.id),
+        metaChip('时间', fmtTime(S.scan.startedAt)),
+        metaChip('耗时', fmtDur(S.scan.durationMs)),
+        metaChip('阶段', `${okCount}/${sections.length}`, okCount === sections.length ? 'ok' : 'warn'),
+        reused ? metaChip('沿用', `${reused} 个阶段含旧数据`, 'warn') : null,
+        metaChip('视图', isLatest() ? '最新巡检' : '历史快照', isLatest() ? 'ok' : 'warn'),
+      ].filter(Boolean);
+      meta.append(...chips);
     }
     const banner = $('#olderBanner');
     if (S.scan && !isLatest()) {
@@ -701,6 +713,7 @@
     const b = $('#drawerBody');
     b.textContent = '';
     b.append(body);
+    b.scrollTop = 0;
     $('#drawer').hidden = false;
     $('#overlay').hidden = false;
     $('#drawerClose').focus();
@@ -916,7 +929,10 @@
     });
     update();
     openDrawer(label || def.title || plan.actionId, body);
-    if (input) input.focus();
+    if (input) {
+      input.focus({ preventScroll: true });
+      $('#drawerBody').scrollTop = 0;
+    }
   }
 
   function showRollback(rec) {
@@ -1116,12 +1132,19 @@
 
   function fixPanel() {
     if (!S.fix || !(S.fix.levels || []).length) return null;
-    const rows = S.fix.levels.filter(l => l.id !== 'off').map(l => {
+    const levels = S.fix.levels.filter(l => l.id !== 'off');
+    const cards = h('div', { class: 'fix-levels' }, levels.map((l, i) => {
       const btn = h('button', { class: `btn ${l.id === S.fix.defaultLevel ? 'primary' : ''} small`, disabled: !isLatest() }, icon(I.repair), '预演');
       btn.addEventListener('click', () => showFix(l.id));
-      return h('div', { class: 'action-row' },
-        h('div', null, h('div', { class: 'action-label' }, `${l.title}级`, l.id === S.fix.defaultLevel ? chip('默认', 'outline') : null), h('div', { class: 'action-meta' }, l.summary)), btn);
-    });
+      return h('div', { class: `fix-level ${l.id === S.fix.defaultLevel ? 'recommended' : ''}` },
+        h('div', { class: 'fix-level-top' },
+          h('span', { class: 'fix-level-num' }, String(i + 1).padStart(2, '0')),
+          h('div', null,
+            h('div', { class: 'fix-level-name' }, `${l.title}级`, l.id === S.fix.defaultLevel ? chip('默认', 'outline') : null),
+            h('div', { class: 'fix-level-id' }, `LEVEL / ${String(l.id).toUpperCase()}`))),
+        h('p', { class: 'fix-level-summary' }, l.summary),
+        h('div', { class: 'fix-level-foot' }, h('span', { class: 'micro-label' }, l.id === S.fix.defaultLevel ? '当前默认' : '可切换'), btn));
+    }));
     const policy = h('details', null, h('summary', { class: 'small muted' }, '分级表：每个动作属于哪个级别、为什么、怎么回滚'),
       table([
         { key: 'title', label: '动作', render: r => h('div', null, r.title, h('div', { class: 'mono muted' }, r.actionId)) },
@@ -1130,7 +1153,7 @@
         { key: 'rollback', label: '回滚方式', render: r => h('span', { class: 'small' }, r.rollback) },
       ], S.fix.policy || []));
     return h('div', { class: 'section' }, sectionHead('一键修复', `默认级别：${(S.fix.levels.find(l => l.id === S.fix.defaultLevel) || {}).title || S.fix.defaultLevel}（config.autoFix.level）`),
-      h('div', { class: 'panel' }, rows), policy);
+      cards, policy);
   }
 
   // ---------- 视图：硬件健康 ----------
@@ -1217,8 +1240,10 @@
     const a = analysis();
     const root = h('div');
     if (!S.scan) {
-      root.append(h('div', { class: 'panel panel-pad' },
-        h('p', null, '还没有巡检记录。点击右上角「重新巡检」开始一次完整的只读巡检。'),
+      root.append(h('div', { class: 'empty-state' },
+        h('div', { class: 'empty-mark' }, icon(I.diag)),
+        h('h2', null, '还没有巡检记录'),
+        h('p', null, '点击右上角「重新巡检」开始一次完整的只读巡检。'),
         h('p', { class: 'muted small' }, '巡检只读取系统信息、安装登记、版本、进程资源、项目 Git 状态与文件元数据；不安装、不删除、不停止进程、不改 Git 状态，也不读取凭据或会话内容。')));
       return root;
     }
@@ -1234,15 +1259,22 @@
     const vols = (sys && sys.volumes) || [];
     const tight = vols.slice().sort((x, y) => (x.freePct ?? 101) - (y.freePct ?? 101))[0];
     const kpis = h('div', { class: 'kpis' });
-    const kpi = (label, value, sub, alert) => kpis.append(h('div', { class: `kpi ${alert ? 'alert' : ''}` },
-      h('div', { class: 'kpi-label' }, label), h('div', { class: 'kpi-value' }, value), sub ? h('div', { class: 'kpi-sub' }, sub) : null));
+    let kpiIndex = 0;
+    const kpi = (label, value, sub, alert) => {
+      const n = String(++kpiIndex).padStart(2, '0');
+      kpis.append(h('div', { class: `kpi ${alert ? 'alert' : ''}` },
+        h('div', { class: 'kpi-top' }, h('span', { class: 'kpi-label' }, label), h('span', { class: 'kpi-index' }, n)),
+        h('div', { class: 'kpi-value' }, value), sub ? h('div', { class: 'kpi-sub' }, sub) : null));
+    };
     if (git && git.summary) kpi('有未提交工作的仓库', `${fmtNum(git.summary.dirty)} / ${fmtNum(git.summary.total)}`, `附加 Worktree 有改动 ${fmtNum(git.summary.linkedDirty)} 个`, git.summary.dirty > 0);
     kpi('失效或重复入口', fmtNum(counts.brokenEntries ?? 0), '入口治理优先于清理', (counts.brokenEntries || 0) > 0);
     kpi('A 级清理候选', totalText(counts.tierABytes, counts.tierALowerBound), '需确认，不等于已可回收');
     if (tight) kpi('最紧张的卷', `${tight.letter} ${fmtBytes(tight.freeBytes)}`, `可用 ${fmtPct(tight.freePct)}`);
     if (sys && sys.memory) kpi('可用内存', fmtBytes(sys.memory.freeBytes), `共 ${fmtBytes(sys.memory.totalBytes)}，单次快照`);
     root.append(kpis);
-    root.append(trendPanel());
+
+    const main = h('div', { class: 'overview-main' });
+    const side = h('div', { class: 'overview-side' });
 
     const briefText = s => {
       const t = String(s || '').replace(/\s+/g, ' ').trim();
@@ -1252,7 +1284,7 @@
     };
     const findingRow = (f, withDetail) => {
       const route = ROUTES.find(r => r.section === f.section);
-      return h('li', null,
+      return h('li', { class: withDetail ? '' : 'compact' },
         sevChip(f.severity),
         h('div', null,
           h('div', { class: 'finding-title' }, f.title),
@@ -1267,7 +1299,7 @@
           h('a', { href: '#/next' }, s.title),
           h('span', { class: 'sub' }, briefText(s.summary))));
       }
-      root.append(h('div', { class: 'section' }, sectionHead('先做', rec.length ? h('a', { class: 'small', href: '#/next' }, '去处理') : null),
+      main.append(h('div', { class: 'section' }, sectionHead('先做', rec.length ? h('a', { class: 'small', href: '#/next' }, '去处理') : null),
         rec.length ? doList : empty('这次没有建议先做的动作。')));
 
       const findings = (a.findings || []).slice().sort((x, y) => (SEV_ORDER[x.severity] ?? 9) - (SEV_ORDER[y.severity] ?? 9));
@@ -1275,14 +1307,14 @@
       const rest = findings.filter(f => f.severity !== 'high' && f.severity !== 'medium');
       const urgentList = h('ul', { class: 'findings' });
       for (const f of urgent) urgentList.append(findingRow(f, true));
-      root.append(h('div', { class: 'section' }, sectionHead('先看', urgent.length ? `${urgent.length} 条高、中风险` : '没有高、中风险'),
+      main.append(h('div', { class: 'section' }, sectionHead('先看', urgent.length ? `${urgent.length} 条高、中风险` : '没有高、中风险'),
         urgent.length ? urgentList : empty('没有需要马上处理的高、中风险发现。明细在各阶段页和报告里。')));
       if (rest.length) {
         const low = rest.filter(f => f.severity === 'low').length;
         const info = rest.length - low;
         const restList = h('ul', { class: 'findings' });
         for (const f of rest) restList.append(findingRow(f, false));
-        root.append(h('details', { class: 'fold' },
+        main.append(h('details', { class: 'fold' },
           h('summary', null, `其余 ${rest.length} 条（低 ${low}、提示 ${info}）`),
           restList));
       }
@@ -1290,17 +1322,22 @@
 
     const phaseRows = ((S.state && S.state.phases) || []).map(p => ({ ...p, s: sec(p.id) }));
     const reusedN = phaseRows.filter(r => r.s && (r.s.reusedFrom || ['volume-stable-reuse', 'mixed'].includes(r.s.freshness))).length;
-    root.append(h('details', { class: 'fold' },
-      h('summary', null, reusedN ? `采集状态（${reusedN} 个阶段沿用上次）` : '采集状态'),
-      table([
-      { key: 'title', label: '阶段', render: r => h('a', { href: `#/${(ROUTES.find(x => x.section === r.id) || {}).id || 'overview'}` }, r.title) },
-      { key: 'status', label: '状态', render: r => r.s ? statusChip(r.s.status) : chip('无数据') },
-      { key: 'dur', label: '耗时', num: true, render: r => r.s ? fmtDur(r.s.durationMs) : '' },
-      { key: 'freshness', label: '新鲜度', render: r => r.s ? freshnessChip(r.s.freshness || (r.s.reusedFrom ? 'user-reuse' : 'measured')) : '' },
-      { key: 'reused', label: '来源', render: r => r.s && r.s.reusedFrom ? `沿用 ${r.s.reusedFrom}` : '本次巡检' },
-      { key: 'limits', label: '覆盖限制', num: true, render: r => r.s ? String((r.s.limits || []).length) : '' },
-      { key: 'errors', label: '错误', num: true, render: r => r.s ? String((r.s.errors || []).length) : '' },
-    ], phaseRows)));
+    const trend = trendPanel();
+    if (trend) side.append(trend);
+    side.append(h('div', { class: 'section side-panel' },
+      sectionHead('采集状态', `${phaseRows.length} 个阶段`),
+      h('details', { class: 'fold phase-fold' },
+        h('summary', null, reusedN ? `${reusedN} 个阶段沿用上次，展开明细` : '全部阶段本次实测，展开明细'),
+        table([
+          { key: 'title', label: '阶段', render: r => h('a', { href: `#/${(ROUTES.find(x => x.section === r.id) || {}).id || 'overview'}` }, r.title) },
+          { key: 'status', label: '状态', render: r => r.s ? statusChip(r.s.status) : chip('无数据') },
+          { key: 'dur', label: '耗时', num: true, render: r => r.s ? fmtDur(r.s.durationMs) : '' },
+          { key: 'freshness', label: '新鲜度', render: r => r.s ? freshnessChip(r.s.freshness || (r.s.reusedFrom ? 'user-reuse' : 'measured')) : '' },
+          { key: 'reused', label: '来源', render: r => r.s && r.s.reusedFrom ? `沿用 ${r.s.reusedFrom}` : '本次巡检' },
+          { key: 'limits', label: '覆盖限制', num: true, render: r => r.s ? String((r.s.limits || []).length) : '' },
+          { key: 'errors', label: '错误', num: true, render: r => r.s ? String((r.s.errors || []).length) : '' },
+        ], phaseRows))));
+    root.append(h('div', { class: 'overview-grid' }, main, side));
     return root;
   }
 
@@ -1856,7 +1893,7 @@
         { key: 'name', label: '版本目录' },
         { key: 'allocatedBytes', label: '实际占用', num: true, render: r => measureView(r).text },
         { key: 'keep', label: '处理', render: r => r.isCurrent ? chip('当前，保留', 'accent') : r.keep ? chip('上一版，保留', 'ok') : chip('待审候选', 'outline') },
-      ], cx.versions)));
+      ], cx.versions, { wrapClass: 'fit' })));
     }
     return root;
   }

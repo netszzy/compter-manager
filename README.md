@@ -3,7 +3,7 @@
 把「Windows 11 原生多 AI Agent 巡检」固化成一个本机窗口工具：一键只读巡检，分级给出下一步建议；你可以逐项确认后执行隔离、缓存清理或结束一个已确认身份的进程；隔离可回滚，缓存与进程结束会明确标注不可回滚，全程留痕。
 
 - 技术栈：Node 24 标准库 + PowerShell 7 + 系统自带 Edge（应用窗口模式）。零第三方依赖。
-- 版本 3.4.0（契约 schema 2；变更见 [CHANGELOG.md](CHANGELOG.md)）。3.4 起定位为「只读巡检 + 分级修复」：新增进程温和/强制结束与 AI 旧版本逐根隔离；语义与取舍见 [docs/MOLE-3.4-repair.md](docs/MOLE-3.4-repair.md)。3.3 的只读 AI 数据治理与电池健康见 [docs/MOLE-3.3.md](docs/MOLE-3.3.md)。
+- 版本 3.5.0（契约 schema 2；变更见 [CHANGELOG.md](CHANGELOG.md)）。3.5 把窗口改为「机检工作台」：顶部编号模块带、暖纸/暖炭黑双主题、总览主副双栏、一键修复三级卡片；后端 API、采集与动作协议不变。3.4 的定位「只读巡检 + 分级修复」（进程结束与 AI 旧版本隔离）见 [docs/MOLE-3.4-repair.md](docs/MOLE-3.4-repair.md)，3.3 的只读 AI 数据治理与电池健康见 [docs/MOLE-3.3.md](docs/MOLE-3.3.md)。
 - 流程说明：[docs/WORKFLOW.md](docs/WORKFLOW.md)；模块契约：[docs/CONTRACT.md](docs/CONTRACT.md)；源规格：[docs/source-report-2026-10-15.md](docs/source-report-2026-10-15.md)。
 
 ## 启动

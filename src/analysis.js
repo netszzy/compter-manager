@@ -1135,7 +1135,7 @@ function aiFindings(ai, add) {
       id: 'ai-old-versions', severity: ai.oldBytes != null && ai.oldBytes >= U.GiB ? 'medium' : 'low',
       category: 'space', section: 'agents',
       title: `AI 工具旧版本 ${fmtInt(ai.oldCount)} 个，${total}`,
-      detail: `${per}。当前版本已由 current 链接、启动脚本或运行进程确认；本工具只读，不批量删除。处理前还要确认 current 不指向这些目录、没有进程从这些目录运行，并逐个核对工具的版本回退方式。${ai.oldLowerBound ? '部分版本目录未测完，合计是下界。' : ''}`,
+      detail: `${per}。当前版本已由 current 链接、启动脚本或运行进程确认；本工具不批量删除；可在 Agent 入口逐根隔离（保留 current 与上一版，可回滚）。处理前还要确认 current 不指向这些目录、没有进程从这些目录运行，并逐个核对工具的版本回退方式。${ai.oldLowerBound ? '部分版本目录未测完，合计是下界。' : ''}`,
       paths: ai.oldRoots.map(r => r.root).filter(Boolean),
     });
   }
@@ -1620,7 +1620,7 @@ function buildConclusions(facts, cleanup, S) {
   const ai = facts.ai;
   if (ai && ai.oldCount > 0) {
     const bytes = ai.oldBytes == null ? '大小未知' : `${ai.oldLowerBound ? '至少 ' : '约 '}${ai.oldBytes < U.GiB ? fmtMiB(ai.oldBytes) : fmtGiB(ai.oldBytes)}`;
-    out.push(`AI 工具另有 ${fmtInt(ai.oldCount)} 个旧版本（${bytes}，仅已检查且当前版本已确认的版本根），本工具只读，不批量删除，动手前还需核对 current/pin 与占用。`);
+    out.push(`AI 工具另有 ${fmtInt(ai.oldCount)} 个旧版本（${bytes}，仅已检查且当前版本已确认的版本根），本工具不批量删除，可在 Agent 入口逐根隔离；动手前还需核对 current/pin 与占用。`);
   }
   if (e) {
     const bits = [];

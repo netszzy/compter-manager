@@ -11,40 +11,50 @@
 </head>
 <body>
   <div class="shell">
-    <nav class="rail" aria-label="主导航">
-      <div class="brand">
+    <header class="masthead">
+      <a class="brand" href="#/overview" aria-label="回到总览">
         <span class="brand-mark" aria-hidden="true">&#xE9D9;</span>
-        <div>
-          <div class="brand-name">多 Agent 巡检台</div>
-          <div class="brand-sub">Windows 11 本机巡检与分级修复</div>
+        <span class="brand-copy">
+          <span class="brand-name">多 Agent 巡检台</span>
+          <span class="brand-sub">Windows 11 · 本机巡检与分级修复</span>
+        </span>
+      </a>
+      <div class="masthead-tools">
+        <label class="run-picker">
+          <span class="micro-label">巡检记录</span>
+          <select id="runSelect" class="select"></select>
+        </label>
+        <div class="phase-picker" id="phasePicker">
+          <button class="btn" id="phaseToggle" aria-haspopup="true" aria-expanded="false">
+            <span class="icon" aria-hidden="true">&#xE71C;</span><span id="phaseLabel">全部阶段</span>
+          </button>
+          <div class="popover" id="phasePopover" hidden></div>
         </div>
+        <button class="btn primary scan-btn" id="scanBtn">
+          <span class="icon" aria-hidden="true">&#xE72C;</span><span>重新巡检</span>
+        </button>
       </div>
-      <ul class="nav" id="nav"></ul>
-      <div class="rail-foot">
-        <label class="field-label" for="runSelect">巡检记录</label>
-        <select id="runSelect" class="select"></select>
-        <p class="rail-note" id="railNote">采集只读；变更只在你确认计划后执行。</p>
+    </header>
+
+    <div class="modulebar">
+      <div class="modulebar-inner">
+        <span class="modulebar-label" aria-hidden="true">模块 / MODULES</span>
+        <ul class="nav" id="nav"></ul>
+        <span class="modulebar-note">LOCAL / READ-ONLY SCAN</span>
       </div>
-    </nav>
+    </div>
 
     <div class="main">
-      <header class="topbar">
-        <div class="topbar-title">
+      <header class="pagehead">
+        <div class="pagehead-title">
+          <div class="eyebrow" id="viewKicker">本机巡检</div>
           <h1 id="viewTitle">总览</h1>
-          <div class="meta" id="scanMeta">正在加载</div>
-          <div class="meta scan-guidance">默认增量：E: 静默、C: 活动时重测 C: 快目标与 Codex 根，整次约 1 分钟；E: 不静默时仍可能 9–10 分钟，另有最多 30 秒占用检查。C: 日常活动不会单独触发 E: 长尾；--full 为全量。</div>
+          <div class="meta meta-chips" id="scanMeta">正在加载</div>
         </div>
-        <div class="topbar-actions">
-          <div class="phase-picker" id="phasePicker">
-            <button class="btn" id="phaseToggle" aria-haspopup="true" aria-expanded="false">
-              <span class="icon" aria-hidden="true">&#xE71C;</span><span id="phaseLabel">全部阶段</span>
-            </button>
-            <div class="popover" id="phasePopover" hidden></div>
-          </div>
-          <button class="btn primary" id="scanBtn">
-            <span class="icon" aria-hidden="true">&#xE72C;</span><span>重新巡检</span>
-          </button>
-        </div>
+        <details class="guidance">
+          <summary>巡检口径</summary>
+          <p>默认增量：E: 静默、C: 活动时重测 C: 快目标与 Codex 根，整次约 1 分钟；E: 不静默时仍可能 9–10 分钟，另有最多 30 秒占用检查。C: 日常活动不会单独触发 E: 长尾；--full 为全量。采集只读；变更只在你确认计划后执行。</p>
+        </details>
       </header>
 
       <div class="jobbar" id="jobbar" hidden>
