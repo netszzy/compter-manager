@@ -29,7 +29,7 @@ const U = {
 
 // ---------- 入口 ----------
 
-function analyze(scan, config, historyTail = null) {
+function analyze(scan, config, historyTail = null, availability = null) {
   const cfg = config && typeof config === 'object' ? config : {};
   const th = Object.assign({}, DEFAULT_THRESHOLDS, cfg.thresholds && typeof cfg.thresholds === 'object' ? cfg.thresholds : {});
   const S = {};
@@ -75,6 +75,16 @@ function analyze(scan, config, historyTail = null) {
   findings.sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
 
   const sug = safe('下一步建议', () => buildSuggestions(facts, cleanup, scan, cfg), null) || { list: [], ctx: { pressure: false } };
+  // 可用性只判一次：建议只表达意图，布尔闸门一律取注册表（注入的 availability）。
+  // 未注入时保留分析层自己的判断（黄金回放与纯函数测试走这条路径）。
+  if (typeof availability === 'function') {
+    for (const s of sug.list) for (const a of s.actions || []) {
+      let r;
+      try { r = availability(a.actionId, a.params) || { ok: true }; } catch (e) { r = { ok: false, reason: `可用性判断失败：${e.message}` }; }
+      a.available = !!r.ok;
+      a.reason = r.ok ? null : (r.reason || a.reason || null);
+    }
+  }
   const conclusions = safe('结论', () => buildConclusions(facts, cleanup, S), null)
     || ['本次分析未能生成结论，请查看覆盖范围中的错误说明。', '本轮为只读盘点；实际清理、入口修复、安装工具和设置修改均尚未执行。', '下一步每次只推进一种明确范围。'];
   const headline = safe('核心建议', () => buildHeadline(facts, sug.list, sug.ctx), null) || '先保护未提交工作，不要先做全局清理。';
@@ -108,6 +118,8 @@ function analyze(scan, config, historyTail = null) {
 
   return {
     generatedAt: U.nowIso(),
+    // 生成这份结论的分析引擎版本（只增不改，schema 仍为 2）：旧快照据此提示「由 x.y 版分析生成」。
+    engineVersion: require('../../package.json').version,
     headline,
     counts,
     conclusions,

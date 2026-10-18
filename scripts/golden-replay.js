@@ -94,7 +94,7 @@ async function replay(tag) {
   const { migrateScan } = require('../src/schema');
   const { analyze } = require('../src/analysis');
   const report = require('../src/report');
-  const render = require('../src/actions/_render');
+  const render = { ...require('../src/report/protectList'), ...require('../src/report/paneChecklist') };
   const C = require('../src/actions/catalog');
   const F = require('../src/autofix');
   const actions = require('../src/actions');

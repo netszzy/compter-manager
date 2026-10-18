@@ -8,11 +8,7 @@ const DEFAULT_THRESHOLDS = {
 const SEVERITIES = L.SEVERITY_ORDER;
 const RISKS = L.RISK_ORDER;
 
-// spaceTargets / parts 的 id 到动作的映射（_npx 故意没有动作）。
-const TARGET_ACTION = {
-  'npm-cacache': 'cache.npm-clean', 'pip-cache': 'cache.pip-purge', 'uv-cache': 'cache.uv-prune',
-  'pnpm-store-c': 'cache.pnpm-prune', 'pnpm-store-e': 'cache.pnpm-prune',
-};
-const PNPM_STORE = { 'pnpm-store-c': 'c', 'pnpm-store-e': 'e' };
+// 目标 id 到动作的映射以 rules/targets.js 为准（4.5 单一目标目录），这里只转出给分析层用。
+const { TARGET_ACTION, PNPM_STORE } = require('../rules/targets');
 const { BUILD_KIND_LABEL, MANAGER_LABEL, taskStateLabel } = L;
 module.exports = { DEFAULT_THRESHOLDS, SEVERITIES, RISKS, TARGET_ACTION, PNPM_STORE, BUILD_KIND_LABEL, MANAGER_LABEL, taskStateLabel };

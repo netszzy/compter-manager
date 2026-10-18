@@ -63,9 +63,10 @@ async function runScan({ phases, onEvent = () => {}, signal, incremental = true,
   // 显式点了阶段但一个都没落到实测上（上面已拦未识别 id，这里是双保险）：拒绝持久化。
   const emptySelection = requested.length > 0 && wanted.size === 0;
   const started = new Date();
+  const scanId = await runs.allocateScanId(started);
   const scan = {
     schema: require('./schema').SCAN_SCHEMA,
-    id: U.stamp(started),
+    id: scanId,
     toolVersion: U.TOOL_VERSION,
     startedAt: started.toISOString(),
     finishedAt: null,
@@ -119,7 +120,9 @@ async function runScan({ phases, onEvent = () => {}, signal, incremental = true,
 
   try {
     const history = require('./history');
-    scan.analysis = require('./analysis').analyze(scan, config, await history.readForScan(module.exports, { limit: 100, persist }));
+    // 可用性注入：分析层只表达意图，布尔闸门统一由动作注册表判断（4.4）。
+    const availability = (id, params) => require('./actions').checkAvailable(id, params, scan, config);
+    scan.analysis = require('./analysis').analyze(scan, config, await history.readForScan(module.exports, { limit: 100, persist }), availability);
   } catch (e) {
     scan.analysis = { error: String(e && e.stack || e) };
   }

@@ -392,15 +392,42 @@ async function runExecution(env, def, plan, fresh, out) {
 }
 
 /**
+ * 取计划：落盘为准，内存只做缓存。
+ * 服务重启后计划仍然有效，但确认短语一律按 def 现场重算，不信任文件里的那份
+ * （文件可改，短语必须由动作定义决定）；现场指纹在执行前还会再核一次。
+ */
+async function loadPlan(planId, deps = {}) {
+  const cached = plans.get(planId);
+  if (cached) return cached;
+  if (!ID_RE.test(String(planId || ''))) return null;
+  const dirs = dirsOf(deps);
+  const raw = await U.readJson(path.join(dirs.plans, `${planId}.json`));
+  if (!raw || raw.planId !== planId) return null;
+  const def = catalog.get(raw.actionId);
+  if (!def) return null;
+  const phrase = typeof def.confirm === 'function' ? def.confirm(raw.params || {}) : null;
+  const plan = { ...raw, requiresConfirm: !!phrase, confirmPhrase: phrase };
+  plans.set(planId, plan);
+  return plan;
+}
+
+/** 计划的两种结束：过期作废与一次性消费。都要连盘上那份一起删掉，避免重启后复活。 */
+async function dropPlan(planId, deps = {}) {
+  plans.delete(planId);
+  const dirs = dirsOf(deps);
+  await fsp.unlink(path.join(dirs.plans, `${planId}.json`)).catch(() => {});
+}
+
+/**
  * 执行计划。执行前的拒绝（计划不存在/过期、短语不符、现场变化、阻断项、保护闸门、锁被占用）直接抛出。
  * @returns {Promise<object>} 执行记录（status: succeeded/failed/verify-failed）
  */
 async function executePlan(planId, confirmText, io, deps = {}) {
-  const plan = ID_RE.test(String(planId || '')) ? plans.get(planId) : null;
+  const plan = await loadPlan(planId, deps);
   if (!plan) throw reject('NO_PLAN', '计划不存在或已过期，请重新生成');
   if (inFlight.has(planId)) throw reject('BUSY', '这个计划正在执行，请勿重复提交');
   if (nowFn(deps)() > Date.parse(plan.expiresAt)) {
-    plans.delete(planId);
+    await dropPlan(planId, deps);
     throw reject('EXPIRED', '计划已过期，请重新生成');
   }
   if (plan.requiresConfirm && confirmText !== plan.confirmPhrase) {
@@ -430,7 +457,7 @@ async function executeChecked(plan, io, deps) {
     out.log('重新检查现场……');
     const fresh = await def.plan(env, plan.params);
     if (fingerprintOf(def.id, plan.params, fresh) !== plan.fingerprint) {
-      plans.delete(planId);
+      await dropPlan(planId, deps);
       throw reject('DRIFT', '现场已变化，请重新生成计划');
     }
     const bad = failedBlocking(fresh);
@@ -438,8 +465,8 @@ async function executeChecked(plan, io, deps) {
       throw reject('BLOCKED', `有阻断项没有通过，未执行：${bad.map(c => `${c.name}（${c.detail}）`).join('；')}`);
     }
     await guardTargets(env, def, fresh.targets);
-    // 计划一次性使用，防止重放。
-    plans.delete(planId);
+    // 计划一次性使用，防止重放（内存与盘上一起作废）。
+    await dropPlan(planId, deps);
     return await runExecution(env, def, plan, fresh, out);
   } finally {
     await releaseLock(lock);
@@ -542,4 +569,4 @@ async function getExecution(execId, deps = {}) {
 /** 调试与测试用：只读地查看锁与计划缓存状态。 */
 const lockState = () => ({ locked: !!memLock, plans: plans.size });
 
-module.exports = { listActions, createPlan, executePlan, rollback, rollbackBlocker, history, getExecution, lockState };
+module.exports = { listActions, createPlan, executePlan, rollback, rollbackBlocker, history, getExecution, lockState, checkAvailable: catalog.checkAvailable, loadPlan, dropPlan };

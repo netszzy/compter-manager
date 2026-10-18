@@ -8,6 +8,26 @@ const U = require('./util');
 
 const RUN_ID_RE = /^\d{8}-\d{6}$/;
 
+// 同一进程内已分配过的编号：两次巡检在同一秒启动时，第二个要等到下一秒，
+// 否则后写的 scan.json 会覆盖先写的（编号是唯一的目录名）。
+let lastAllocated = null;
+
+/**
+ * 分配巡检编号（YYYYMMDD-HHmmss）。已有同名 run 目录或本进程刚分配过，就等到下一秒再取。
+ * 不改格式：所有正则、历史数据与前端链接都依赖这 15 个字符。
+ */
+async function allocateScanId(started = new Date()) {
+  let d = new Date(started.getTime());
+  for (let i = 0; i < 5; i++) {
+    const id = U.stamp(d);
+    const taken = id === lastAllocated || await U.exists(path.join(U.DIRS.runs, id));
+    if (!taken) { lastAllocated = id; return id; }
+    await new Promise(r => setTimeout(r, 1010 - d.getMilliseconds()));
+    d = new Date();
+  }
+  throw new Error('无法分配巡检编号：连续 5 次都与已有巡检冲突');
+}
+
 async function listRuns() {
   let names = [];
   try { names = await fsp.readdir(U.DIRS.runs); } catch { return []; }
@@ -84,4 +104,4 @@ async function pruneRuns(keep) {
   return { deleted, held: keptByReference };
 }
 
-module.exports = { RUN_ID_RE, listRuns, loadScan, latestScan, referencedRunIds, pruneRuns };
+module.exports = { RUN_ID_RE, listRuns, loadScan, latestScan, referencedRunIds, pruneRuns, allocateScanId };
