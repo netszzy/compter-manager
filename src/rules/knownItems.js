@@ -55,7 +55,7 @@ function sameOrNear(p, r, maxDepth = 2) {
 
 /** 分类所需的目录上下文：目录取 pathguard.knownFolders（缺失即 null，不猜），可用 extra 注入登记表实测值。 */
 function context(env = process.env, extra = {}) {
-  const f = require('./pathguard').knownFolders(env);
+  const f = require('./knownFolders').knownFolders(env);
   const pub = extra.public || (f.publicDesktop ? f.publicDesktop.replace(/\\desktop$/, '') : null);
   const ctx = {
     userHome: f.userProfile,
