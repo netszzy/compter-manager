@@ -244,3 +244,37 @@ test('path.user-clean：计划后、执行前 PATH 被改动 → 不写入；没
   assert.equal(p2.blocked, true);
   assert.ok(p2.prechecks.some(c => !c.ok && c.name === '有可清理的条目'));
 });
+
+test('path.user-clean：写入已生效但收尾步骤（Add-Type/广播）报错时，必须登记回滚依据', async () => {
+  const root = await caseDir('userpath-heal');
+  const alive = path.join(root, 'alive-bin');
+  await fsp.mkdir(alive);
+  const raw = `${alive};${path.join(root, 'gone-bin')}`;
+  const reg = fakeRegistry(raw);
+  let writes = 0;
+  // 模拟审阅里那条真实失效：SetValue 已经成功，随后的 Add-Type/广播抛错使整次调用被判失败。
+  const pwshJson = async (script, opts = {}) => {
+    if (script.includes('SetValue')) {
+      writes++;
+      reg.writes.push({ value: opts.env.CM_VALUE, kind: opts.env.CM_KIND });
+      reg.raw = opts.env.CM_VALUE; reg.kind = opts.env.CM_KIND;
+      if (writes === 1) return { ok: false, data: null, error: 'Add-Type 编译失败' };
+      return { ok: true, data: { ok: true, broadcast: false }, error: null };
+    }
+    return reg.pwshJson(script, opts);
+  };
+  const scan = scanOf({ agents: { cli: [], pathDirs: [
+    { index: 0, dir: alive, scope: 'user', exists: true }, { index: 1, dir: path.join(root, 'gone-bin'), scope: 'user', exists: false },
+  ] } });
+  const d = depsFor(root, { scan, pwshJson });
+  const plan = await A.createPlan('path.user-clean', {}, d);
+  assert.equal(plan.blocked, false, JSON.stringify(plan.prechecks.filter(c => !c.ok)));
+  const rec = await A.executePlan(plan.planId, '清理用户级 PATH', mkio(), d);
+  assert.equal(rec.status, 'failed', '收尾报错仍应如实记为失败');
+  assert.ok(rec.undo && rec.undo.userPath, '现场已改就必须留下回滚依据');
+  assert.equal(rec.undo.userPath.value, raw, 'undo 里存的应是原值');
+  assert.equal(rec.undo.userPath.written, alive, 'undo 里应记录已写入的新值以便 CAS');
+  const rb = await A.rollback(rec.id, `回滚 ${rec.id.slice(0, 6)}`, mkio(), d);
+  assert.equal(rb.ok, true, rb.summary);
+  assert.equal(reg.raw, raw, '回滚后原值应恢复');
+});

@@ -33,7 +33,7 @@
   const I = {
     home: 0xE80F, bulb: 0xE82F, drive: 0xEDA2, code: 0xE943, cmd: 0xE756, diag: 0xE9D9, folder: 0xE8B7,
     pie: 0xEB05, history: 0xE81C, doc: 0xE8A5, refresh: 0xE72C, ok: 0xE73E, fail: 0xE711, warn: 0xE7BA,
-    info: 0xE946, shield: 0xEA18, copy: 0xE8C8, open: 0xE8A7, down: 0xE70D, right: 0xE76C, lock: 0xE72E,
+    info: 0xE946, shield: 0xEA18, copy: 0xE8C8, open: 0xE8A7,
     heart: 0xE95E, repair: 0xE90F,
   };
 
@@ -327,6 +327,14 @@
 
   // ---------- Markdown（仅本工具自己生成的报告） ----------
 
+  // 渲染侧只接受 http(s) 绝对链接，其余 scheme（file:、ms-settings: 等）一律按纯文本处理。
+  // 不能只靠全局 click 兜底：中键（auxclick）、拖拽、右键复制链接都不走 click，
+  // 在 Edge 应用窗口里一个 file:// 链接就能跳出工具视图。
+  const safeHttpUrl = u => {
+    const s = String(u || '');
+    return /^https?:\/\//i.test(s) ? s : null;
+  };
+
   function inlineMd(text) {
     const out = [];
     const re = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
@@ -338,7 +346,8 @@
       else if (t.startsWith('`')) out.push(h('code', null, t.slice(1, -1)));
       else {
         const lm = t.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
-        out.push(h('a', { href: lm[2], 'data-external': '1' }, lm[1]));
+        const url = lm && safeHttpUrl(lm[2]);
+        out.push(url ? h('a', { href: url, 'data-external': '1' }, lm[1]) : t);
       }
       last = m.index + t.length;
     }
@@ -616,7 +625,7 @@
         if (failures >= 15) {
           // 约 30 秒读不到任务：服务多半已退出。结束等待并如实提示，不让抽屉一直卡在「执行中」
           setDisconnected(true);
-          if (showBar) $('#scanBtn').disabled = false;
+          if (showBar) updatePhaseLabel();
           if (hooks.onDone) await hooks.onDone({ id: jobId, status: 'failed', error: '与本地服务的连接已断开，任务结果未知；请重新打开巡检台后在执行记录里核对', result: null, lines: [] });
           return null;
         }
@@ -649,7 +658,7 @@
       if (hooks.onUpdate) hooks.onUpdate(job, fresh);
       if (job.status === 'running') return setTimeout(tick, 700);
       if (showBar) {
-        $('#scanBtn').disabled = false;
+        updatePhaseLabel();
         setTimeout(() => { if (!S.tracked || S.tracked === jobId) bar.hidden = true; }, job.status === 'succeeded' ? 5000 : 15000);
       }
       if (hooks.onDone) await hooks.onDone(job);
@@ -760,6 +769,7 @@
   }
 
   async function runQuick(plan, label) {
+    if (drawerBusy) return toast('有动作正在执行，结束后再操作。', 'error');
     let res;
     try { res = await api(`/api/plans/${plan.planId}/execute`, { method: 'POST', body: { confirmText: '' } }); } catch (e) {
       return toast(`${label || plan.actionId} 失败：${e.message}`, 'error');
@@ -776,12 +786,24 @@
     });
   }
 
+  // open.* 这类动作服务端不做机器核验：verify 恒 ok:true、detail 明写「请在桌面确认」。
+  // 这类断言不能画成绿色「已通过」：用灰色中性态渲染。识别以 detail 文案兜底，
+  // 并预留 verifiable:false / blocking:false 字段位——服务端下发后自动走同一分支。
+  function checkUnverifiable(c) {
+    if (c.verifiable === false || c.blocking === false) return true;
+    return /请在桌面确认/.test(String(c.detail || ''));
+  }
+
   function checkList(checks) {
     if (!checks || !checks.length) return h('p', { class: 'muted small' }, '无');
-    return h('ul', { class: 'checks' }, checks.map(c => h('li', null,
-      c.ok ? icon(I.ok, 'okc') : icon(c.blocking === false ? I.warn : I.fail, c.blocking === false ? 'warnc' : 'failc'),
-      h('div', null, h('strong', null, c.name), c.blocking && !c.ok ? chip('阻断', 'high') : null,
-        c.detail ? h('div', { class: 'small sub' }, c.detail) : null))));
+    return h('ul', { class: 'checks' }, checks.map(c => {
+      const neutral = c.ok && checkUnverifiable(c);
+      return h('li', null,
+        neutral ? icon(I.info, 'neutralc') : c.ok ? icon(I.ok, 'okc') : icon(c.blocking === false ? I.warn : I.fail, c.blocking === false ? 'warnc' : 'failc'),
+        h('div', null, h('strong', null, c.name), neutral ? chip('未核验', 'outline') : null,
+          c.blocking && !c.ok ? chip('阻断', 'high') : null,
+          c.detail ? h('div', { class: 'small sub' }, c.detail) : null));
+    }));
   }
 
   function showPlan(plan, label) {
@@ -1686,7 +1708,7 @@
     ], d.targets || [], {
       id: 'targets', rowKey: r => r.id,
       expand: r => h('div', null,
-        kv([['管理方式', r.manager || '无'], ['官方说明', r.doc ? h('a', { href: r.doc }, r.doc) : '无'], ['新鲜度', FRESHNESS_LABEL[r.freshness] || '未知'], ['测量时间', fmtTime(r.measuredAt)], ['占用检查', r.occupancy ? (r.occupancy.ok ? '完成' : `未完整：${r.occupancy.error || '未知'}`) : '未采集'], ['占用进程', r.occupancy && r.occupancy.processes && r.occupancy.processes.length ? r.occupancy.processes.map(p => `${p.name || '未知'} (PID ${p.pid})`).join('、') : '无已识别进程'], ['拒绝访问', r.denied ? `${r.denied} 处${(r.deniedSamples || []).length ? '，例：' + r.deniedSamples.join('；') : ''}` : '无'], ['跳过重解析点', fmtNum(r.reparseSkipped)], ['超过天数的占用', r.oldBytes == null ? '不适用' : `${fmtBytes(r.oldBytes)}（${r.oldDays} 天前，年龄不是删除许可）`]]),
+        kv([['管理方式', r.manager || '无'], ['官方说明', r.doc ? (safeHttpUrl(r.doc) ? h('a', { href: safeHttpUrl(r.doc) }, r.doc) : h('span', { class: 'path' }, r.doc)) : '无'], ['新鲜度', FRESHNESS_LABEL[r.freshness] || '未知'], ['测量时间', fmtTime(r.measuredAt)], ['占用检查', r.occupancy ? (r.occupancy.ok ? '完成' : `未完整：${r.occupancy.error || '未知'}`) : '未采集'], ['占用进程', r.occupancy && r.occupancy.processes && r.occupancy.processes.length ? r.occupancy.processes.map(p => `${p.name || '未知'} (PID ${p.pid})`).join('、') : '无已识别进程'], ['拒绝访问', r.denied ? `${r.denied} 处${(r.deniedSamples || []).length ? '，例：' + r.deniedSamples.join('；') : ''}` : '无'], ['跳过重解析点', fmtNum(r.reparseSkipped)], ['超过天数的占用', r.oldBytes == null ? '不适用' : `${fmtBytes(r.oldBytes)}（${r.oldDays} 天前，年龄不是删除许可）`]]),
         (r.parts || []).length ? h('div', null, h('h4', null, '分项'), table([
           { key: 'name', label: '分项' }, { key: 'tier', label: '级别' },
           { key: 'allocatedBytes', label: '实际占用', num: true, render: x => measureView(x).text },
@@ -1740,7 +1762,15 @@
     const root = h('div');
     root.append(callout('', '每次执行都留有完整记录（计划快照、日志、核验结果）。隔离类动作可回滚；隔离目录观察无误后，才能在这里单独申请永久删除。'));
     const list = (S.history || []).slice().sort((x, y) => String(y.startedAt || '').localeCompare(String(x.startedAt || '')));
-    const QUAR = new Set(['build.quarantine', 'codex.quarantine-old']);
+    // 注意：这不是权威定义。真源是服务端 src/actions/catalog.js 的 PURGEABLE。
+    // 这里只是前端过渡期的镜像副本：服务端新增隔离动作而未同步本集合时，
+    // 「永久删除」入口会缺失。待协调方案：/api/actions 元数据下发 purgeable:true 后删除本常量。
+    // 真源是动作目录里的 PURGEABLE，经 /api/actions 的 purgeable 字段下发；元数据还没加载时退回这份兜底清单。
+    const FALLBACK_QUAR = new Set(['build.quarantine', 'codex.quarantine-old']);
+    const canPurge = id => {
+      const a = S.actionMap && S.actionMap.get ? S.actionMap.get(id) : null;
+      return a && typeof a.purgeable === 'boolean' ? a.purgeable : FALLBACK_QUAR.has(id);
+    };
     root.append(table([
       { key: 'startedAt', label: '时间', render: r => fmtTime(r.startedAt) },
       { key: 'actionId', label: '动作', render: r => h('div', null, h('strong', null, r.title || r.actionId), h('div', { class: 'mono muted' }, r.actionId)) },
@@ -1755,7 +1785,7 @@
           b.addEventListener('click', () => showRollback(r));
           box.append(b);
         }
-        if (QUAR.has(r.actionId) && r.status === 'succeeded' && !done && !r.purged) {
+        if (canPurge(r.actionId) && r.status === 'succeeded' && !done && !r.purged) {
           const b = h('button', { class: 'btn danger small' }, '永久删除隔离目录');
           b.addEventListener('click', () => startAction('quarantine.purge', { execId: r.id || r.execId }, '永久删除隔离目录'));
           box.append(b);

@@ -132,7 +132,9 @@ function validateCachePath(p, folders = knownFolders()) {
   const inRoot = CACHE_ROOTS(folders).some(r => strictlyUnder(n.path, r) || n.path === r);
   if (!inRoot) return reject('outside_cache_roots');
   if (!folders.userProfile || !sameOrUnder(n.path, folders.userProfile)) return reject('outside_cache_roots');
-  if (/\\(microsoft\\windows\\defender|system32|syswow64|windows\\servicing|windows\\logs\\)(\\|$)/.test(n.path)) return reject('protected_system_store');
+  // U.norm 已折叠重复分隔符并去掉尾分隔符，所以每条都写成"名字 + (\\|$)"；
+  // 之前 `windows\logs\` 带尾分隔符使整条分支永不可达，Logs 目录树形同没有保护。
+  if (/\\(microsoft\\windows\\defender|system32|syswow64|windows\\servicing|windows\\logs|microsoft\\windows\\edp)(\\|$)/.test(n.path)) return reject('protected_system_store');
   return allow({ path: n.path });
 }
 
@@ -335,12 +337,18 @@ function validateNativeHostKey({ hive, view, path: keyPath }) {
   return allow({ path: kp, host });
 }
 
-/** 密钥/凭据存储：命中即拒（清单可在 config 覆盖）。 */
+/** 密钥/凭据存储：命中即拒（清单可在 config 覆盖）。
+ *  标记分两类：带分隔符的按子串命中；末段名单列一份，否则 `…\.aws\credentials`
+ *  这种"受保护名正好是最后一段"的路径会躲过 `\credentials\` 的尾分隔符要求。 */
 const SECRET_MARKERS = ['\\keys\\', '\\credentials\\', '\\tokenstore\\', '\\session token', '.keychain', '\\crypto\\keys'];
+const SECRET_SEGMENTS = ['keys', 'credentials', 'credential', 'tokenstore', 'secrets', 'secret',
+  '.aws', '.ssh', '.gnupg', '.azure', '.kube', 'logins.json', 'signons.sqlite', 'key3.db', 'key4.db', 'cookies.sqlite'];
 function isSecretStore(p, extra = []) {
   const np = U.norm(p);
   const marks = SECRET_MARKERS.concat(extra.map(x => U.norm(x)));
-  return marks.some(m => np.includes(m) || np.endsWith(m));
+  if (marks.some(m => np.includes(m) || np.endsWith(m))) return true;
+  const segs = np.split(/[\\/]+/).filter(Boolean);
+  return segs.some(s => SECRET_SEGMENTS.includes(s));
 }
 
 const DISPATCH = {

@@ -439,7 +439,7 @@ test('注册表与盘点查询失败：不抛错，记 error/limit，未知状�
     const ctx = U.createContext({ config, phase: 'agents' });
     const data = await A._collect({
       ctx, config, env: { PATH: W.join(dir, 'bin'), PATHEXT: '.EXE;.CMD' },
-      bases: { npm: W.join(dir, 'npm'), pnpm: W.join(dir, 'pnpm'), standalone: [], programs: [], home: W.join(dir, 'home'), codexBackends: W.join(dir, 'cx') },
+      bases: { npm: W.join(dir, 'npm'), pnpm: W.join(dir, 'pnpm'), standalone: [W.join(dir, 'bin')], programs: [], home: W.join(dir, 'home'), codexBackends: W.join(dir, 'cx') },
       readEnv: async () => ({ ok: false, error: 'denied' }),
       runVersion: async () => ({ attempted: true, ok: false, code: -1, timedOut: true, error: 'timeout', version: null }),
       inventory: async () => ({ ok: false, error: 'pwsh exit 1', data: null }),

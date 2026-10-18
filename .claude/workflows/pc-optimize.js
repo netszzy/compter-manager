@@ -44,7 +44,12 @@ const VERDICT = {
   required: ['checks'],
 }
 
-const dryRun = !!(args && args.dryRun)
+// 人工门：只有用户本人读过预演结果、并把「级别短语 + 预演清单」一起回传时才进入执行阶段。
+// 原先 expect 由程序从预演拼、--confirm 由模板填，等于无人确认就能改机，与工具「计划→逐字确认→执行」的边界不符。
+const USER_PHRASE = String((args && args.confirm) || '')
+const USER_EXPECT = Array.isArray(args && args.expect) ? args.expect : null
+const authorized = args && args.dryRun === true ? false : (USER_PHRASE === PHRASE && USER_EXPECT !== null && USER_EXPECT.length > 0)
+const dryRun = !authorized
 
 phase('Preview')
 const preview = await agent(`${RULES}
@@ -55,13 +60,18 @@ const preview = await agent(`${RULES}
 if (!preview || preview.exitCode !== 0) return { error: (preview && preview.error) || '预演失败' }
 const runnable = preview.items.filter(x => !x.blocked)
 if (dryRun || !runnable.length) {
-  const text = await agent(`在 ${ROOT} 运行 \`node src/cli.js fix --level ${LEVEL} --dry-run\` 只读预演已经完成，结果如下。用简体中文写一段给用户的说明：将执行哪些动作（对象路径、级别、回滚方式）、为什么安全、有多少项需要用户决定（可运行 \`node src/cli.js summary\` 读取建议的默认做法），以及如何正式执行（窗口「下一步建议 → 一键修复」或去掉 dryRun 重跑本工作流）。只读，不执行任何变更。
+  const text = await agent(`在 ${ROOT} 运行 \`node src/cli.js fix --level ${LEVEL} --dry-run\` 只读预演已经完成，结果如下。用简体中文写一段给用户的说明：将执行哪些动作（对象路径、级别、回滚方式）、为什么安全、有多少项需要用户决定（可运行 \`node src/cli.js summary\` 读取建议的默认做法），以及如何正式执行——必须由用户本人核对这份清单后，把级别短语与这份 expect 清单一起作为工作流入参回传（或在窗口「下一步建议 → 一键修复」里逐字确认）。只读，不执行任何变更命令。
 ${JSON.stringify(preview, null, 2)}`, { label: 'report', phase: 'Report' })
-  return { dryRun: true, preview, report: text }
+  return {
+    dryRun: true, preview, report: text, authorized: false,
+    // 只到预演为止：要真正执行，必须由用户本人确认短语并把这份清单回传。
+    howToExecute: `复核下面 items 后，用 { "level": "${LEVEL}", "confirm": "${PHRASE}", "expect": ${JSON.stringify(runnable.map(x => ({ actionId: x.actionId, params: x.params || {} })))} } 再次调用本工作流`,
+  }
 }
 
 phase('Execute')
-const expect = JSON.stringify(runnable.map(x => ({ actionId: x.actionId, params: x.params || {} })))
+// 清单来自用户本人回传的 args.expect，不再由程序从预演结果自行拼装。
+const expect = JSON.stringify(USER_EXPECT.map(x => ({ actionId: x.actionId, params: (x && x.params) || {} })))
 const run = await agent(`${RULES}
 
 在 ${ROOT} 用 Bash 运行下面这条命令（超时 600000 毫秒；--expect 的 JSON 用单引号整体包住，原样传入，不要改动）：

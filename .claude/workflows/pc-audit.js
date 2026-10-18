@@ -30,12 +30,21 @@ const VERDICTS = {
 }
 
 phase('Scan')
+// args.phases 原本被原样拼进"让 agent 在真实工作机用 Bash 执行"的命令行，
+// 传 `system; <任意命令>` 就能越出 --phases 的语义，也能塞进 --elevated-reliability 之类的开关。
+const PHASES = ['system', 'processes', 'devenv', 'agents', 'git', 'space', 'health']
+const badPhases = String((args && args.phases) || '').split(',').map(s => s.trim()).filter(s => s && !PHASES.includes(s))
+if (badPhases.length) return { error: `args.phases 含未知阶段：${badPhases.join('、')}；可用：${PHASES.join(', ')}` }
+const goodPhases = String((args && args.phases) || '').split(',').map(s => s.trim()).filter(s => PHASES.includes(s))
+const PHASE_ARG = goodPhases.length ? ` --phases ${goodPhases.join(',')}` : ''
+
 const scan = await agent(`${READONLY}
 
-在 ${ROOT} 用 Bash 运行 \`node src/cli.js scan --full --trigger pc-audit\`（超时设 900000 毫秒；审计工作流必须全量，不复用空间测量）。若用户通过 args 指定了阶段（args.phases，逗号分隔），追加 --phases 参数：${JSON.stringify((args && args.phases) || '')}
+在 ${ROOT} 用 Bash 运行 \`node src/cli.js scan --full --trigger pc-audit\`（超时设 900000 毫秒；审计工作流必须全量，不复用空间测量）。若用户通过 args 指定了阶段，已按白名单校验并整理为：${PHASE_ARG || '（未指定，全量）'}
 返回 stdout JSON 里的 id 作为 scanId、退出码、各阶段状态和 headline。失败时 scanId 填空串并在 error 写明 stderr 末尾。`, { label: 'scan', phase: 'Scan', schema: SCAN })
 
 if (!scan || !scan.scanId) return { error: (scan && scan.error) || '巡检失败' }
+if (!/^\d{8}-\d{6}$/.test(String(scan.scanId))) return { error: `巡检 id 形态异常：${scan.scanId}` }
 const scanFile = `${ROOT}/runs/${scan.scanId}/scan.json`
 
 const LENSES = [

@@ -11,6 +11,8 @@ const GIT_CONCURRENCY = 6;
 const DISCOVERY_CONCURRENCY = 16;
 const DISCOVERY_BUDGET_MS = 120000;
 const WORKTREE_MEASURE_MS = 20000;
+// worktree 展开的迭代轮数上限：仓库自述的 worktree 里又登记新主仓库时逐轮跟进，设上限防自指环。
+const WORKTREE_MAX_ROUNDS = 5;
 
 // ---------- 发现 ----------
 
@@ -137,6 +139,30 @@ function parseWorktreeList(stdout) {
 
 // ---------- 单仓库查询 ----------
 
+/**
+ * worktree 路径闸门。`git worktree list` 的输出由被检查的仓库自己决定，属于不受信内容：
+ * 登记一个 \\attacker\share\wt 就能让「只读巡检」向远端发起 SMB 认证（NTLM 哈希外泄/中继）。
+ * 因此坚决拒绝 UNC 与 `\\?\` 之类非常规形态：不 lstat、不 realpath、不 rev-parse、不测量。
+ * 本地盘符路径即使超出 config.projectRoots 仍然跟随——真机上 linked worktree 常被放在发现根之外，
+ * 而保护闸门依赖完整的 worktree 清单；越界跟随会标注来源并记入覆盖限制，测量本身受既有时间预算约束。
+ */
+function worktreeTrust(p, roots) {
+  if (typeof p !== 'string' || !p.trim()) return { ok: false, reason: '路径为空或不是字符串' };
+  if (p.startsWith('\\\\')) return { ok: false, reason: 'UNC 或 \\\\?\\ 前缀路径' };
+  if (!/^[A-Za-z]:[\\/]/.test(p)) return { ok: false, reason: '不是本地盘符绝对路径' };
+  let inside = false;
+  for (const r of roots) {
+    try { if (U.isInside(r, p)) { inside = true; break; } } catch { /* 单个根目录比对失败按未命中处理 */ }
+  }
+  return { ok: true, outsideRoots: !inside };
+}
+
+/** 失败既要写进数据体（repo.errors），也要进采集缺口（ctx.errors -> section.errors -> 报告）。 */
+function noteRepoError(ctx, repo, msg) {
+  repo.errors.push(msg);
+  ctx.addError(`git:${repo.path}`, msg);
+}
+
 async function statIndex(gitDir) {
   try {
     const st = await fsp.stat(path.join(gitDir, 'index'));
@@ -202,12 +228,13 @@ async function stashCount(dir, opts, stats, errors) {
   return n;
 }
 
-async function inspectRepo(repo, opts, stats) {
+async function inspectRepo(repo, opts, stats, ctx) {
   const st = await U.git(repo.path, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=normal'], opts);
   stats.add('status', st);
   for (const n of st.filtersNeutralized || []) (stats.filters || (stats.filters = new Set())).add(n);
   if (st.code === 0) {
     const s = parseStatusV2(st.stdout);
+    repo.statusOk = true;
     repo.head = s.oid;
     repo.detached = s.head === '(detached)';
     repo.branch = repo.detached ? null : (s.head || null);
@@ -219,9 +246,18 @@ async function inspectRepo(repo, opts, stats) {
     repo.conflicts = s.conflicts;
     repo.dirty = s.trackedChanges + s.untrackedEntries + s.conflicts > 0;
   } else {
-    repo.errors.push(`git status 失败：${U.firstLine(st.stderr) || st.error || st.code}`);
+    // status 查不到就是不知道：计数与 dirty 一律记 null，绝不能留着初始值冒充「干净仓库」。
+    repo.statusOk = false;
+    repo.detached = null;
+    repo.trackedChanges = null;
+    repo.untrackedEntries = null;
+    repo.conflicts = null;
+    repo.dirty = null;
+    noteRepoError(ctx, repo, `git status 失败：${U.firstLine(st.stderr) || st.error || st.code}`);
   }
+  const beforeErrors = repo.errors.length;
   repo.stashCount = await stashCount(repo.path, opts, stats, repo.errors);
+  for (const msg of repo.errors.slice(beforeErrors)) ctx.addError(`git:${repo.path}`, msg);
   return st.code === 0;
 }
 
@@ -234,8 +270,10 @@ function blankRepo(r) {
     mainWorktree: null,
     branch: null, head: null, detached: false,
     upstream: null, ahead: null, behind: null,
-    trackedChanges: 0, untrackedEntries: 0, conflicts: 0, stashCount: null,
-    dirty: false,
+    // 未查询成功前一律 null：0/false 是「确认干净」的断言，不能当作初值（见 inspectRepo 的失败分支）。
+    statusOk: false,
+    trackedChanges: null, untrackedEntries: null, conflicts: null, stashCount: null,
+    dirty: null,
     worktrees: [],
     allocatedBytes: null,
     indexUnchanged: null,
@@ -286,36 +324,72 @@ async function run(ctx) {
   })));
 
   // 2. 主 worktree 列出全部 worktree；未被发现的 linked worktree 补进待查列表。
+  //    新补入的仓库可能自己又是主仓库，因此逐轮展开到不动点（有轮数上限，未完成时记为缺口）。
   ctx.progress(30, '列出 worktree');
-  const mains = [...repos.values()].filter(r => !r.isLinkedWorktree);
-  const extra = [];
-  await Promise.all(mains.map(repo => limit(async () => {
-    const res = await U.git(repo.path, ['worktree', 'list', '--porcelain', '-z'], gitOpts);
-    stats.add('worktree list', res);
-    if (res.code !== 0) {
-      repo.errors.push(`git worktree list 失败：${U.firstLine(res.stderr) || res.error || res.code}`);
-      return;
-    }
-    const list = parseWorktreeList(res.stdout);
-    // 只有一项（主 worktree 自己）时留空；有 linked worktree 时按 git worktree list 原样列出（含主 worktree）。
-    if (list.length < 2) return;
-    for (const [i, wt] of list.entries()) {
-      wt.exists = await U.exists(wt.path);
-      const { bare, ...rest } = wt;
-      repo.worktrees.push(rest);
-      if (i === 0 || U.norm(wt.path) === U.norm(repo.path)) continue;
-      if (wt.exists) extra.push({ path: wt.path, main: repo.path });
-    }
-  })));
-  await Promise.all(extra.map(x => limit(async () => {
-    const real = (await U.realpathSafe(x.path)) || x.path;
-    if (repos.has(U.norm(real))) return;
-    const r = await revParse(x.path, gitOpts, stats);
-    if (!r.ok) { invalidMarkers.push({ path: x.path, reason: `worktree list 登记的路径 Git 不认：${r.reason}` }); return; }
-    await addRepo(r, r.path);
-  })));
+  const roots = (config.projectRoots || [])
+    .map(r => { try { return r && r.path ? U.expandPath(r.path) : null; } catch { return null; } })
+    .filter(Boolean);
+  if (!roots.length) ctx.addLimit('配置里没有可用的项目根目录：worktree list 登记的任何路径都不会被跟随，只列出并记为缺口');
+  const expanded = new Set();
+  const queued = new Set();
+  let frontier = [...repos.values()].filter(r => !r.isLinkedWorktree);
+  let rounds = 0;
+  while (frontier.length && rounds < WORKTREE_MAX_ROUNDS) {
+    rounds++;
+    const found = [];
+    await Promise.all(frontier.map(repo => limit(async () => {
+      expanded.add(U.norm(repo.path));
+      const res = await U.git(repo.path, ['worktree', 'list', '--porcelain', '-z'], gitOpts);
+      stats.add('worktree list', res);
+      if (res.code !== 0) {
+        noteRepoError(ctx, repo, `git worktree list 失败：${U.firstLine(res.stderr) || res.error || res.code}`);
+        return;
+      }
+      const list = parseWorktreeList(res.stdout);
+      // 只有一项（主 worktree 自己）时留空；有 linked worktree 时按 git worktree list 原样列出（含主 worktree）。
+      if (list.length < 2) return;
+      for (const [i, wt] of list.entries()) {
+        // 有意丢弃 bare 标记：契约（docs/CONTRACT.md §2.5）里的 worktrees 条目没有该字段，
+        // 既有测试也断言它不出现；bare 仓库不是工作副本，不能当作可跟随的路径。
+        const { bare, ...rest } = wt;
+        const trust = worktreeTrust(wt.path, roots);
+        if (!trust.ok) {
+          // 仓库自述的路径：只列出，不 lstat / realpath / rev-parse / measure，避免向远端发起认证或遍历配置之外目录。
+          repo.worktrees.push({ ...rest, followed: false });
+          ctx.addLimit(`worktree 路径超出配置根目录，未跟随：${wt.path}（${trust.reason}，来自 ${repo.path} 的 git worktree list）`);
+          continue;
+        }
+        wt.exists = await U.exists(wt.path);
+        // exists 必须在赋值之后再拷贝，否则落盘的 worktree 条目会丢掉这个字段（保护闸门与报告都用它）。
+        const entry = { ...rest, exists: wt.exists };
+        if (trust.outsideRoots) {
+          // 仍然跟随（保护闸门需要完整清单），但标明它是仓库自述的越界路径，便于复核。
+          entry.outsideRoots = true;
+          ctx.addLimit(`worktree 超出配置根目录，按仓库自述只读跟随：${wt.path}（来自 ${repo.path} 的 git worktree list）`);
+        }
+        repo.worktrees.push(entry);
+        if (i === 0 || U.norm(wt.path) === U.norm(repo.path)) continue;
+        if (wt.exists && !queued.has(U.norm(wt.path))) { queued.add(U.norm(wt.path)); found.push({ path: wt.path, main: repo.path }); }
+      }
+    })));
+    const added = [];
+    await Promise.all(found.map(x => limit(async () => {
+      const real = (await U.realpathSafe(x.path)) || x.path;
+      if (repos.has(U.norm(real))) return;
+      const r = await revParse(x.path, gitOpts, stats);
+      if (!r.ok) { invalidMarkers.push({ path: x.path, reason: `worktree list 登记的路径 Git 不认：${r.reason}` }); return; }
+      const repo = await addRepo(r, r.path);
+      if (!repo.isLinkedWorktree && !expanded.has(U.norm(repo.path))) added.push(repo);
+    })));
+    frontier = added;
+  }
+  if (frontier.length) {
+    ctx.addLimit(`worktree 展开达到 ${WORKTREE_MAX_ROUNDS} 轮上限：${frontier.length} 个由 worktree list 补入的主仓库没有列出过自己的 worktree，其下属 Worktree 未知`);
+    for (const repo of frontier) noteRepoError(ctx, repo, `worktree 展开轮数达到上限（${WORKTREE_MAX_ROUNDS} 轮），本仓库的 worktree 列表未采集`);
+  }
 
   // linked worktree 的主 worktree：优先用主仓库 worktree list 的结果，其次由 common dir 推断。
+  const mains = [...repos.values()].filter(r => !r.isLinkedWorktree);
   const mainByCommon = new Map(mains.map(m => [U.norm(m.commonDir), m.path]));
   for (const repo of repos.values()) {
     if (!repo.isLinkedWorktree) continue;
@@ -329,12 +403,16 @@ async function run(ctx) {
   const statusFailed = new Set();
   ctx.progress(40, `查询 ${all.length} 个仓库状态`);
   await Promise.all(all.map(repo => limit(async () => {
-    if (!(await inspectRepo(repo, gitOpts, stats))) statusFailed.add(repo);
+    if (!(await inspectRepo(repo, gitOpts, stats, ctx))) statusFailed.add(repo);
     if (repo.isLinkedWorktree) {
-      const m = await measure(repo.path, { timeBudgetMs: WORKTREE_MEASURE_MS, signal });
-      repo.allocatedBytes = m.allocatedBytes;
-      if (!m.complete) {
-        repo.errors.push(`实际占用测量未完成（${m.truncatedReason || '拒绝访问'}），${m.allocatedBytes} 字节是下界`);
+      try {
+        const m = await measure(repo.path, { timeBudgetMs: WORKTREE_MEASURE_MS, signal });
+        repo.allocatedBytes = m.allocatedBytes;
+        if (!m.complete) {
+          noteRepoError(ctx, repo, `实际占用测量未完成（${m.truncatedReason || '拒绝访问'}），${m.allocatedBytes} 字节是下界`);
+        }
+      } catch (e) {
+        noteRepoError(ctx, repo, `实际占用测量失败：${U.firstLine(e && e.message) || String(e)}`);
       }
     }
     const b = before.get(U.norm(repo.path));
@@ -346,26 +424,35 @@ async function run(ctx) {
 
   const out = all.sort((a, b) => a.path.localeCompare(b.path));
 
-  // 证据：按命令汇总，避免每个仓库一条。
-  const cmdBase = 'git --no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false -c maintenance.auto=false -C <repo>';
-  const ev = (name, command) => {
+  // 证据：按命令汇总，避免每个仓库一条。命令串用 util 的真实只读前缀生成，不手写常量副本；
+  // 聚合项没有「一次真实退出码」，exitCode 记 null，成功/失败数写在 note。
+  const cmdBase = `git ${U.GIT_READONLY_ARGS.join(' ')} -C <repo>`;
+  const ev = (name, command, extraNote) => {
     const s = stats.get(name);
     if (!s.ok && !s.fail) return;
-    ctx.addEvidence(`git ${name}`, { code: s.fail ? 1 : 0, ms: s.ms }, { command: `${cmdBase} ${command}`, note: `成功 ${s.ok} / 失败 ${s.fail}` });
+    const note = `成功 ${s.ok} / 失败 ${s.fail}${extraNote ? `；${extraNote}` : ''}`;
+    ctx.addEvidence(`git ${name}`, { code: null, ms: s.ms }, { command: `${cmdBase} ${command}`, note });
   };
   ev('rev-parse', 'rev-parse --path-format=absolute --show-toplevel --absolute-git-dir --git-common-dir');
   ev('worktree list', 'worktree list --porcelain -z');
-  ev('status', 'status --porcelain=v2 --branch -z --untracked-files=normal');
+  ev('status', 'status --porcelain=v2 --branch -z --untracked-files=normal',
+    'status 还会按仓库追加 -c filter.<驱动>.clean= / .process= / .required=false 中和项（见 filter 证据）');
   ev('stash', 'rev-parse --verify --quiet refs/stash; rev-list --walk-reflogs --count refs/stash');
   const withIndex = out.filter(r => r.indexUnchanged !== null);
   const changed = withIndex.filter(r => r.indexUnchanged === false);
-  ctx.addEvidence('查询前后 index 大小与修改时间比对', { code: changed.length ? 1 : 0, ms: null }, {
+  ctx.addEvidence('查询前后 index 大小与修改时间比对', { code: null, ms: null }, {
     note: `有既存 index 的 ${withIndex.length} 个仓库中 ${changed.length} 个发生变化`,
   });
   if (changed.length) {
     ctx.addLimit(`${changed.length} 个仓库查询前后 index 有变化（可能是其他程序同时在写），见各仓库 indexUnchanged`);
   }
-  if (statusFailed.size) ctx.addLimit(`${statusFailed.size} 个仓库 git status 失败，未计入 dirty/clean`);
+  if (statusFailed.size) {
+    ctx.addLimit(`${statusFailed.size} 个仓库 git status 失败：trackedChanges/untrackedEntries/conflicts/dirty 记为 null（状态未知），不计入 dirty 也不计入 clean`);
+  }
+  const unfollowed = out.reduce((n, r) => n + (r.worktrees || []).filter(w => w && w.followed === false).length, 0);
+  if (unfollowed) {
+    ctx.addLimit(`${unfollowed} 个 worktree 登记路径形态不可信（UNC、\\\\?\\ 前缀或非本地盘符路径），只列出并标 followed:false：未跟随、未测量；本地越界路径仍只读跟随并标 outsideRoots`);
+  }
   if (merged.length) {
     const list = merged.map(m => `${m.from} -> ${m.to}`).join('；');
     ctx.log(`去重：${list}`);
@@ -400,4 +487,4 @@ async function run(ctx) {
   };
 }
 
-module.exports = { id: 'git', run, discover, parseStatusV2, parseWorktreeList, stashCount, makeStats };
+module.exports = { id: 'git', run, discover, parseStatusV2, parseWorktreeList, stashCount, makeStats, worktreeTrust };

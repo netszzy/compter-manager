@@ -35,7 +35,7 @@
 
 ### 产品与硬约束（3.0 不得打破）
 
-本机 Windows 11 窗口工具：把多 AI Agent 只读巡检固化成可复现代码。技术栈仍是 Node 24 标准库 + PowerShell 7（`C:\Program Files\PowerShell\7\pwsh.exe`，永不 `powershell.exe`）+ 系统自带 Edge 应用窗口。零第三方依赖。巡检严格只读；唯一允许写入 `runs/`、`logs/`、`reports/`、`.tmp/`。Git 只经 `util.git()`，强制 `--no-optional-locks`，白名单子命令。变更只能走动作生命周期。本地服务仅 `127.0.0.1`，随机 token、Host 校验、同源、CSP。`/api/ping` **无** token（`src/server.js` 375–378 行）；其余 `/api/*` 要 `X-CM-Token`。3.0 须把这条 ping 例外写进 `docs/CONTRACT.md` §7，还清 2.x 文档债。
+本机 Windows 11 窗口工具：把多 AI Agent 只读巡检固化成可复现代码。技术栈仍是 Node 24 标准库 + PowerShell 7（`C:\Program Files\PowerShell\7\pwsh.exe`，永不 `powershell.exe`）+ 系统自带 Edge 应用窗口。零第三方依赖。巡检严格只读；唯一允许写入 `runs/`、`logs/`、`reports/`、`.tmp/`。Git 只经 `util.git()`，强制 `--no-optional-locks`，白名单子命令。变更只能走动作生命周期。本地服务仅 `127.0.0.1`，随机 token、Host 校验、同源、CSP。`/api/ping` **无** token（写作当时位于 `src/server.js` 375–378 行，行号会随版本漂移，请按 `/api/ping` 分支定位）；其余 `/api/*` 要 `X-CM-Token`。3.0 须把这条 ping 例外写进 `docs/CONTRACT.md` §7，还清 2.x 文档债。
 
 这些约束写在 `README.md`、`docs/CONTRACT.md` §0、`docs/WORKFLOW.md`。3.0 若要破其中任何一条，必须作为 Key Decision 并给出替代与否决理由。**本设计不破。**
 

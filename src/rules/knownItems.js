@@ -39,6 +39,11 @@ const parentOf = p => p.slice(0, p.lastIndexOf('\\'));
 const extOf = p => { const b = baseOf(p); const i = b.lastIndexOf('.'); return i > 0 ? b.slice(i).toLowerCase() : ''; };
 const rootOf = p => { const m = /^([a-z]:\\)/i.exec(p); return m ? m[1].toLowerCase() : null; };
 const underAny = (p, list) => list.some(x => x && (p === x || p.startsWith(x + '\\')));
+/** 按"路径段"匹配连续片段：子串匹配会把 `…\docker\wsl-archive\` 也说成 Docker 的 WSL 数据区。 */
+function hasSegments(p, segs) {
+  const parts = String(p).split('\\');
+  return parts.some((s, i) => s === segs[0] && segs.every((x, j) => parts[i + j] === x));
+}
 /** 同一处数据的两种说法：p 就是它/在它下面，或它就在 p 下不超过两层（容器）。
  *  层数限制是为了不把 C:\Users 这种高层目录也说成 WSL 数据。 */
 function sameOrNear(p, r, maxDepth = 2) {
@@ -107,7 +112,7 @@ function classify(target, opts = {}) {
 
   // 2. 容器与发行版磁盘：先看 Docker 的 WSL 数据区，再看 WSL 默认的 ext4.vhdx
   if (fileBranch && VIRTUAL_DISK_EXTS.has(extOf(p))) {
-    if (underAny(parent, ctx.dockerWsl) || p.includes('\\docker\\wsl')) return info(KIND.DockerDisk);
+    if (underAny(parent, ctx.dockerWsl) || hasSegments(p, ['docker', 'wsl'])) return info(KIND.DockerDisk);
     if (name === 'ext4.vhdx') return info(KIND.WslDisk);
   }
   // 本工程的补充：WSL 数据既可能是登记的发行版目录本身，也可能是装它们的容器目录。

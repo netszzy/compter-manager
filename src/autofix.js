@@ -6,7 +6,8 @@
 //   - 卸载、安装、缓存清理、永久删除、改注册表/环境变量/服务 —— kind 为 install/uninstall/cleanup/purge/env —— 永远是 manual，
 //     不论配置或级别如何都不进自动批次，只列入「需要你决定」；
 //   - 风险为 high 的动作永远是 manual；没有登记在 POLICY 里的动作一律 manual；
-//   - 每个动作仍走 计划 → 指纹复核 → 保护闸门 → 互斥锁 → 执行 → 核验 → 可回滚 的同一条链（src/actions/index.js），这里不绕过任何一步。
+//   - 每个动作仍走 计划 → 指纹复核 → 保护闸门 → 互斥锁 → 执行 → 核验 → 可回滚 的同一条链（src/actions/index.js），这里不绕过任何一步；
+//   - 非预演执行必须带预演清单（expect 数组）：单项确认短语由批次代填，所以"看过计划"这一步不能省。
 
 const path = require('path');
 const fsp = require('fs').promises;
@@ -203,6 +204,9 @@ async function runFix(levelArg, o = {}) {
   if (!o.dryRun) {
     if (level === 'off') throw Object.assign(new Error('自动修复级别为 off，只能预演'), { code: 'LEVEL_OFF' });
     if (o.confirmText !== CONFIRM[level]) throw Object.assign(new Error(`确认短语不符，应为「${CONFIRM[level]}」`), { code: 'CONFIRM_MISMATCH' });
+    // 执行必须带预演清单：这一条放在这里而不是各调用方，CLI / 窗口 / playbook / 工作流都继承同一个收口，
+    // 缺省时只允许预演，避免"没给你看过计划的动作被批量执行"（单项短语由本批次代填，所以这一步不能省）。
+    if (!Array.isArray(o.expect)) throw Object.assign(new Error('执行必须附带预演清单：先跑 --dry-run，再把它返回的 next 命令原样执行'), { code: 'NO_EXPECT' });
   }
   const startedAt = U.nowIso();
   const preScan = ['devenv', 'agents', 'git'];

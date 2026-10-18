@@ -258,7 +258,7 @@ Measure = {
 
 ### 2.7 health → HealthData（2.0/3.0，只读）
 
-普通采集：`Get-PhysicalDisk`、`Get-Partition`（盘符映射）、`Get-WinEvent` System 日志近 `events.days` 天 Level 1-3 且提供程序为 disk / Ntfs / Microsoft-Windows-Ntfs / stornvme / storahci、`nvidia-smi --query-gpu=...`（找不到就跳过）。可靠性计数只由仓库内 `src/collectors/reliability.ps1` 单独通过 `-File <script> -OutFile <tmp-json>` 读取；已是管理员时直接进程内运行，不弹 UAC。非管理员只有在新巡检明确提供确认短语 `采集磁盘可靠性计数` 时才经一次性 `Start-Process -Verb RunAs` 运行该只读脚本。UAC 不会改变 `isAdmin`。未运行可靠性步骤前，`buildHealthData` 不写失败；最终仍无计数时记 `reliability: null` + `reliabilityError`，绝不记成 0。
+普通采集：`Get-PhysicalDisk`、`Get-Partition`（盘符映射）、`Get-WinEvent` System 日志近 **7 天**（固定常量 `EVENT_DAYS`，`collectors/health.js`；配置里没有 `events.days` 这个键）、提供程序为 disk / Ntfs / Microsoft-Windows-Ntfs / stornvme / storahci、`nvidia-smi --query-gpu=...`（找不到就跳过）。可靠性计数只由仓库内 `src/collectors/reliability.ps1` 单独通过 `-File <script> -OutFile <tmp-json>` 读取；已是管理员时直接进程内运行，不弹 UAC。非管理员只有在新巡检明确提供确认短语 `采集磁盘可靠性计数` 时才经一次性 `Start-Process -Verb RunAs` 运行该只读脚本；该短语由 `scan.ELEVATED_CONFIRM` 单一定义，并由 `runScan()` 自己复核（不只靠调用方）。UAC 不会改变 `isAdmin`。未运行可靠性步骤前，`buildHealthData` 不写失败；最终仍无计数时记 `reliability: null` + `reliabilityError`，绝不记成 0。
 
 ```ts
 {
@@ -405,7 +405,7 @@ Plan = PlanBody & { planId, actionId, params, createdAt, expiresAt, fingerprint,
 - 结果 `{ kind:'fix', level, dryRun, confirmPhrase, beforeScanId, afterScanId, aborted, items[{actionId, params, label, risk, kind, level, levelWhy, rollbackHow, planId, blocked, targets, failedChecks, status, execId, verify, resultSummary, rescan{scanId, ok, regressions}, healed{reason, rolledBack, summary}}], deferred, reportPath }`；`status ∈ planned/succeeded/failed/verify-failed/healed/heal-failed/skipped-blocked/skipped-error/skipped-aborted/rejected`。非预演写 `reports/<stamp>-fix-<level>.md` 与同名 `.json`。
 - 动作 traits（3.1）：`src/rules/skipReasons.js` 的 `traitsOf(actionId, kind)` 给每个动作标注 `{ writesDisk, needsIdle: 'installer'|'packageManager'|null, requiresAdmin }`；未登记但 kind 属于 cleanup/uninstall/install/purge 或 id 含 quarantine/purge/cache 时兜底为「写盘」，宁可多提示也不默认无害。`select()` 的 picks/deferred 与 `policyTable()` 每行都带 `traits`；`--policy` 行打印「写盘 / 待安装器空闲 / 需管理员」。
 - 跳过分类（3.1）：`classify({status, failedChecks, targetCount, traits, lastRunAt, now, graceHours})` 把既有 `status` 与阻断文案映射为稳定码（`notNeeded|busy|requiresAdmin|restartPending|recentlyDone|planFailed|rejected|verifyFailed|healed|healFailed|aborted|unplanned|done`），`deferCode()` 给待决定项（`unavailable|manual|levelOff|levelHigher|notRecommended|missingAction`）。每个 `items[]` 与 `deferred[]` 带 `skip: {code, reason, advice, writesDisk, needsIdle}`，结果新增 `skips: [{code, reason, advice, writesDisk, needsIdle, actions[], count}]`，报告新增「为什么没做（按原因归类）」表。`config.autoFix.recentGraceHours`（缺省 0 = 关闭）配合注入的 `o.recentActions`（`actionKey → ISO 时间`）才会把已完成项降级为 `recentlyDone`；不接历史数据源时行为与 3.0 完全一致。
-- CLI：`node src/cli.js fix --level safe|standard [--dry-run] [--confirm 短语 --expect JSON] [--policy]`；有 failed/heal-failed/aborted 时退出码 4。
+- CLI：`node src/cli.js fix --level safe|standard [--dry-run] [--confirm 短语 --expect JSON] [--policy]`；非预演**必须**带 `--expect` 数组（缺省即 `NO_EXPECT` 拒绝执行，且不产生复扫产物），有 failed/verify-failed/rejected/heal-failed/aborted 时退出码 4。
 
 ## 6.2 历史趋势 `src/history.js`（3.0 扩展）
 
@@ -430,6 +430,16 @@ await R.assess(rule, { folders, now, isAdmin, processNames, fsx })
 ```
 
 执行前硬闸：`src/actions/guard.js` 的 `staticCheck()` 末尾接入 `R.ruleVetoes()`（见 §5）；`assess` 只做只读预评估，不是执行许可。
+
+3.2 起新增的字段与口径（都是"把未知如实标成未知"，不改变既有放行条件）：
+
+- `guard.processesUnder()` / `findLockers()` 返回 `conclusive`：提权进程的程序路径读不到（`unknownExe > 0`），或占用检查只做了抽样时，结论为「未定」。动作层据此产出 `blocking: false` 的警告项（「未能完全确认…」），不再把"看不见"写成"没有进程在运行 / 没有文件被占用"。
+- `staticCheck()` 在 WSL 发行版数据目录无法确认时产出不可豁免的 `wslUnconfirmed` 命中；`devenv.wsl` 相应带 `distrosUnconfirmed`。
+- `git.worktrees[]`：`outsideRoots` 表示该路径超出 `config.projectRoots` 但形态合法、仍只读跟随；UNC 与 `\\?\` 形态一律 `followed: false`（不 lstat、不 realpath、不测量），因为让不受信的仓库内容触达远端路径会带来 SMB/NTLM 外泄面。
+- `scan.aborted`：被取消的巡检带标记且不追加 `history.jsonl`；`pruneRuns` 先取 `referencedRunIds()`（历史行 + 执行记录的 `scanId`/`plan.scanId`/参数 + 修复项复扫 id）作为保护集再删。
+- 空间区块的新鲜度在"一个单元都没测成"时为 `unknown`（不再是 `measured`），复用项带 `reusedFrom` 以便 `autofix` 拒绝把复用当核验。
+- `diskPolicy.lines()` 返回 `notes`：阈值非法或恢复系数会反转迟滞时，回退动作本身可被上层报告，绝不静默把告警线变成 0。
+- `runScan({ elevatedReliability: true })` 必须带 `elevatedConfirm === scan.ELEVATED_CONFIRM`，否则抛 `CONFIRM_MISMATCH`；`runFix` 非预演必须带 `expect` 数组，否则抛 `NO_EXPECT`；`createPlan` 对"变更型但 def 未定义 `confirm`"抛 `NO_CONFIRM_PHRASE`。
 约束：`status` 不为 `ready` 时动作层不得删除；`limits` 是下界声明而非错误；`bytes` 只统计 `minAgeDays` 超龄内容；
 `keepDirectories` 命中的子树不计量也不删除；进程名只来自内存中的 `processes.top[].name`，命令行永不参与。
 

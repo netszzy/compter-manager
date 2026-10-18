@@ -26,6 +26,12 @@ const COMMAND_NAMES = [...TOOL_DEFS.map(t => t.id), 'py'];
 const EXEC_TIMEOUT_MS = 20000;
 const NPM_WALK = { maxDepth: 6, budgetMs: 10000, maxDirs: 20000 };
 
+// 环境变量大小写无关读取（Windows 上 PATH/Path、systemroot/SystemRoot 都可能出现）。
+function envGet(env, name) {
+  const key = Object.keys(env || {}).find(k => k.toLowerCase() === name.toLowerCase());
+  return key ? env[key] : undefined;
+}
+
 const PS_DEVENV = H.PS_STEP_FRAME + String.raw`
 Step 'path' '注册表 Machine + User PATH（与新开终端一致）' {
   $m = [Environment]::GetEnvironmentVariable('Path', 'Machine')
@@ -52,12 +58,29 @@ Step 'appx' 'Get-AppxPackage Microsoft.DesktopAppInstaller / MicrosoftCorporatio
   if ($ai) { $out.appx.appInstaller = "$($ai.Version)" }
   if ($wp) { $out.appx.wsl = "$($wp.Version)" }
 }
-Step 'lxss' 'HKCU Lxss 发行版登记（只读 DistributionName/BasePath/Version）' {
-  $list = [System.Collections.Generic.List[object]]::new()
-  foreach ($k in @(Get-ChildItem -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue)) {
-    $list.Add([ordered]@{ name = "$($k.GetValue('DistributionName'))"; basePath = "$($k.GetValue('BasePath'))"; version = $k.GetValue('Version') })
+Step 'lxss' 'HKCU Lxss 发行版登记（只读 DistributionName/BasePath/Version，区分「键不存在」与「读不到」）' {
+  $base = 'Software\Microsoft\Windows\CurrentVersion\Lxss'
+  $root = $null
+  # OpenSubKey 抛异常=无权读取，返回 null=键确实不存在；两种情况都不能塌成「空列表 + ok」。
+  try { $root = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($base, $false) }
+  catch { throw "Lxss 键无法打开（$($_.Exception.GetType().Name)）：发行版数据目录未知" }
+  if ($null -eq $root) {
+    $out.lxss = [ordered]@{ state = 'missing'; items = @() }
+  } else {
+    try {
+      $list = [System.Collections.Generic.List[object]]::new()
+      $denied = [System.Collections.Generic.List[string]]::new()
+      foreach ($gn in @($root.GetSubKeyNames())) {
+        $k = $null
+        try { $k = $root.OpenSubKey($gn, $false) } catch { $denied.Add("$gn ($($_.Exception.GetType().Name))"); continue }
+        if ($null -eq $k) { $denied.Add("$gn (OpenSubKey=null)"); continue }
+        try { $list.Add([ordered]@{ name = "$($k.GetValue('DistributionName'))"; basePath = "$($k.GetValue('BasePath'))"; version = $k.GetValue('Version') }) }
+        catch { $denied.Add("$gn 值读取失败 ($($_.Exception.GetType().Name))") }
+        finally { $k.Close() }
+      }
+      $out.lxss = [ordered]@{ state = 'ok'; items = $list; denied = $denied }
+    } finally { $root.Close() }
   }
-  $out.lxss = $list
 }
 Step 'docker' 'Get-Service com.docker.service; Uninstall 登记 DisplayName ^Docker Desktop' {
   $svc = Get-Service -Name 'com.docker.service' -ErrorAction SilentlyContinue
@@ -273,14 +296,14 @@ async function subdirs(dir) {
 }
 
 function envDirs(env = process.env) {
-  const local = env.LOCALAPPDATA || path.join(env.USERPROFILE || '', 'AppData', 'Local');
+  const local = envGet(env, 'LOCALAPPDATA') || path.join(envGet(env, 'USERPROFILE') || '', 'AppData', 'Local');
   return {
     local,
-    roaming: env.APPDATA || path.join(env.USERPROFILE || '', 'AppData', 'Roaming'),
-    programFiles: env.ProgramFiles || 'C:\\Program Files',
-    programData: env.ProgramData || 'C:\\ProgramData',
-    userProfile: env.USERPROFILE || '',
-    pnpmHome: env.PNPM_HOME || path.join(local, 'pnpm'),
+    roaming: envGet(env, 'APPDATA') || path.join(envGet(env, 'USERPROFILE') || '', 'AppData', 'Roaming'),
+    programFiles: envGet(env, 'ProgramFiles') || 'C:\\Program Files',
+    programData: envGet(env, 'ProgramData') || 'C:\\ProgramData',
+    userProfile: envGet(env, 'USERPROFILE') || '',
+    pnpmHome: envGet(env, 'PNPM_HOME') || path.join(local, 'pnpm'),
     codex: path.join(local, 'OpenAI', 'Codex'),
   };
 }
@@ -330,15 +353,17 @@ async function nodeCandidates(pathNodes, d) {
   return out;
 }
 
-/** PowerShell 失败时的兜底：按本进程 PATH + PATHEXT 自行解析。 */
-function resolveOnPath(name, env = process.env) {
-  const dirs = String(env.PATH || env.Path || '').split(';').map(s => s.trim()).filter(Boolean);
-  const exts = String(env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
+/** PowerShell 失败时的兜底：按本进程 PATH + PATHEXT 自行解析（异步 stat，不阻塞事件循环；结果与旧的同步版一致）。 */
+async function resolveOnPath(name, env = process.env) {
+  const dirs = String(envGet(env, 'PATH') || '').split(';').map(s => s.trim()).filter(Boolean);
+  const exts = String(envGet(env, 'PATHEXT') || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
   const out = [];
   for (const dir of dirs) {
     for (const ext of ['', ...exts]) {
       const p = path.join(dir, name + ext.toLowerCase());
-      try { if (fs.statSync(p).isFile() && !out.some(x => keyOf(x) === keyOf(p))) out.push(p); } catch { /* 不存在 */ }
+      try {
+        if ((await fsp.stat(p)).isFile() && !out.some(x => keyOf(x) === keyOf(p))) out.push(p);
+      } catch { /* 该扩展名不存在，试下一个 */ }
     }
   }
   return out;
@@ -354,7 +379,7 @@ function execEnv(extra = {}) {
 }
 
 async function execQuery(file, args, ctx, opts = {}) {
-  const runOpts = { timeoutMs: EXEC_TIMEOUT_MS, cwd: U.DIRS.root, env: execEnv(opts.env), signal: ctx.signal };
+  const runOpts = { timeoutMs: EXEC_TIMEOUT_MS, cwd: await execCwd(), env: execEnv(opts.env), signal: ctx.signal };
   let res;
   try {
     res = /\.(cmd|bat)$/i.test(file) ? await U.runShim(file, args, runOpts) : await U.run(file, args, runOpts);
@@ -363,6 +388,18 @@ async function execQuery(file, args, ctx, opts = {}) {
   }
   ctx.addEvidence(opts.label || `${path.basename(file)} ${args.join(' ')}`, res, { command: `"${file}" ${args.join(' ')}` });
   return res;
+}
+
+// 第三方 CLI 可能在当前目录留下缓存、日志或首次运行配置：cwd 必须是工具自己的 .tmp，
+// 不能是巡检仓库根（agents 采集器同样如此），否则「只读巡检」会污染被检仓库。
+let execCwdPromise = null;
+function execCwd() {
+  if (!execCwdPromise) {
+    execCwdPromise = fsp.mkdir(U.DIRS.tmp, { recursive: true })
+      .then(() => U.DIRS.tmp)
+      .catch(() => undefined);   // 建不出来就退回默认 cwd，不让版本查询整体失败
+  }
+  return execCwdPromise;
 }
 
 function baseTool(def, allPaths) {
@@ -402,19 +439,36 @@ async function run(ctx) {
   if (!(pr.ok && steps.get('docker') && steps.get('docker').ok)) ctx.addLimit('Docker 服务与安装登记未能查询，Docker 结论只基于 PATH 和目录');
   if (!(pr.ok && steps.get('choco') && steps.get('choco').ok)) ctx.addLimit('Chocolatey 安装目录未能查询，结论只基于 PATH');
 
-  const allPathsOf = name => (commandsOk ? H.arr(raw.commands && raw.commands[name]).map(String) : resolveOnPath(name));
+  // 入口路径预先一次性解析（resolveOnPath 现在是异步的，避免在 Map 构造里同步 stat）。
+  const pathsByName = new Map();
+  await Promise.all([...new Set([...COMMAND_NAMES, 'python'])].map(async name => {
+    pathsByName.set(name, commandsOk ? H.arr(raw.commands && raw.commands[name]).map(String) : await resolveOnPath(name));
+  }));
+  const allPathsOf = name => pathsByName.get(name) || [];
   const appx = raw.appx || {};
-  const lxss = Array.isArray(raw.lxss) ? raw.lxss : (raw.lxss ? [raw.lxss] : []);
+  // Lxss 登记三态：ok（读到，可能为空）/ missing（键确实不存在）/ unknown（整步失败或 pwsh 失败）。
+  const lxssStep = steps.get('lxss');
+  const lxssState = !pr.ok || !lxssStep || !lxssStep.ok ? 'unknown'
+    : (raw.lxss && typeof raw.lxss === 'object' && !Array.isArray(raw.lxss) ? (raw.lxss.state === 'missing' ? 'missing' : 'ok') : 'ok');
+  const lxss = (() => {
+    const v = raw.lxss;
+    if (Array.isArray(v)) return v;
+    if (v && typeof v === 'object') return H.arr(v.items);
+    return [];
+  })();
+  const lxssDenied = H.arr(raw.lxss && raw.lxss.denied).map(String);
   const tools = new Map(TOOL_DEFS.map(def => [def.id, baseTool(def, allPathsOf(def.id))]));
   const jobs = [];
 
-  // exec 类：git / node / python / uv
-  for (const id of ['git', 'node', 'python', 'uv']) {
-    const t = tools.get(id);
+  // exec 类（TOOL_DEFS 的 how:'exec'）：git / node / python / uv
+  for (const def of TOOL_DEFS.filter(x => x.how === 'exec')) {
+    const t = tools.get(def.id);
     if (!t.found) continue;
-    if (id === 'python' && isStoreAlias(t.path)) { t.note = 'PATH 首个 python 是 Microsoft Store 应用执行别名（占位），未执行'; continue; }
-    jobs.push(limit(async () => applyExec(t, await execQuery(t.path, ['--version'], ctx, { label: `devenv/${id} --version` }))));
+    if (def.id === 'python' && isStoreAlias(t.path)) { t.note = 'PATH 首个 python 是 Microsoft Store 应用执行别名（占位），未执行'; continue; }
+    jobs.push(limit(async () => applyExec(t, await execQuery(t.path, ['--version'], ctx, { label: `devenv/${def.id} --version` }))));
   }
+  // 其余 how（winget / scoop / choco / wsl / docker）各有专属数据源（Appx、目录、注册表、wsl.exe），
+  // 由下面按 id 写的专块处理；package 类走 package.json 兜底。这样 how 真正参与分派，不再是装饰值。
 
   // package.json 类：npm / pnpm / corepack
   for (const def of TOOL_DEFS.filter(x => x.how === 'package')) {
@@ -473,7 +527,7 @@ async function run(ctx) {
   // scoop：PATH、%USERPROFILE%\scoop、SCOOP / SCOOP_GLOBAL、ProgramData\scoop
   {
     const t = tools.get('scoop');
-    const dirs = [process.env.SCOOP, path.join(d.userProfile, 'scoop'), process.env.SCOOP_GLOBAL, path.join(d.programData, 'scoop')].filter(Boolean);
+    const dirs = [envGet(process.env, 'SCOOP'), path.join(d.userProfile, 'scoop'), envGet(process.env, 'SCOOP_GLOBAL'), path.join(d.programData, 'scoop')].filter(Boolean);
     const existing = [];
     for (const x of dirs) if (await U.exists(x)) existing.push(x);
     if (!t.found && existing.length) { t.found = true; t.path = existing[0]; }
@@ -495,7 +549,7 @@ async function run(ctx) {
     const t = tools.get('wsl');
     if (appx.wsl) { t.version = appx.wsl; t.versionSource = 'appx'; }
     if (t.found) {
-      const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+      const sysRoot = envGet(process.env, 'SystemRoot') || 'C:\\Windows';
       const exe = t.allPaths.find(p => U.isInside(sysRoot, p) && /\.exe$/i.test(p)) || t.path;
       jobs.push(limit(async () => {
         const res = await execQuery(exe, ['--list', '--verbose'], ctx, { label: 'devenv/wsl.exe --list --verbose', env: { WSL_UTF8: '1' } });
@@ -597,6 +651,23 @@ async function run(ctx) {
   ctx.progress(30, '查询版本、Python 列表、WSL 与 npm 副本');
   await Promise.all(jobs);
 
+  // Lxss 与 wsl.exe 清单的对照只能在 job 全部结束后判定（distros 由 wsl.exe 那条 job 填充）。
+  // distrosUnconfirmed 是给保护闸门用的显式字段：true 表示「可能存在发行版数据目录（ext4.vhdx）但本机没确认到路径」，
+  // 闸门据此对 WSL 相关目标失败关闭，绝不能因为 basePath 为 null 就当「没有需要保护的 WSL 数据」。
+  {
+    const listed = wsl.distros.length;
+    const withBase = wsl.distros.filter(x => x && x.basePath).length;
+    wsl.distrosUnconfirmed = lxssState !== 'ok' ? (wsl.installed || listed > 0) : withBase < listed;
+    if (lxssState === 'unknown') {
+      ctx.addLimit('Lxss 注册表未读到（查询失败或整段 PowerShell 失败），发行版数据目录未知，保护闸门缺少依据');
+    } else if (lxssState === 'missing') {
+      if (listed || wsl.installed) ctx.addLimit('HKCU 的 Lxss 键不存在，但本机有 WSL 痕迹：发行版数据目录未知，保护闸门缺少依据');
+    }
+    if (listed && withBase === 0) ctx.addLimit('Lxss 注册表未读到，发行版数据目录未知，保护闸门缺少依据');
+    else if (listed && withBase < listed) ctx.addLimit(`${listed - withBase} 个 WSL 发行版没有对应的 Lxss BasePath 登记，其数据目录未纳入保护闸门依据`);
+    if (lxssDenied.length) ctx.addLimit(`Lxss 登记中有 ${lxssDenied.length} 项读取失败（${H.truncate(lxssDenied.join('、'), 200)}），对应发行版的数据目录未知`);
+  }
+
   // PATH 上的 python.exe；py/uv 没给版本的再单独 --version（Store 别名不执行）
   const pathPythons = allPathsOf('python').filter(p => /(^|\\)python\.exe$/i.test(p)).map(p => ({ version: null, path: p, source: 'path' }));
   const pythons = mergePythons(pyList, uvList, pathPythons);
@@ -606,15 +677,33 @@ async function run(ctx) {
     if (res.code === 0) p.version = U.matchVersion(res.stdout) || U.matchVersion(res.stderr);
   })));
 
-  // node --version 失败的，用文件版本兜底
+  // node --version 失败的，用文件版本兜底。prelude 里 $ErrorActionPreference='Stop'，
+  // 必须逐项 try/catch：一份 node.exe 消失或没权限时只让那一份拿不到版本，其余副本照常输出。
   const failedNodes = nodeRuntimes.filter(n => !n._ok);
   if (failedNodes.length) {
-    const script = `@(${failedNodes.map(n => H.psQuote(n.path)).join(', ')}) | ForEach-Object { [ordered]@{ path = $_; version = (Get-Item -LiteralPath $_).VersionInfo.ProductVersion } } | ConvertTo-Json -Compress`;
+    const script = `$items = @(${failedNodes.map(n => H.psQuote(n.path)).join(', ')})
+$list = [System.Collections.Generic.List[object]]::new()
+foreach ($p in $items) {
+  try {
+    $v = (Get-Item -LiteralPath $p -ErrorAction Stop).VersionInfo.ProductVersion
+    $list.Add([ordered]@{ path = $p; version = [string]$v; error = $null })
+  } catch {
+    $list.Add([ordered]@{ path = $p; version = $null; error = $_.Exception.GetType().Name })
+  }
+}
+$list | ConvertTo-Json -Depth 4 -Compress`;
     const fr = await U.pwshJson(script, { timeoutMs: 30000, signal: ctx.signal });
-    ctx.addEvidence('devenv/node 文件版本兜底', fr.res, { command: 'Get-Item <node.exe>.VersionInfo.ProductVersion', note: fr.ok ? null : fr.error });
-    for (const r of H.arr(fr.ok ? fr.data : [])) {
-      const n = failedNodes.find(x => keyOf(x.path) === keyOf(r.path));
-      if (n && r.version) n.version = U.matchVersion(r.version) || String(r.version);
+    ctx.addEvidence('devenv/node 文件版本兜底', fr.res, { command: 'Get-Item <node.exe>.VersionInfo.ProductVersion（逐项 try/catch）', note: fr.ok ? null : fr.error });
+    const rows = fr.ok ? H.arr(fr.data) : [];
+    let missing = 0;
+    for (const n of failedNodes) {
+      const r = rows.find(x => x && keyOf(x.path) === keyOf(n.path));
+      if (r && r.version) { n.version = U.matchVersion(r.version) || String(r.version); continue; }
+      missing++;
+    }
+    if (!fr.ok) ctx.addError('node 文件版本兜底', fr.error);
+    if (missing) {
+      ctx.addLimit(`${missing} 个 Node 副本既没跑通 --version 也取不到文件版本（路径消失、无权限或 pwsh 失败），其版本记为未知，不是「未安装」`);
     }
   }
   const sourceOrder = ['system', 'path', 'pnpm', 'codex', 'codex-runtime'];

@@ -4,6 +4,7 @@
 // 有并发上限和时间预算，超时如实标记为下界（complete=false），不把未知记成 0。
 
 const fsp = require('fs').promises;
+const fs = require('fs');
 const path = require('path');
 const U = require('../util');
 
@@ -12,16 +13,21 @@ const BATCH = 64;                                  // 一个工作项里串行 l
 const MAX_DENIED_SAMPLES = 5;
 const DAY_MS = 86400000;
 
+// 按 config 文件的 mtime 失效缓存：server 常驻时改了 spaceDefaults 会立刻生效，
+// 避免「configHash 取当前 config、而测量默认值取进程级永久缓存」两者漂移。
 let cachedDefaults = null;
+let cachedConfigMs = null;
 function defaults() {
-  if (!cachedDefaults) {
-    let d = {};
-    try { d = U.loadConfig().spaceDefaults || {}; } catch { /* 配置缺失时用内置默认值 */ }
-    cachedDefaults = {
-      concurrency: d.concurrency || 48,
-      timeBudgetMs: (d.timeBudgetSec || 120) * 1000,
-    };
-  }
+  let ms = null;
+  try { ms = fs.statSync(U.CONFIG_PATH).mtimeMs; } catch { ms = null; }
+  if (cachedDefaults && (ms == null || ms === cachedConfigMs)) return cachedDefaults;
+  let d = {};
+  try { d = U.loadConfig().spaceDefaults || {}; } catch { /* 配置缺失时用内置默认值 */ }
+  cachedConfigMs = ms;
+  cachedDefaults = {
+    concurrency: d.concurrency || 48,
+    timeBudgetMs: (d.timeBudgetSec || 120) * 1000,
+  };
   return cachedDefaults;
 }
 

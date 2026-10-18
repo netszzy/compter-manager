@@ -116,7 +116,10 @@ test('未知守卫种类与密钥存储：默认拒绝', () => {
   assert.equal(R.assessDeletion('whatever', 'C:/Users/u/x').allowed, false);
   assert.equal(R.assessDeletion('whatever', 'C:/Users/u/x').code, 'unknown_kind');
   assert.equal(code('cache', 'C:/Users/u/AppData/Local/SomeApp/keys/private'), 'secret_store');
-  assert.equal(R.isSecretStore('C:/Users/u/AppData/Roaming/Mozilla/Profiles/x/cookies.sqlite'), false);
+  // 受保护名正好是最后一段时也要命中：旧实现要求尾随分隔符，`.aws\credentials` 这类路径会躲过去
+  assert.equal(R.isSecretStore('C:/Users/u/AppData/Roaming/Mozilla/Profiles/x/cookies.sqlite'), true);
+  assert.equal(R.isSecretStore('C:/Users/u/AppData/Roaming/.aws/credentials'), true);
+  assert.equal(R.isSecretStore('C:/Users/u/AppData/Local/pnpm/store/v3/files/a/b'), false, '普通内容缓存不该被误判为凭据存储');
 });
 
 test('清理目录自校验：枚举合法、需提权者必须 ReviewOnly', () => {
@@ -125,7 +128,9 @@ test('清理目录自校验：枚举合法、需提权者必须 ReviewOnly', () 
   const issues = validate([bad]);
   assert.ok(issues.some(i => /root 取值非法/.test(i.issue)), JSON.stringify(issues));
   assert.ok(issues.some(i => i.issue.includes('必须 ReviewOnly')));
-  assert.ok(issues.some(i => i.issue === '缺少 id' || true));
+  // 缺 id 的规则必须被自检抓到（原来写成 `|| true`，这条什么都没测）
+  const noId = F({ id: null, label: '没有 id 的规则', root: 'LocalAppData', safety: 'AutoClean' });
+  assert.ok(validate([noId]).some(i => i.issue === '缺少 id'), JSON.stringify(validate([noId])));
 });
 
 // ---- 只读评估：假 fs ----

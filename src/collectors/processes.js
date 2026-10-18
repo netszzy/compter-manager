@@ -9,6 +9,30 @@ const CPU_WINDOW_SEC = 3;
 const TOP_N = 25;
 const TASK_ACTION_MAX = 160;
 
+// ---------- 落盘前的脱敏（调用侧补救） ----------
+// _sys-helpers.js 的 redactSecrets 是黑名单式，实测漏掉短口令标志与 KEY=值 / 头字段形态。
+// 这里在调用侧补上；补不全的部分靠 show() 的口径说明写进报告，不假装已彻底脱敏。
+const SECRET_SHORT_FLAG = /((?:^|\s)(?:-{1,2}|\/)(?:p|pass|password|pwd|pw)(?:[=:]\s*|\s+))("[^"]*"|'[^']*'|[^\s"']+)/gi;
+const SECRET_KV = /(^|[\s"'(])([A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[-_]?key|credential|authorization|access[-_]?key)[A-Za-z0-9_.-]*)\s*([:=])\s*("[^"]*"|'[^']*'|[^\s"']+)/gi;
+
+function redactExtra(s) {
+  if (s == null) return s;
+  return String(s)
+    .replace(SECRET_SHORT_FLAG, '$1***')
+    .replace(SECRET_KV, '$1$2$3***');
+}
+
+/** 落盘口径：redactSecrets + 本文件补充形态，再截断。链式调用只在这里出现一次，避免各处漏一步。 */
+function show(s, max = COMMAND_MAX) {
+  return H.truncate(H.redactSecrets(redactExtra(s)), max);
+}
+
+// 环境变量大小写无关读取（Windows 上 SystemRoot / systemroot 都可能出现）。
+function envGet(env, name) {
+  const key = Object.keys(env || {}).find(k => k.toLowerCase() === name.toLowerCase());
+  return key ? env[key] : undefined;
+}
+
 // 逻辑核数取整机值：Environment.ProcessorCount 受进程亲和性/作业对象限制，可能偏小而把 CPU% 放大。
 const PS_PROCESSES = String.raw`
 $lp = 0
@@ -640,24 +664,30 @@ function describeKeyErrors(errors) {
 
 function buildStartup(raw, env = process.env) {
   const idx = approvedIndex(raw);
+  // 勿动名单要用「脱敏 + 截断之前」的原始串匹配（标识 token 可能正好被 *** 吃掉或落在截断之外）。
+  // matchIndex 只在内存里传给 findProtectedHits，绝不进 data/报告。
+  const matchIndex = [];
+  const remember = (kind, name, texts) => matchIndex.push({ kind, name: String(name || ''), texts: texts.filter(Boolean) });
   const startupFolder = H.arr(raw.startupFolder).map(f => {
     let target = H.nonEmpty(f.target);
     const args = H.nonEmpty(f.arguments);
     if (target && args) target = `${target} ${args}`;
     const scope = f.scope === 'common' ? 'common' : 'user';
     const name = String(f.name || '');
+    remember('startup', name, [name, target]);
     return {
       scope, source: SOURCE_BY_STARTUP_SCOPE[scope] || null, name,
-      target: target ? H.truncate(H.redactSecrets(target), COMMAND_MAX) : null,
+      target: target ? show(target, COMMAND_MAX) : null,
       enabled: lookupEnabled(idx, scope === 'common' ? 'HKLM' : 'HKCU', 'StartupFolder', name),
     };
   });
   const runKeys = H.arr(raw.runKeys).map(r => {
     const hive = r.hive;
     const name = String(r.name || '');
+    remember('runKey', name, [name, r.command]);
     return {
       hive, source: SOURCE_BY_RUN_HIVE[hive] || null, name,
-      command: H.truncate(H.redactSecrets(r.command || ''), COMMAND_MAX),
+      command: show(r.command || '', COMMAND_MAX),
       enabled: lookupEnabled(idx, hive, hive === 'HKLM32' ? 'Run32' : 'Run', name),
     };
   });
@@ -667,7 +697,7 @@ function buildStartup(raw, env = process.env) {
     const name = String(r.name || '');
     return {
       scope: SCOPE_BY_HIVE[hive] || null, source, name,
-      command: H.truncate(H.redactSecrets(r.command || ''), COMMAND_MAX),
+      command: show(r.command || '', COMMAND_MAX),
       // RunOnce 的禁用标志写在 StartupApproved\RunOnce（机器 32 位项同样落在 HKLM 那一个键上）。
       enabled: lookupEnabledStrict(idx, hive, 'RunOnce', name),
     };
@@ -678,7 +708,7 @@ function buildStartup(raw, env = process.env) {
     // 策略托管项（Mole 的 IsPolicyManaged）没有任务管理器禁用标志：存在是事实，启用与否是未知。
     return {
       scope: SCOPE_BY_HIVE[hive] || null, source, name: String(r.name || ''),
-      command: H.truncate(H.redactSecrets(r.command || ''), COMMAND_MAX),
+      command: show(r.command || '', COMMAND_MAX),
       enabled: null,
     };
   });
@@ -690,7 +720,7 @@ function buildStartup(raw, env = process.env) {
     return {
       scope: SCOPE_BY_HIVE[hive] || null, source, name: String(w.name || ''),
       present: w.present === true,
-      command: value ? H.truncate(H.redactSecrets(value), COMMAND_MAX) : null,
+      command: value ? show(value, COMMAND_MAX) : null,
       enabled: null,
     };
   });
@@ -710,18 +740,22 @@ function buildStartup(raw, env = process.env) {
       displayName: H.nonEmpty(p.displayName),
       flags: H.nonEmpty(p.flags),
       manifestEnabled: typeof p.manifestEnabled === 'boolean' ? p.manifestEnabled : null,
-      target: H.truncate(H.redactSecrets(H.nonEmpty(p.root) || ''), COMMAND_MAX) || null,
+      target: show(H.nonEmpty(p.root) || '', COMMAND_MAX) || null,
       state,
       enabled: packagedEnabledFromState(state),
     };
   });
-  const scheduledTasks = H.arr(raw.tasks).map(t => ({
-    path: String(t.path || ''),
-    source: 'ScheduledTask',
-    name: String(t.name || ''),
-    state: String(t.state || ''),
-    actions: H.truncate(H.redactSecrets(t.actions || ''), TASK_ACTION_MAX),
-  }));
+  const scheduledTasks = H.arr(raw.tasks).map(t => {
+    const name = String(t.name || '');
+    remember('task', name, [name, t.actions]);
+    return {
+      path: String(t.path || ''),
+      source: 'ScheduledTask',
+      name,
+      state: String(t.state || ''),
+      actions: show(t.actions || '', TASK_ACTION_MAX),
+    };
+  });
   let unknownPath = 0;
   const services = [];
   for (const s of H.arr(raw.services)) {
@@ -885,6 +919,8 @@ async function run(ctx) {
     rawServices = H.arr(sr.data.services);
     if (b.unknownServicePaths) ctx.addLimit(`${b.unknownServicePaths} 个服务读不到程序路径（权限），未纳入非 Windows 服务清单`);
     if (sr.data.isAdmin === false) ctx.addLimit('非管理员会话：计划任务只列出当前用户有权读取的部分');
+    // identity 步骤本身失败时 isAdmin 是未知，同样不能说"覆盖完整"，也不能折叠成"非管理员"。
+    else if (sr.data.isAdmin !== true) ctx.addLimit('未能确认是否管理员会话：计划任务与部分启动项的读取范围未知，本区块可能不完整');
     const approvedStep = H.stepMap(sr.data).get('startupApproved');
     if (!approvedStep) ctx.addLimit(STARTUP_LIMITS.startupApproved);
     else if (approvedStep.ok === true) {
@@ -901,7 +937,8 @@ async function run(ctx) {
   }
 
   data.protectedHits = findProtectedHits(config, { startup: data.startup, rawServices, procs });
-  ctx.progress(100, `进程 ${data.totals.processCount ?? '?'} 个，计划任务 ${data.startup.scheduledTasks.length} 个`);
+  const taskStepOk = H.stepMap(sr.data).get('scheduledTasks')?.ok === true;
+  ctx.progress(100, `进程 ${data.totals.processCount ?? '?'} 个，计划任务 ${taskStepOk ? `${data.startup.scheduledTasks.length} 个` : '本次未知'}`);
   return data;
 }
 

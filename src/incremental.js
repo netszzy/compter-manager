@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('fs');
 const path = require('path');
 const U = require('./util');
 
@@ -66,11 +67,29 @@ function quietVolume(letter, base, config) {
   return { ok: deltaGiB < limit, letter, deltaGiB, limit, reason: deltaGiB < limit ? null : 'volume-changed' };
 }
 
+// 廉价只读校验：目录自身的 mtime/birthtime 会随内容增删（改名、新建、删除子项）而更新，
+// 因此能捕捉「同卷删 5 GiB + 写 5 GiB」这类可用空间净差很小、但目标实际换了手的陈旧测量。
+// 只有上次测量记录了基准时间戳（pathMtimeMs/pathBirthtimeMs）时才校验；没有基准就沿用既有 measuredAt 的 TTL 口径，
+// 不臆断「变化」也不臆断「没变化」。目标此刻不存在/无权限同样不据此下结论，交回既有未知口径处理。
+function pathStampOk(unit) {
+  const hasBase = !!unit && (Number.isFinite(unit.pathMtimeMs) || Number.isFinite(unit.pathBirthtimeMs));
+  if (!hasBase) return { ok: true };
+  let st;
+  try { st = fs.lstatSync(unit.path); }
+  catch { return { ok: true }; }
+  const mtimeChanged = Number.isFinite(unit.pathMtimeMs) && st.mtimeMs !== unit.pathMtimeMs;
+  const birthChanged = Number.isFinite(unit.pathBirthtimeMs) && st.birthtimeMs !== unit.pathBirthtimeMs;
+  if (mtimeChanged || birthChanged) return { ok: false, reason: 'target-path-churned' };
+  return { ok: true };
+}
+
 function commonForUnit(unit, base, config) {
   if (!base.ok) return { ok: false, reason: base.reason };
   if (!measuredAtIsFresh(unit && unit.measuredAt, config, base.now)) return { ok: false, reason: 'stale-or-missing-measuredAt' };
   const quiet = quietVolume(volumeLetterOf(unit.path), base, config);
   if (!quiet.ok) return quiet;
+  const stamp = pathStampOk(unit);
+  if (!stamp.ok) return stamp;
   return { ok: true, ...quiet };
 }
 

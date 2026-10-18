@@ -356,9 +356,16 @@ test('边界：磁盘压力只在第一轮缓存所在盘偏低时才推荐清�
   const vj = j.sections.system.data.volumes.find(v => v.letter === 'J:');
   vj.freeBytes = 20 * U.GiB; vj.freePct = 2.1;
   const a = A.analyze(j, config);
-  assert.equal(byId(a, 'disk-low-J:').severity, 'medium');
+  // 程度不同级别应不同：J: 只剩 2.1%（跌破告警线 15% 的一半）升 high
+  assert.equal(byId(a, 'disk-low-J:').severity, 'high');
   assert.equal(sug(a, 'cache-a').recommended, false, '缓存在 C 盘，清理缓解不了 J 盘');
   assert.doesNotMatch(sug(a, 'cache-a').rationale, /磁盘宽裕/);
+
+  // 刚跌破告警线（10% 高于 7.5% 的半线）仍应是 medium
+  const mj = sample();
+  const vmj = mj.sections.system.data.volumes.find(v => v.letter === 'J:');
+  vmj.freeBytes = 100 * U.GiB; vmj.freePct = 10;
+  assert.equal(byId(A.analyze(mj, config), 'disk-low-J:').severity, 'medium');
 
   const c = sample();
   const vc = c.sections.system.data.volumes.find(v => v.letter === 'C:');

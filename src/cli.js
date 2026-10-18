@@ -36,6 +36,33 @@ const has = name => process.argv.includes(name);
 const out = v => process.stdout.write((typeof v === 'string' ? v : JSON.stringify(v, null, 2)) + '\n');
 const io = { log: line => process.stderr.write(`  ${line}\n`) };
 
+// 强制点在 autofix.runFix（非预演必须有 expect 数组）；这里只把命令行形态说清楚，
+// 避免用户拿到一句栈回溯而不知道下一步该跑哪条命令。
+function parseExpect(dryRun) {
+  const raw = opt('--expect');
+  if (raw == null) {
+    if (!dryRun) {
+      process.stderr.write('执行必须带 --expect <预演清单>：先跑带 --dry-run 的命令，再把它返回的 next 原样执行。\n');
+      process.exit(2);
+    }
+    return undefined;
+  }
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { process.stderr.write('--expect 不是合法 JSON。\n'); process.exit(2); }
+  if (!Array.isArray(parsed)) { process.stderr.write('--expect 必须是预演清单的 JSON 数组。\n'); process.exit(2); }
+  return parsed;
+}
+
+function validPhases(list) {
+  const known = scanner.PHASES.map(p => p.id);
+  const bad = list.filter(x => !known.includes(x));
+  if (bad.length) {
+    process.stderr.write(`不支持的巡检阶段：${bad.join('、')}；可用：${known.join(', ')}\n`);
+    process.exit(2);
+  }
+  return list;
+}
+
 function planView(p) {
   return {
     planId: p.planId, actionId: p.actionId, params: p.params, summary: p.summary, blocked: p.blocked,
@@ -97,7 +124,7 @@ async function main() {
       return;
     }
     const level = opt('--level') || F.configLevel(U.loadConfig());
-    const expect = opt('--expect') ? JSON.parse(opt('--expect')) : undefined;
+    const expect = parseExpect(has('--dry-run'));
     const res = await F.runFix(level, { dryRun: has('--dry-run'), confirmText: opt('--confirm') || '', expect, io,
       onEvent: ev => { if (ev.type === 'phase') process.stderr.write(`  [复扫] ${ev.title}\n`); } });
     out({
@@ -148,7 +175,7 @@ async function main() {
       const F = require('./autofix');
       const id = arg && !arg.startsWith('--') ? arg : 'safe';
       if (!pb.get(id)) throw new Error(`没有这个预案：${id}；可用：${pb.list().map(p => p.id).join(', ')}`);
-      const expect = opt('--expect') ? JSON.parse(opt('--expect')) : undefined;
+      const expect = parseExpect(has('--dry-run'));
       process.stderr.write('3.0：playbook safe 即 fix --level safe。\n');
       const res = await pb.runPlaybook(id, { dryRun: has('--dry-run'), confirmText: opt('--confirm') || '', expect, io,
         onEvent: ev => { if (ev.type === 'phase') process.stderr.write(`  [复扫] ${ev.title}\n`); } });
@@ -164,14 +191,14 @@ async function main() {
     }
   }
   if (cmd === 'scan') {
-    const phases = pi > 0 ? String(process.argv[pi + 1] || '').split(',').filter(Boolean) : [];
+    const phases = validPhases(pi > 0 ? String(process.argv[pi + 1] || '').split(',').map(s => s.trim()).filter(Boolean) : []);
     const elevatedReliability = has('--elevated-reliability');
     if (has('--full') && has('--incremental')) {
       process.stderr.write('不能同时指定 --full 与 --incremental。\n');
       process.exit(2);
     }
-    if (elevatedReliability && opt('--confirm') !== '采集磁盘可靠性计数') {
-      process.stderr.write('--elevated-reliability 必须与 --confirm 采集磁盘可靠性计数 一起使用。\n');
+    if (elevatedReliability && opt('--confirm') !== scanner.ELEVATED_CONFIRM) {
+      process.stderr.write(`--elevated-reliability 必须与 --confirm ${scanner.ELEVATED_CONFIRM} 一起使用。\n`);
       process.exit(2);
     }
     if (elevatedReliability && phases.length && !phases.includes('health')) {
@@ -187,6 +214,7 @@ async function main() {
       phases,
       incremental: !has('--full'),
       elevatedReliability,
+      elevatedConfirm: opt('--confirm') || '',
       trigger,
       onEvent: ev => {
         if (ev.type === 'phase') process.stderr.write(`[${ev.index + 1}/${ev.total}] ${ev.title}\n`);

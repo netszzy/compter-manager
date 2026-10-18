@@ -1,5 +1,79 @@
 # 变更记录
 
+## 3.2.0（2026-10-18）
+
+按第一性原则做一次全量代码审阅（86 个受控文件、76 个代码文件送 `ocr delegate rule` 取规则组；工作区干净，`preview` 为空，故自建全量清单而非只看 diff），并落实其中确认的 48 项。审阅方法：`open-code-review` 委托模式，`ocr` 只做选文件与配规则，判断由 agent 完成；每条 critical/high 都用真实入口或生产数据复跑取证。四条怀疑经实测证伪，未改（见文末）。
+
+**授权链（3 条 critical）**
+
+- `runFix` 非预演执行现在强制要求预演清单：缺 `--expect` 直接 `NO_EXPECT` 抛出，且校验发生在复扫之前，所以拒绝时不产生任何 run 或 history 行。原来只有服务端 `POST /api/fix/run` 强制，CLI 与 `playbook` 可以绕过——即"没给用户看过计划的动作被批量执行"。收口放在唯一入口，不在各调用方重复判断；`cli.js` 另加 `parseExpect()` 把命令行形态说清楚（非法 JSON、非数组、缺参都是退出码 2）。
+- `.claude/workflows/pc-optimize.js` 不再自证：原来默认 `dryRun=false`、自己从预演拼 `expect`、再用模板把 `--confirm <级别短语>` 填进要执行的命令，整条"逐字确认"链上没有任何人。现在必须由调用方把级别短语与该 `expect` 清单一起回传（`args.confirm` + `args.expect`），不满足就停在预演并返回可直接核对的 `howToExecute`。
+- `.claude/workflows/pc-audit.js` 的 `args.phases` 改为按 7 个阶段名白名单校验后才拼进给 agent 执行的命令行（原样字符串可越出 `--phases` 语义，既能注入命令也能捎带 `--elevated-reliability`）；`scanId` 增加 `^\d{8}-\d{6}$` 形态校验后才用于拼文件路径。
+- `--elevated-reliability` 的确认改由编排层把守：`runScan({ elevatedReliability: true })` 必须同时给出 `elevatedConfirm`，否则抛 `CONFIRM_MISMATCH`。此前短语只在 CLI 与服务端各校验一遍，任何其它调用方直接 `runScan` 就能弹出 UAC。短语常量 `ELEVATED_CONFIRM` 现在唯一定义在 `scan.js`，两个入口改为引用它；拒绝发生在复扫之前，不产生任何 run 或 history。
+- `createPlan` 现在拒绝为"变更型但没有确认短语定义"的动作生成计划（`NO_CONFIRM_PHRASE`）。此前是否需要确认完全取决于每个 def 自己有没有写 `confirm`，属 fail-open 默认值。当前 25 个动作里 15 个变更型全部带短语，已用回归测试钉住。
+- `server.js` 的"是否变更型"改由动作目录的 `kind` 推导（与 `src/actions/index.js` 的 `NON_MUTATING_KINDS` 同一口径），不再用 id 前缀另推一遍；两套定义漂移会让新动作绕过界面互斥提示。
+
+**保护闸门**
+
+- `pathguard.isSecretStore()` 新增末段与目录段匹配：原标记全部要求尾随分隔符（`\credentials\`），因此"受保护名正好是最后一段"的路径不受保护。用生产入口 `assertMutable(真实 config + 最新 scan)` 实测，修复前 `%APPDATA%\.aws`、`%APPDATA%\.aws\credentials`、Firefox `logins.json` 都返回 MUTABLE-OK，现均为不可豁免的 `secret` 拒绝。
+- `protected_system_store` 里 `windows\logs\` 那条分支此前**永远不可达**（`norm()` 已折叠分隔符并去尾），实测 `%LOCALAPPDATA%\Microsoft\Windows\Logs` 与 `\Logs\etl` 都 MISS，等于该目录树从未被这条规则拦住；现改为可达形态并补 `microsoft\windows\edp`。
+- `guard.processesUnder()` / `findLockers()` 新增 `conclusive`：普通用户读不到提权进程的程序路径，这些进程可能正从目标目录运行；抽样占用检查也只覆盖前 500 个高优先级文件。动作层据此把"没有进程在运行 / 没有文件被占用"降级成一条**非阻断警告**，不再把"看不见"说成"没有"。
+- `staticCheck()` 在 WSL 发行版数据目录无法确认时（`devenv` 读不到 Lxss 登记 → `basePath` 全空）对 WSL 形态路径给出不可豁免的 `wslUnconfirmed` 命中；此前 `if (!dd.basePath) continue` 会让这条保护静默消失且不留痕迹。`config.protectedPaths` 仍覆盖两个常见位置，所以影响面限于非默认安装路径。
+- `assertInvalidGitMarker()` 不再用中文理由文本判定"末段就是 .git 标记本身"，改读 `staticCheck` 命中上的结构化 `atMarker`。
+- 隔离容器落点：`CM_QUARANTINE_ROOT` 覆盖必须是本地盘符路径且不得落在系统目录，否则回退盘符根并显式提示；跨卷移动仍由 `assertSameVolume` 拒绝，并补了回归用例。
+
+**采集层**
+
+- `git.js` 不再把仓库自述的 worktree 路径当作可信输入：UNC 与 `\\?\` 形态一律不 lstat/realpath/rev-parse/measure（登记 `\\attacker\share` 可让"只读巡检"向外发起 SMB 认证，属 NTLM 外泄面）。本地越界路径仍然只读跟随并标 `outsideRoots`——保护闸门依赖完整 worktree 清单，把它降级为"不跟随"会削弱保护而非加强。同时修回一处改动引入的回归：`exists` 因解构顺序被从落盘条目里丢弃。
+- `devenv.js` 的 Lxss 步骤改为区分"键不存在"与"访问被拒"，并在有发行版清单却读不到任何 `BasePath` 时记覆盖限制、置 `distrosUnconfirmed`。
+- `processes.js`：勿动名单改用**脱敏与截断之前**的原始串匹配，并把 `runKey.command`、`scheduledTask.actions` 一并纳入（此前只按名字匹配，命令里带标识的自启项进不了勿动清单）。`_sys-helpers.redactSecrets()` 扩到短标志（`-p`）、`NAME=value` 环境变量式赋值与 `X-Api-Key/Authorization` 请求头形态，且实测不误伤本机四类真实启动项。README 相应改写边界描述：运行中进程的命令行确实不落盘，但自启项与计划任务自身的带参数命令行是巡检证据，脱敏是黑名单式、仍可能残留。
+- `agents.js` 执行 `--version` 前校验入口来源：入口或其解析出的包装目标必须落在已知安装基内（判定用"目标"而非"shim 文件本身"，否则会误伤 `%LOCALAPPDATA%\Programs` 这类桌面捆绑安装，实测 dsh 用例即如此）。坏包装、无扩展名入口、来源未验证都显式记为未执行并给出原因，不再折叠成"版本未知、状态 ok"。
+- `agents.js` 配置不完整（`version-center` 缺 `root`）不再让异常穿透整个 agents 阶段；`scanNodeModules` 的 `truncated/denied` 与 `Test-Path` 拒绝访问都改为三态或显式限制，未知不再等于"未安装"。
+- 物理盘关联改在 PowerShell 侧成对输出（`Get-PhysicalDisk | Get-Disk`）：此前用 `Get-Disk.Number` 去查由 `Get-PhysicalDisk.DeviceId` 建的表，两个命名空间在 Storage Spaces / 多命名空间 NVMe 下会错位，可能把 A 盘的介质类型与 SMART 计数安到 B 盘；配不上时置未知并记限制。SMART 计数字段按位宽过滤 65535 / 4294967295 哨兵，避免"温度 65535℃"这类假高危。
+- 第三方 CLI 的版本查询不再以本仓库根当 cwd（改为工具自己的 `.tmp`）——任何在当前目录留痕的 CLI 都会污染巡检仓库。
+- `incremental.js` 的卷静默谓词补一道廉价的 `lstat` 时间戳校验，堵住"同卷等量删写导致净差过小、陈旧测量冒充最新"；`fsmeasure` 的默认值缓存改按 config mtime 失效。`scripts/start.ps1` 把日志目录定义提到最前（原来配置读取失败时 `Show-Failure` 因 `$logDir` 为空而二次抛错，最需要留痕的场景反而写不出日志），并校验 `windowSize` 与端口形态。
+
+**判断与报告**
+
+- 规则层的进程占用判定此前**永不触发**：目录声明 `chrome/codex/node`，采集到的是 `chrome.exe/codex.exe`，精确比较下 8 条规则全部不匹配，`codex-cache` 在 Codex 正在运行时判 `ready`。两侧改走 `util.procBase()` 归一（取 basename、去 `.exe/.cmd/.bat/.com`、小写），端到端跑 `node src/cli.js rules` 现在如实给出 `blocked｜进程占用：codex`。
+- `assess` 的候选粒度与统计口径对齐：带 `minAgeDays/filePatterns` 的规则不再裸报"整目录可清"，明确写出"统计与候选只覆盖匹配子集"；`user-temp` 等整目录处置改走 `cacheContainer`，与 `pathguard` 的"临时目录本身不可当容器删"不再互相矛盾；遍历加目录访问数上限，超限如实标下界。`guardKindFor` 的永不命中分支与失实注释删除；`npm-cache` 规则收紧到 `_cacache`（契约里 `_npx` 是 B 级）。
+- `diskPolicy.lines()` 不再用 `Number(x) || 0`：键缺失、`null`、`"abc"` 都会把告警线变成 0 从而**静默关闭整条磁盘告警**，现在回退默认并产出 `notes`（`Number(null) === 0` 这类"没设值被当成显式设 0"的形态单独排除）。恢复系数强制 `>= 1`，此前 `0.5` 会让刚触发的告警下一轮立即解除，把迟滞反转成抖动放大器。告警级别随程度升级（跌破告警线一半升 high），`held` 文案的"或"改为与实现一致的"且"。
+- 未采集不再渲染成正面结论：`diskFacts` 收集容量不全的卷并产出一条发现（"未判定不等于没有压力"）；入口治理建议的 rationale 补"磁盘状态本次未采集"分支（此前 `facts.disk === null` 时断言"磁盘目前足够宽裕"）。
+- 报告：空间未测时不再输出"合计至少 0.00 GiB"而是"合计大小未知"；`Process Explorer / WizTree` 等行改用三态渲染，不再把未采集说成"待批准后补充（即未安装）"；报告与交接说明现在打印来源 trigger，`autofix-rescan` 的复扫不再声称"本轮没有执行任何修复"；本机硬编码的"先扫 C:，再看 E:、J:"改为按本次卷清单生成。
+- 留痕：被取消的巡检写入 `aborted` 标记且不再追加 `history.jsonl`；`pruneRuns` 先收集被引用集合（历史行、执行记录的 `scanId`/`plan.scanId`/参数、修复项的复扫 id）再删除——此前它删掉过被执行记录引用的 run。`history.renderTrend` 对缺 `findings` 的旧行不再抛栈让整个 `trend` 命令失效，追加写补末行换行校验。
+- `scan`/`fix` 的 `--phases` 在 CLI 侧按阶段白名单校验（服务端早已有），手误不再产出一条全部"沿用上次"的伪巡检。
+
+**动作层测量口径**
+
+- `cacheDef.verify()` 不再把"读不到"当成"已清空"：根 `lstat` 抛非 ENOENT 时判为无法确认（此前直接算成功并报告"目录已不存在"）；释放量只在遍历完整且无拒绝访问时给数，否则 `freedBytes: null` 并说明是下界；非 strict 的 prune 那条恒真检查改为信息项，不再冒充核验。`_measure.walk()` 的 `denied > 0` 现在使 `complete = false`。
+- `path.user-clean` 补上一条真实半成品状态：脚本在 `SetValue` 之后还要 `Add-Type` 与广播，二者报错会让整次调用判为失败、不登记 undo，而注册表其实已经改过。现在广播失败在脚本内被吸收并回传 `broadcast`，Node 侧失败时回读现场，已生效就照常登记回滚依据（新回归用例覆盖"写入成功但收尾报错"这条路径）。
+- 安装类核验里"程序位于配置的位置"改为如实的信息项；`cacheDef.available` 区分"未测得"与"测得 0"；用户 PATH 末尾多余分号的去除进入计划影响说明，使逐字确认清单与真实改动一致。
+
+**空间采集**
+
+- 目标根本身是 junction 时不再把它的每个分项写成"该子项不存在、已知为 0"（补救此前发生在分项循环之后）。
+- A/B 级账面区分"已知/下界/未知"，一个单元都没测成时区块新鲜度为 `unknown` 而不是 `measured`；不存在的路径不再进入占用检查从而产出"占用状态未知"的假发现；下界数字改用向下取整，避免"至少 X"被四舍五入抬高。
+- 复用结果补 `reusedFrom`，使 `autofix` 的"拒绝把复用当核验"在整块复用时也成立。
+
+**前端**
+
+- markdown 与巡检数据里的链接在**渲染时**就限定 `http(s)`，非该形态按纯文本渲染：原全局 click 兜底只处理左键，中键、拖拽、右键复制仍能触发 `file://`。
+- 任务结束路径改回 `updatePhaseLabel()`，取消勾选全部阶段后不再让"重新巡检"重新可点（那会以 `phases: []` 静默发起全量）；`runQuick` 补与抽屉动作的互斥。无法机器核验的检查项渲染为中性态而非绿色通过；清理未使用的图标与样式；`PURGEABLE` 的本地副本注明来源真源。
+
+**测试与验证**
+
+- 新增 `tests/review-fixes.test.js`，把此前"实现有、断言无"的不变量钉住：Git 调用实参含 `--no-optional-locks` 与中和项、服务 `listen` 第二参数是 `127.0.0.1`、worktree 形态闸门、跨卷隔离拒绝、凭据末段命中且不可 `allow` 豁免、`Windows\Logs` 可达、脱敏覆盖面与不误伤、进程名归一、阈值不静默与迟滞方向、变更型动作必须有确认短语、kind 与 id 前缀不漂移、`configHash` 必须覆盖全部影响空间测量的配置面、15 个 `StartupSource` 枚举名改在测试里独立钉住（不再取自被测模块常量）、提权路径两个 SHA-256 失配分支都必须拒绝启动 UAC、`runScan` 缺提权确认短语时拒绝且不留产物、`/api/actions` 的 `purgeable` 与动作目录 `PURGEABLE` 一致。`tests/repair-actions.test.js` 补"写入生效但收尾失败仍登记 undo"一例。
+- 为可测性开两个注入缝：`util.git(dir, args, { run })` 与 `elevated.runElevated({ fsx })`，默认行为完全不变，只为断言实参与模拟校验失配。
+- 永久删除入口改为由动作目录下发（`PURGEABLE` 导出 → `describe()` 的 `purgeable` 字段），前端优先用该字段、仅在动作元数据未加载时退回本地兜底清单；两处各抄一份 id 清单的漂移隐患消除。
+- `processes.js`：`isAdmin` 查询失败（未知）时也给覆盖限制，不再只在"确认非管理员"时提示；计划任务查询失败时收尾进度文案显示"本次未知"而不是"0 个"。
+- 修正两处自证式测试：`rules.test.js` 的 `|| true` 永真断言改为真断言；`isSecretStore(cookies.sqlite)` 的期望从旧的不安全行为（`false`）改为 `true`。
+- 文档同步：`README.md` 安全边界重写（提权确认、启动项命令行落盘口径、只强杀自家派生进程、Agent 版本查询会执行 PATH 入口及其安装基校验、一键修复必须带预演清单、`pc-optimize` 默认只预演）；`docs/CONTRACT.md` 修正不存在的 `events.days` 配置键（实为固定 `EVENT_DAYS=7`）、补 `fix` 退出码与 `--expect` 必填口径、新增"3.2 新增字段与口径"一节；`docs/upgrade-3.0.md` 里会漂移的行号引用改为按接口定位。版本号升至 3.2.0。
+- `node --test "tests/*.test.js"` 267/267 通过，0 失败 0 跳过；全部 65 个 JS 文件 `node --check` 通过；`node src/cli.js rules` 在真实数据上端到端复跑；`node src/cli.js fix --level safe --confirm …`（缺 `--expect`）实测退出码 2 且不产生任何 run 或 history。
+
+**审阅中证伪、因此未改的 4 条**：`reliability.ps1` 的单元素数组序列化（实测 pwsh 7 的 `-InputObject` 仍输出 `[{"a":1}]`）；"junction 被 `lstat` 当目录导致越界计数"（实测 `C:\Documents and Settings` 报 `isSymbolicLink=true`，`assess` 已正确跳过并记限制）；"8.3 短名可绕过 `ruleVetoes`"（`assertMutable` 对给定路径与 `realOf()` 真实路径双跑 `staticCheck`，执行闸门不受影响）；"隔离构建目录所在仓库未被拦"（`staticCheck` 有意只拦"吞掉整个仓库"，子目录由 `build.quarantine` 自己的"未被跟踪 + 已忽略"实测证明兜住，属设计而非漏判）。
+
+
+
 ## 3.1.0（2026-10-18）
 
 新增只读规则层 `src/rules/`，把对 Mole 0.14.0 的静态逆向结论落成可复用的判定与目录（分析报告与数据见 `E:\cc\Mole`）。

@@ -2,6 +2,8 @@
 // agents 采集器：CLI Agent 的 PATH 入口、包装器目标、版本与多份安装；extraCommands；Codex 桌面后端；
 // 桌面应用；管理工具；PATH 目录。严格只读：只读目录项、包装器文本、package.json、注册表与 Appx 登记，
 // 外部命令只有 `--version` 与一次 PowerShell 7 查询。
+// --version 之前还有一道来源校验（entryTrust）：入口必须落在已知安装基内，否则不执行、只记缺口——
+// PATH 被前置投毒时，"只读巡检"也不该替攻击者执行程序。
 
 const fsp = require('fs').promises;
 const os = require('os');
@@ -37,6 +39,53 @@ function defaultBases(env = process.env) {
     home,
     codexBackends: W.join(la, 'OpenAI', 'Codex', 'bin'),
   };
+}
+
+// ---------- 执行入口的来源校验 ----------
+
+/**
+ * 本工具唯一会「跑外部程序」的地方是 --version。PATH 被前置投毒一个 claude.cmd 时，
+ * 直接执行等于用用户令牌运行任意程序，所以只允许执行落在已知安装基内的入口。
+ * 口径与 _agents-lib.detectManager 一致：npm/pnpm 前缀、standalone、Programs 系、Codex 后端目录，
+ * 以及用户目录下的点目录（<home>\<.某安装>\…，原生安装位置）。其余一律不执行。
+ */
+function knownBases(bases) {
+  const out = [];
+  const push = (label, dir) => { if (typeof dir === 'string' && dir) out.push({ label, dir }); };
+  push('npm 全局前缀', bases && bases.npm);
+  push('pnpm 前缀', bases && bases.pnpm);
+  push('Codex 桌面后端目录', bases && bases.codexBackends);
+  for (const dir of (bases && bases.standalone) || []) push('独立安装目录', dir);
+  for (const dir of (bases && bases.programs) || []) push('程序安装目录', dir);
+  return out;
+}
+
+function entryTrust(res, bases) {
+  // 真正被执行的是解析后的目标：shim 本身往往只是转发（`%LOCALAPPDATA%\Programs\...` 里的桌面 exe）。
+  // 所以判定顺序是「入口在已知基内」或「包装目标存在且在已知基内」；两者都不成立才算来源未验证。
+  const cands = [];
+  if (res && typeof res.path === 'string' && res.path.trim()) cands.push(res.path);
+  if (res && res.kind === 'wrapper' && res.targetExists === true && typeof res.wrapperTarget === 'string' && res.wrapperTarget.trim()) {
+    cands.push(res.wrapperTarget);
+  }
+  if (!cands.length) return { ok: false, reason: '入口路径无效' };
+  for (const p of cands) {
+    for (const b of knownBases(bases)) {
+      try { if (U.isInside(b.dir, p)) return { ok: true, via: b.label }; } catch { /* 比不出来的基跳过 */ }
+    }
+  }
+  const home = bases && bases.home;
+  if (typeof home === 'string' && home) {
+    for (const p of cands) {
+      try {
+        if (U.isInside(home, p)) {
+          const rel = W.relative(W.normalize(home), W.normalize(p)).replace(/\//g, '\\');
+          if (/^[^\\]+\\.[^\\]+(?:\\|$)/.test(rel)) return { ok: true, via: '用户目录下的点目录安装' };
+        }
+      } catch { /* 按未命中处理 */ }
+    }
+  }
+  return { ok: false, reason: `入口 ${res.path} 与其包装目标都不在已知安装基（npm/pnpm 前缀、独立安装、Programs、Codex 后端目录、用户目录点目录）内` };
 }
 
 // ---------- 真实依赖（仅 run() 使用；测试注入桩） ----------
@@ -79,24 +128,39 @@ try {
     [pscustomobject]@{ name = [string]$_.Name; version = [string]$_.Version; location = [string]$_.InstallLocation; publisher = [string]$_.Publisher }
   })
 } catch { $res.errors.appx = $_.Exception.Message; $res.appx = @() }
+# Test-Path 对「访问被拒」也返回 false，会把权限问题塌成「文件不存在」。
+# 这里用 Get-Item 的异常类型分三态：present=true 读到、present=false 确认不存在、present=null 不知道。
 $res.exes = @(foreach ($p in @($in.exes)) {
-  if (Test-Path -LiteralPath $p -PathType Leaf) {
-    try {
-      $vi = (Get-Item -LiteralPath $p -ErrorAction Stop).VersionInfo
-      [pscustomobject]@{ path = $p; productVersion = [string]$vi.ProductVersion; fileVersion = [string]$vi.FileVersion; company = [string]$vi.CompanyName }
-    } catch { [pscustomobject]@{ path = $p; error = $_.Exception.Message } }
+  $item = $null
+  try {
+    $item = Get-Item -LiteralPath $p -ErrorAction Stop
+  } catch {
+    $notFound = ($_.CategoryInfo.Reason -eq 'ObjectNotFound') -or ($_.Exception -is [Management.Automation.ItemNotFoundException])
+    if ($notFound) { [pscustomobject]@{ path = $p; present = $false } }
+    else { [pscustomobject]@{ path = $p; present = $null; error = $_.Exception.GetType().Name } }
+    continue
   }
+  try {
+    $vi = $item.VersionInfo
+    [pscustomobject]@{ path = $p; present = $true; productVersion = [string]$vi.ProductVersion; fileVersion = [string]$vi.FileVersion; company = [string]$vi.CompanyName }
+  } catch { [pscustomobject]@{ path = $p; present = $null; error = "VersionInfo: $($_.Exception.GetType().Name)" } }
 })
 $wsh = $null
 try { $wsh = New-Object -ComObject WScript.Shell } catch { $res.errors.wsh = $_.Exception.Message }
+# 与 $res.exes 同理：Test-Path 把「访问被拒」也说成不存在，快捷方式同样分三态（true/false/null）。
 function Read-Lnk([string]$p) {
-  $o = [ordered]@{ path = $p; exists = $false; target = $null; workingDirectory = $null }
-  if (Test-Path -LiteralPath $p -PathType Leaf) {
-    $o.exists = $true
-    if ($wsh) {
-      try { $l = $wsh.CreateShortcut($p); $o.target = [string]$l.TargetPath; $o.workingDirectory = [string]$l.WorkingDirectory }
-      catch { $o.error = $_.Exception.Message }
-    }
+  $o = [ordered]@{ path = $p; exists = $null; target = $null; workingDirectory = $null }
+  $item = $null
+  try { $item = Get-Item -LiteralPath $p -ErrorAction Stop }
+  catch {
+    $notFound = ($_.CategoryInfo.Reason -eq 'ObjectNotFound') -or ($_.Exception -is [Management.Automation.ItemNotFoundException])
+    if ($notFound) { $o.exists = $false } else { $o.exists = $null; $o.error = $_.Exception.GetType().Name }
+  }
+  if ($item -and -not $item.PSIsContainer) { $o.exists = $true }
+  elseif ($item) { $o.exists = $false }
+  if ($o.exists -eq $true -and $wsh) {
+    try { $l = $wsh.CreateShortcut($p); $o.target = [string]$l.TargetPath; $o.workingDirectory = [string]$l.WorkingDirectory }
+    catch { $o.error = $_.Exception.GetType().Name }
   }
   [pscustomobject]$o
 }
@@ -148,7 +212,7 @@ function makeRunVersion(ctx, childEnv) {
       else if (res.ext === '.ps1') {
         command = `& '${res.path}' --version`;
         r = await U.pwsh(`& '${res.path.replace(/'/g, "''")}' --version`, opts);
-      } else return { attempted: false, skipReason: `不执行扩展名为 ${res.ext || '（无）'} 的入口` };
+      } else return { attempted: false, skipReason: `扩展名「${res.ext || '无'}」的入口本工具不执行（无法确定它由哪个解释器接管，交给解释器执行等于跑任意代码）` };
     } catch (e) {
       ctx.addEvidence(label, null, { command, note: e.message });
       return { attempted: true, ok: false, code: null, timedOut: false, error: e.message, version: null };
@@ -164,7 +228,12 @@ function makeRunVersion(ctx, childEnv) {
 
 // ---------- 包索引（npm / pnpm 全局） ----------
 
-async function scanNodeModules(nm, meta, out, limitFs) {
+/**
+ * 扫一个 node_modules。返回值必须被调用方接住：
+ * 'absent' 目录确实不存在、'denied' 读不了（未知，不是「没有包」）、'ok' 正常、'truncated' 达到每根上限（下界）。
+ * stats.scopeDenied 记 @scope 子目录列不出来的次数（同样是未知，不能当成「该作用域没有包」）。
+ */
+async function scanNodeModules(nm, meta, out, limitFs, stats = { scopeDenied: 0 }) {
   let ents;
   try { ents = await fsp.readdir(nm, { withFileTypes: true }); } catch (e) {
     return e.code === 'ENOENT' ? 'absent' : 'denied';
@@ -175,7 +244,7 @@ async function scanNodeModules(nm, meta, out, limitFs) {
     const p = W.join(nm, e.name);
     if (e.name.startsWith('@')) {
       let sub = [];
-      try { sub = await fsp.readdir(p); } catch { /* 跳过 */ }
+      try { sub = await fsp.readdir(p); } catch { stats.scopeDenied++; }
       for (const s of sub) if (!s.startsWith('.')) dirs.push(W.join(p, s));
     } else dirs.push(p);
     if (dirs.length >= MAX_PKGS_PER_ROOT) break;
@@ -196,28 +265,34 @@ async function scanNodeModules(nm, meta, out, limitFs) {
 async function buildPackageIndex(bases, limitFs, ctx) {
   const out = [];
   const notes = [];
+  const scanStats = { scopeDenied: 0 };
+  // 每个调用点都要接住返回状态：'denied'/'truncated' 都只能记成缺口，不能当成「这里没有包」。
+  const scan = async (nm, meta) => {
+    const st = await scanNodeModules(nm, meta, out, limitFs, scanStats);
+    if (st === 'denied') notes.push(`${nm} 无法读取，其中的包未纳入`);
+    else if (st === 'truncated') notes.push(`${nm} 的包目录超过 ${MAX_PKGS_PER_ROOT} 个，只收录前 ${MAX_PKGS_PER_ROOT} 个（索引是下界）`);
+    return st;
+  };
   // npm 全局（默认 prefix）
-  const st = await scanNodeModules(W.join(bases.npm, 'node_modules'), { manager: 'npm', npmPrefix: null }, out, limitFs);
-  if (st === 'denied') notes.push(`${bases.npm}\\node_modules 无法读取`);
+  await scan(W.join(bases.npm, 'node_modules'), { manager: 'npm', npmPrefix: null });
   // pnpm 管理的 node.exe 所在目录会被 npm 当作全局 prefix：<pnpm>\bin\node_modules（以及旧版 <pnpm>\node_modules）。
   // 这些是 npm 装的（只能用 npm uninstall -g --prefix 移除），不是 pnpm 全局包，按 npm + prefix 记录。
   for (const prefix of [W.join(bases.pnpm, 'bin'), bases.pnpm]) {
-    const s = await scanNodeModules(W.join(prefix, 'node_modules'), { manager: 'npm', npmPrefix: prefix }, out, limitFs);
-    if (s === 'denied') notes.push(`${prefix}\\node_modules 无法读取`);
+    await scan(W.join(prefix, 'node_modules'), { manager: 'npm', npmPrefix: prefix });
   }
   // pnpm 全局：<pnpm>\global\<v>\node_modules（旧布局）与 <pnpm>\global\<v>\<id>\node_modules（pnpm 11 每包隔离）
   const g = W.join(bases.pnpm, 'global');
   let versions = [];
   try { versions = await fsp.readdir(g, { withFileTypes: true }); } catch (e) {
-    if (e.code !== 'ENOENT') notes.push(`${g} 无法读取`);
+    if (e.code !== 'ENOENT') notes.push(`${g} 无法读取，pnpm 全局包未纳入`);
   }
-  let visited = 0, truncated = false;
+  let visited = 0, truncated = false, idDirsDenied = 0;
   for (const v of versions) {
     if (!(v.isDirectory() || v.isSymbolicLink())) continue;
     const vp = W.join(g, v.name);
-    await scanNodeModules(W.join(vp, 'node_modules'), { manager: 'pnpm', npmPrefix: null }, out, limitFs);
+    await scan(W.join(vp, 'node_modules'), { manager: 'pnpm', npmPrefix: null });
     let ids = [];
-    try { ids = await fsp.readdir(vp, { withFileTypes: true }); } catch { continue; }
+    try { ids = await fsp.readdir(vp, { withFileTypes: true }); } catch { idDirsDenied++; continue; }
     // 实目录在前、哈希别名链接在后，去重时保留可读的实目录路径
     ids = ids.filter(e => e.name !== 'node_modules' && (e.isDirectory() || e.isSymbolicLink()))
       .sort((a, b) => Number(a.isSymbolicLink()) - Number(b.isSymbolicLink()) || a.name.localeCompare(b.name));
@@ -230,10 +305,12 @@ async function buildPackageIndex(bases, limitFs, ctx) {
       if (seenReal.has(real)) continue;
       seenReal.add(real);
       visited++;
-      await scanNodeModules(W.join(idPath, 'node_modules'), { manager: 'pnpm', npmPrefix: null }, out, limitFs);
+      await scan(W.join(idPath, 'node_modules'), { manager: 'pnpm', npmPrefix: null });
     }
   }
   if (truncated) notes.push(`pnpm 全局目录超过 ${MAX_PNPM_GLOBAL_DIRS} 个，只检查了前 ${MAX_PNPM_GLOBAL_DIRS} 个（结果为下界）`);
+  if (idDirsDenied) notes.push(`${idDirsDenied} 个 pnpm 全局版本目录列不出子项，其中的包未纳入`);
+  if (scanStats.scopeDenied) notes.push(`${scanStats.scopeDenied} 个 @scope 目录列不出来，这些作用域里的包未纳入`);
   for (const n of notes) ctx.addLimit(`包安装索引：${n}`);
   return out;
 }
@@ -287,10 +364,19 @@ async function collect(d) {
   async function enrich(r) {
     const m = { pkgDir: null, pkgFound: false, pkgDirMissing: false };
     meta.set(r, m);
+    r.readState = null;    // 内部字段（不进 publicResolution/契约）：native|unreadable|unparsed|parsed
+    r.error = null;
     if (r.kind !== 'native' && L.PARSABLE_EXT.has(r.ext)) {
       const w = await L.resolveWrapper(r.path, env);
-      r.wrapperTarget = w.target;
-      r.targetExists = w.target ? w.exists : null;
+      r.readState = w.readState || null;
+      r.error = w.error || null;
+      if (w.readState === 'native') {
+        // 内容是二进制：这是以无扩展名发布的原生入口，不是坏包装，也不能因为解析不出目标就从安装清单里消失。
+        r.kind = 'native';
+      } else {
+        r.wrapperTarget = w.target;
+        r.targetExists = w.target ? w.exists : null;
+      }
     }
     const base = r.wrapperTarget || (r.kind === 'native' ? r.path : null);
     if (base && (r.kind !== 'native' || /\\node_modules\\/i.test(base))) {
@@ -357,12 +443,20 @@ async function collect(d) {
   // 4. 并行：--version、Codex 桌面后端、一次 pwsh 盘点
   ctx.progress(35, '查询 CLI 版本与安装登记');
   const aborted = () => ctx.aborted();
+  const untrusted = [];      // 来源未验证、因此拒绝执行的入口（PATH 投毒防线）
   const execJobs = agents.map(a => {
     const { shells } = resolved.get(lower(a.command));
     const primaryRes = shells.cmd || shells.pwsh || null;
     if (!primaryRes || a.execVersion === false) return Promise.resolve({ attempted: false });
-    if (primaryRes.kind === 'wrapper' && primaryRes.targetExists === false) return Promise.resolve({ attempted: false, skipReason: 'broken' });
-    return limitExec(() => (aborted() ? { attempted: false, skipReason: 'aborted' } : d.runVersion(primaryRes, `${a.id} --version`)));
+    if (primaryRes.kind === 'wrapper' && primaryRes.targetExists === false) {
+      return Promise.resolve({ attempted: false, skipReason: '包装器指向的目标已不存在（坏包装）' });
+    }
+    const trust = entryTrust(primaryRes, bases);
+    if (!trust.ok) {
+      untrusted.push({ name: a.name || a.id, path: primaryRes.path });
+      return Promise.resolve({ attempted: false, skipReason: `入口来源未验证：${trust.reason}` });
+    }
+    return limitExec(() => (aborted() ? { attempted: false, skipReason: '巡检被取消' } : d.runVersion(primaryRes, `${a.id} --version`)));
   });
 
   const backendsJob = (async () => {
@@ -380,26 +474,54 @@ async function collect(d) {
     }
     const latest = found.length ? Math.max(...found.map(f => f.mtimeMs)) : null;
     return Promise.all(found.map(f => limitExec(async () => {
+      // 后端 exe 按构造应位于 Codex 后端目录内，仍走同一道来源校验，不给自己开例外。
+      const trust = entryTrust({ path: f.path }, bases);
+      if (!trust.ok) {
+        ctx.addLimit(`Codex 桌面后端 ${f.path} 的来源未验证（${trust.reason}），未执行 --version，版本记未知`);
+        return { path: f.path, version: null, isLatest: f.mtimeMs === latest };
+      }
       const v = aborted() ? { attempted: false } : await d.runVersion({ path: f.path, ext: '.exe' }, 'Codex 桌面后端 --version');
       return { path: f.path, version: v.ok ? v.version : null, isLatest: f.mtimeMs === latest };
     })));
   })();
 
-  const vc = (config.managementTools || []).find(t => t.kind === 'version-center');
+  // 配置不完整不能让整段 agents 阶段崩掉：单项校验不过就记 error 跳过该项，已采结果保留。
+  const tools = [];
+  for (const t of (config.managementTools || [])) {
+    if (t && t.kind === 'version-center' && (typeof t.root !== 'string' || !t.root.trim())) {
+      ctx.addError(`management-tool:${t.id || '未命名'}`, "kind:'version-center' 的配置缺少 root，已跳过该项");
+      continue;
+    }
+    tools.push(t);
+  }
+  if (tools.length !== (config.managementTools || []).length) {
+    ctx.addLimit('有管理工具配置不完整被跳过：报告中不会给出它的结论，缺项不代表未安装');
+  }
+
+  const vc = tools.find(t => t.kind === 'version-center');
   let vcPort = null, vcPortSource = null;
   if (vc) {
     const root = U.expandPath(vc.root);
     let text = null;
-    try { text = await fsp.readFile(W.join(root, 'server.js'), 'utf8'); } catch { /* 用默认端口 */ }
+    // 限 64KB（与包装器同一口径），且把「读不到」与「读到了但不是这份文件」分开：缺 server.js 只按默认端口，不编造。
+    let readIssue = null;
+    try {
+      const r = await L.readText(W.join(root, 'server.js'));
+      if (r.binary) readIssue = 'server.js 是二进制，无法解析端口';
+      else if (r.error) { if (r.error !== 'ENOENT') readIssue = `server.js 读不到（${r.error}）`; }
+      else { text = r.text; if (r.truncated) readIssue = `server.js 超过 ${64 * 1024} 字节，只读了前 64KB`; }
+    } catch (e) { readIssue = `server.js 读取失败：${e.message}`; }
     vcPort = L.parsePort(text);
     vcPortSource = vcPort ? 'server.js' : 'default';
     if (!vcPort) vcPort = Number(vc.defaultPort) || null;
+    if (readIssue) {
+      ctx.addLimit(`版本中心端口：${readIssue}，改用配置默认值 ${vcPort == null ? '（未配置）' : vcPort} 探测监听；监听结论按该端口给出，换端口则不代表未运行`);
+    }
   }
   const exeList = [];
-  for (const a of [...(config.desktopApps || []), ...(config.managementTools || [])]) {
+  for (const a of [...(config.desktopApps || []), ...tools]) {
     for (const e of a.exe || []) exeList.push(U.expandPath(e));
   }
-  const tools = config.managementTools || [];
   const invReq = {
     exes: [...new Set(exeList)],
     shortcuts: tools.filter(t => t.shortcut).map(t => U.expandPath(t.shortcut)),
@@ -431,6 +553,7 @@ async function collect(d) {
       resolutions: resolutions.map(publicResolution),
       primary: primaryRes ? primaryRes.path : null,
       version, versionSource, exitCode: exec.attempted && typeof exec.code === 'number' ? exec.code : null,
+      execSkipReason: exec.skipReason || null,
       status, issues,
       installs: installs.map(x => ({
         manager: x.manager, packageName: x.packageName, version: x.version, root: x.root, onPath: x.onPath,
@@ -440,6 +563,14 @@ async function collect(d) {
   }
   const noExec = agents.filter(a => a.execVersion === false).map(a => a.name || a.id);
   if (noExec.length) ctx.addLimit(`${noExec.join('、')} 按配置不执行 --version，版本取自包元数据，未启动实际会话`);
+  if (untrusted.length) {
+    ctx.addLimit(`${untrusted.map(u => `${u.name}（${u.path}）`).join('、')} 的首选入口来源未验证，本工具没有执行它的 --version：`
+      + '入口不在已知安装基内时执行等于替 PATH 里可能被前置投毒的程序运行代码，与只读巡检的承诺不符；这些 Agent 的版本只按包元数据给出，否则记未知');
+  }
+  const skipped = cli.filter(c => c.execSkipReason && c.execSkipReason.indexOf('来源未验证') < 0);
+  if (skipped.length) {
+    ctx.addLimit(`${skipped.map(c => `${c.name}（${c.execSkipReason}）`).join('、')} 未执行 --version，版本取自包元数据或记为未知，不是「未安装」`);
+  }
   if (execResults.some(e => e.attempted)) {
     ctx.addLimit('对首选入口执行 --version 时，个别 CLI 可能自行写缓存或检查更新（属于应用自身行为，本工具不写入）');
   }
@@ -478,7 +609,7 @@ async function collect(d) {
   if (registryNamed.length) {
     ctx.addLimit(`${registryNamed.join('、')} 的版本取自 Windows 安装登记（卸载项）；这类产品经启动器跳转内部版本目录，不以启动器文件版本代表应用版本`);
   }
-  const managementTools = await Promise.all(tools.map(t => toolEntry(t, look, { port: vcPort, portSource: vcPortSource })));
+  const managementTools = await Promise.all(tools.map(t => toolEntry(t, look, { port: vcPort, portSource: vcPortSource }, ctx)));
   ctx.addLimit('安装来源按本机安装布局、包元数据或 Windows 登记判断，不代表已验证下载来源和签名');
 
   ctx.progress(100, '完成');
@@ -558,7 +689,7 @@ async function computeInstalls(agent, resolutions, primaryRes, version, pkgIndex
 function buildLookup(inv) {
   const data = inv || {};
   return {
-    ok: !!inv,
+    // 原先带一个 look.ok 字段但全仓没有消费方，盘点失败的口径由 collect() 的 addError/addLimit 负责，这里不再重复保存。
     uninstall: (data.uninstall || []).map(L.normalizeUninstall),
     appx: (data.appx || []).map(p => ({ ...p, exePath: null, publisherDisplayName: null })),
     exes: new Map((data.exes || []).filter(e => e && e.path).map(e => [L.normKey(e.path), e])),
@@ -586,13 +717,26 @@ async function loadManifests(look, config, limitFs) {
   })));
 }
 
+/**
+ * exe 文件版本的三态判定（旧实现把「访问被拒」「盘点没覆盖」和「确实不存在」都塌成 found:false，报告会说成未安装）：
+ *   hit     读到版本信息；
+ *   present 文件在但版本信息取不到；
+ *   absent  PowerShell 确认该路径不存在（present===false）；
+ *   unknown 权限拒绝、VersionInfo 读取失败，或本次盘点根本没覆盖到这个路径 —— 未知就是未知。
+ */
 function exeHit(look, list) {
+  let unknown = 0, absent = 0;
   for (const e of list || []) {
     const p = U.expandPath(e);
     const hit = look.exes.get(L.normKey(p));
-    if (hit && !hit.error) return { path: p, version: L.pickExeVersion(hit.productVersion, hit.fileVersion), company: hit.company || null };
+    if (!hit) { unknown++; continue; }
+    if (hit.error || hit.present === null) { unknown++; continue; }
+    if (hit.present === false) { absent++; continue; }
+    const version = L.pickExeVersion(hit.productVersion, hit.fileVersion);
+    const company = hit.company || null;
+    return { state: version ? 'hit' : 'present', path: p, version, company, unknown, absent };
   }
-  return null;
+  return { state: unknown ? 'unknown' : 'absent', path: null, version: null, company: null, unknown, absent };
 }
 
 function uninstallHit(look, pattern, preferName, ctx, label) {
@@ -616,7 +760,8 @@ function exePublisher(look, exe) {
 function desktopEntry(app, look, ctx) {
   const out = { id: app.id, name: app.name || app.id, found: false, version: null, exePath: null, source: null, publisher: null, installLocation: null };
   const exe = exeHit(look, app.exe);
-  if (exe) {
+  if (exe.state === 'unknown' && ctx) ctx.addLimit(`${app.name} 的 exe 位置未能确认（权限拒绝或本次盘点未覆盖），下面的结论不含该路径，found=false 不代表未安装`);
+  if (exe.state === 'hit' || exe.state === 'present') {
     Object.assign(out, { found: true, version: exe.version, exePath: exe.path, source: 'exe', publisher: exePublisher(look, exe), installLocation: W.dirname(exe.path) });
     if (!out.version && app.uninstallName) {
       const u = uninstallHit(look, app.uninstallName, app.name, ctx, app.name);
@@ -640,7 +785,8 @@ function desktopEntry(app, look, ctx) {
   return out;
 }
 
-async function toolEntry(t, look, vcInfo) {
+async function toolEntry(t, look, vcInfo, ctx) {
+  const limit = msg => { if (ctx) ctx.addLimit(msg); };
   if (t.kind === 'version-center') {
     const root = U.expandPath(t.root);
     const start = t.start ? U.expandPath(t.start) : null;
@@ -650,10 +796,13 @@ async function toolEntry(t, look, vcInfo) {
     const rootExists = await L.statExists(root);
     const startExists = start ? await L.statExists(start) : null;
     const listening = vcInfo.port != null && look.listening.has(vcInfo.port) ? look.listening.get(vcInfo.port) : null;
+    if (rootExists === null) limit(`${t.name || t.id} 的根目录 ${root} 无法确认存在与否（权限或读取失败），installed=false 只代表没有确认，不代表未安装`);
+    if (lnk && lnk.exists === null) limit(`${t.name || t.id} 的快捷方式 ${lnk.path} 无法确认存在与否（${lnk.error || '读取失败'}），shortcut 结论记为未知`);
     return {
       id: t.id, name: t.name || t.id, installed: rootExists === true, path: rootExists ? root : null, version: null,
       extra: {
-        shortcut: lnk ? !!lnk.exists : null, shortcutPath: lnk && lnk.exists ? lnk.path : wanted,
+        shortcut: lnk ? (lnk.exists === true ? true : lnk.exists === false ? false : null) : null,
+        shortcutPath: lnk && lnk.exists === true ? lnk.path : wanted,
         shortcutTarget: lnk && lnk.target ? lnk.target : null,
         port: vcInfo.port, portSource: vcInfo.portSource, listening,
         root, rootExists, start, startExists,
@@ -661,7 +810,9 @@ async function toolEntry(t, look, vcInfo) {
     };
   }
   const checked = [];
-  const exe = exeHit(look, t.exe);
+  const probe = exeHit(look, t.exe);
+  const exe = probe.state === 'hit' || probe.state === 'present' ? probe : null;
+  if (probe.state === 'unknown') limit(`${t.name || t.id} 的 exe 位置未能确认（权限拒绝或本次盘点未覆盖），installed=false 不代表未安装`);
   if (t.exe) checked.push(...t.exe.map(e => U.expandPath(e)));
   const u = uninstallHit(look, t.uninstallName, t.name, null, t.name);
   if (t.uninstallName) checked.push(`卸载项 /${t.uninstallName}/`);

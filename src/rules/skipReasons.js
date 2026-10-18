@@ -48,14 +48,28 @@ const SKIP = {
   levelOff: { zh: '自动修复已关闭（autoFix.level = off）', advice: '开启级别或逐项执行' },
 };
 
-function traitsOf(actionId, kind) {
+// 规则层的 requiresAdmin 是"这个清理位置需要提权"的唯一事实源；把动作 id 对到规则 id，
+// traits.requiresAdmin 才有真实来源，cli.js 的「需管理员」标记不再是恒为 false 的死渲染。
+// 动作目录（src/actions/catalog.js）目前还没声明提权；等它声明后应把 def.requiresAdmin 一起传进来。
+const { RULES } = require('./cleanRules');
+const ACTION_RULE = {
+  'cache.npm-clean': 'npm-cache',
+  'cache.pip-purge': 'pip-cache',
+  'cache.uv-prune': 'uv-cache',
+  'cache.pnpm-prune': 'pnpm-store',
+};
+const ADMIN_RULE_IDS = new Set(RULES.filter(r => r.requiresAdmin).map(r => r.id));
+
+function traitsOf(actionId, kind, extra = null) {
   const t = TRAITS[actionId] || null;
-  const base = { ...TRAITS_DEFAULT, ...(t || {}) };
+  const base = { ...TRAITS_DEFAULT, ...(t || {}), ...(extra || {}) };
   if (!t) {
     // 兜底：隔离/清理/安装类默认视为会写盘，宁可多提示一次，也不要把写盘动作当无害操作
     if (kind === 'cleanup' || kind === 'uninstall' || kind === 'install' || kind === 'purge') base.writesDisk = true;
     if (/quarantine|purge|cache/.test(String(actionId))) base.writesDisk = true;
   }
+  const rid = ACTION_RULE[actionId];
+  if (rid && ADMIN_RULE_IDS.has(rid) && !(extra && 'requiresAdmin' in extra)) base.requiresAdmin = true;
   return base;
 }
 
@@ -92,13 +106,13 @@ function classify({ status, failedChecks = [], targetCount = null, traits = TRAI
   return { code, reason: s.zh, advice: s.advice, writesDisk: !!traits.writesDisk, needsIdle: traits.needsIdle || null };
 }
 
-/** 「需要你决定」条目的分类：沿用 select() 已有的判据顺序，只补一个稳定 code。 */
-function deferCode({ def, availableFalse, level, itemLevel, recommended }) {
+/** 「需要你决定」条目的分类：沿用 select() 已有的判据顺序，只补一个稳定 code。
+ *  级别不同就是「更高级别」，与是不是当前推荐项无关；同级别才轮到 notRecommended。 */
+function deferCode({ def, availableFalse, level, itemLevel }) {
   if (!def) return 'missingAction';
   if (availableFalse) return 'unavailable';
   if (itemLevel === 'manual') return 'manual';
   if (level === 'off') return 'levelOff';
-  if (itemLevel !== level && !recommended) return 'levelHigher';
   if (itemLevel !== level) return 'levelHigher';
   return 'notRecommended';
 }

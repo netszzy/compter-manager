@@ -13,7 +13,7 @@ const psLiteral = value => `'${String(value).replace(/'/g, "''")}'`;
 const psArgument = value => psLiteral(`"${String(value).replace(/"/g, '""')}"`);
 const cancelled = (code, stdout, stderr) => Number(code) === 1223 || /canceled by the user|cancelled by the user|被用户取消/i.test(`${stdout || ''}\n${stderr || ''}`);
 
-async function runElevated({ ps1Path, outFile, scanId, signal, timeoutMs = 300000, spawnFn = spawn, tmpDir = U.DIRS.tmp } = {}) {
+async function runElevated({ ps1Path, outFile, scanId, signal, timeoutMs = 300000, spawnFn = spawn, tmpDir = U.DIRS.tmp, fsx = require('fs').promises } = {}) {
   if (!ps1Path || path.resolve(ps1Path) !== path.resolve(RELIABILITY_PS1)) return { ok: false, cancelled: false, error: '拒绝运行非仓库 reliability.ps1' };
   if (!outFile || !U.isInside(U.DIRS.tmp, path.resolve(outFile))) return { ok: false, cancelled: false, error: 'OutFile 必须位于本工具 .tmp 目录' };
   if (!tmpDir || !U.isInside(U.DIRS.tmp, path.resolve(tmpDir))) return { ok: false, cancelled: false, error: '脚本暂存目录必须位于本工具 .tmp 目录' };
@@ -22,13 +22,13 @@ async function runElevated({ ps1Path, outFile, scanId, signal, timeoutMs = 30000
   const stagedPs1 = path.join(tmpDir, `health-rel-${safeId}.ps1`);
   let staged = false;
   try {
-    const source = await fs.readFile(ps1Path);
-    await fs.mkdir(tmpDir, { recursive: true });
-    await fs.writeFile(stagedPs1, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), source]));
+    const source = await fsx.readFile(ps1Path);
+    await fsx.mkdir(tmpDir, { recursive: true });
+    await fsx.writeFile(stagedPs1, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), source]));
     staged = true;
-    const expectedHash = sha256(await fs.readFile(stagedPs1));
+    const expectedHash = sha256(await fsx.readFile(stagedPs1));
     const sourceHash = sha256(source);
-    if (sha256((await fs.readFile(stagedPs1)).subarray(3)) !== sourceHash || expectedHash !== sha256(await fs.readFile(stagedPs1))) {
+    if (sha256((await fsx.readFile(stagedPs1)).subarray(3)) !== sourceHash || expectedHash !== sha256(await fsx.readFile(stagedPs1))) {
       return { ok: false, cancelled: false, error: '可靠性脚本复制后 SHA-256 校验失败' };
     }
 
@@ -39,7 +39,7 @@ async function runElevated({ ps1Path, outFile, scanId, signal, timeoutMs = 30000
       psLiteral('-File'), psArgument(stagedPs1), psLiteral('-OutFile'), psArgument(outFile),
     ].join(',');
     const command = `Start-Process -FilePath ${psLiteral(U.PWSH)} -Verb RunAs -Wait -PassThru -ArgumentList @(${args}) | Select-Object -ExpandProperty ExitCode`;
-    if (sha256((await fs.readFile(stagedPs1)).subarray(3)) !== sourceHash) {
+    if (sha256((await fsx.readFile(stagedPs1)).subarray(3)) !== sourceHash) {
       return { ok: false, cancelled: false, error: '启动 UAC 前可靠性脚本 SHA-256 已变化' };
     }
     if (signal && signal.aborted) return { ok: false, cancelled: false, error: 'aborted before UAC start', timedOut: true };
@@ -87,7 +87,7 @@ async function runElevated({ ps1Path, outFile, scanId, signal, timeoutMs = 30000
   } catch (e) {
     return { ok: false, cancelled: false, error: e.message || String(e), code: -1, timedOut: false };
   } finally {
-    if (staged) await fs.unlink(stagedPs1).catch(() => {});
+    if (staged) await fsx.unlink(stagedPs1).catch(() => {});
   }
 }
 

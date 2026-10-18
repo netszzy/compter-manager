@@ -47,7 +47,25 @@ const sizeAuto = b => (!isNum(b) ? null : b < 100 * U.MiB ? fmtMiB(b) : fmtGiB(b
 // 中间目录段允许空格（Program Files）；最后一段只有一直到行尾且都是 ASCII 时才允许空格，避免吞掉路径后的说明文字。
 const SEG = '[^\\\\\\s`，。；、：（）「」]+';
 const PATH_RE = new RegExp(`[A-Za-z]:\\\\(?:${SEG}(?: ${SEG})*\\\\)*(?:${SEG}(?: [\\x21-\\x7e]+)+$|${SEG})?`, 'g');
-const mdText = s => { const t = str(s); return t.includes('`') ? t : t.replace(PATH_RE, m => '`' + m + '`'); };
+// 判断下移到每段：整串开关会让「文本里出现一个反引号」就完全不包壳，同一段里的其他路径也跟着漏网。
+// 按反引号切分后，偶数段是代码之外的普通文本（做包壳），奇数段已在行内代码里（原样保留）。
+const mdText = s => {
+  const t = str(s);
+  if (!t.includes('\\')) return t;
+  const parts = t.split('`');
+  return parts.map((seg, i) => (i % 2 === 0 ? seg.replace(PATH_RE, m => '`' + m + '`') : seg)).join('`');
+};
+
+// 巡检来源：报告与交接说明必须写清自己是哪一类运行产生的，修复复扫不能冒充独立审计。
+const TRIGGER_LABEL = {
+  cli: '命令行手动巡检', ui: '本机服务窗口发起的巡检', schedule: '定时任务发起的巡检',
+  'pc-audit': '定时只读巡检（pc-audit）', 'autofix-rescan': '一键修复批次内的只读复扫',
+};
+const triggerOf = scan => str(scan && scan.options && scan.options.trigger) || 'cli';
+const triggerLabel = scan => TRIGGER_LABEL[triggerOf(scan)] || `未登记的来源（${triggerOf(scan)}）`;
+// 复扫 run 的 report.md／handoff.md 会交给用户或下一个 Agent：紧随其后可能就是真机改名隔离。
+const isFixRescan = scan => triggerOf(scan) === 'autofix-rescan';
+const isCanceled = scan => !!(scan && scan.aborted === true);
 
 function table(head, rows, right = []) {
   if (!rows.length) return ['（无）'];
@@ -92,7 +110,9 @@ function ensureAnalysis(scan, config) {
 }
 
 function notCollected(info) {
-  const why = { missing: '区块缺失', skipped: '已跳过', error: '采集失败' }[info.status] || `状态 ${info.status}`;
+  const sec = info.sec || {};
+  const why = sec.aborted === true ? '巡检被取消，本区块未运行'
+    : ({ missing: '区块缺失', skipped: '已跳过', error: '采集失败' }[info.status] || `状态 ${info.status}`);
   const errs = info.sec && Array.isArray(info.sec.errors) ? info.sec.errors : [];
   const msg = errs[0] ? `：${errs[0].message || errs[0].step}` : '';
   return `本次未采集（${why}${msg}）。`;
@@ -105,6 +125,10 @@ function sectionBanner(info) {
     out.push(`> 本区块部分完成：${errs.length} 个步骤出错（${errs.slice(0, 3).map(e => e.step).join('、') || '未知步骤'}），相关数字可能不完整。`, '');
   }
   if (info.sec && info.sec.reusedFrom) out.push(`> 本区块沿用巡检 ${info.sec.reusedFrom} 的结果，不是本次实测。`, '');
+  // 区块级「卷稳定沿用」也标出来：整个 space 区块都是沿用时无 reusedFrom 就会读成本次实测。
+  if (info.sec && info.sec.freshness === 'volume-stable-reuse' && !info.sec.reusedFrom) {
+    out.push('> 本区块的每个对象都沿用上一轮巡检（卷可用空间变化低于阈值），不是本次实测；完整重测用 --full。', '');
+  }
   return out;
 }
 
@@ -139,7 +163,16 @@ function totalPhrase(scan, t) {
   const lower = !!t.lowerBound || items.some(i => !isNum(i.bytes) || itemLower(scan, i));
   return `${lower ? '至少' : '约'} ${fmtGiB(t.totalBytes)}`;
 }
-const tierSum = (...ts) => ts.reduce((s2, t) => s2 + (t && isNum(t.totalBytes) ? t.totalBytes : 0), 0);
+// 任一桶没有数字就返回 null：把缺的当 0 累加，会产出「合计至少 0.00 GiB」这种没有依据的正面结论。
+const tierSum = (...ts) => (ts.length && ts.every(t => t && isNum(t.totalBytes))
+  ? ts.reduce((s2, t) => s2 + t.totalBytes, 0) : null);
+// 两桶合计的说法：未知就说未知；有任一下界/未知项时只能说「至少」。
+function sumPhrase(scan, A, B) {
+  const bytes = tierSum(A, B);
+  if (bytes == null) return '大小未知';
+  const lower = [A, B].some(t => /^(至少|合计)/.test(totalPhrase(scan, t)));
+  return `${lower ? '至少' : '约'} ${fmtGiB(bytes)}`;
+}
 
 function cleanupItem(a, id) {
   if (!a) return null;
@@ -163,15 +196,23 @@ function header(scan, a) {
   const mins = isNum(s.durationMs) ? `，耗时约 ${fmtInt(Math.max(1, Math.round(s.durationMs / 60000)))} 分钟` : '';
   const tz = tzLabel(start);
   out.push(`**巡检编号 ${s.id || '未知'}；检查时间 ${span}${tz ? `（本机时区 ${tz}）` : ''}${mins}。**`);
+  out.push(`**本次产物来源：${triggerLabel(s)}（trigger \`${triggerOf(s)}\`）。**`);
+  if (isCanceled(s)) out.push(`**本次巡检被取消**（${fmtInt(s.abortedSkippedPhases || 0)} 个阶段未运行）：下面的数字是中断时的残局，未采集的区块不能读成「检查过、没有问题」；本次结果不追加历史趋势，也不应作为对比基线。`);
   const host = s.host && typeof s.host === 'object' ? s.host : {};
   if (host.computerName || host.user) out.push(`主机 ${host.computerName || '未知'}，用户 ${host.user || '未知'}。`);
   out.push('容量统一使用 GiB／MiB。进程和空间数字是检查期间的快照，不代表持续监控结果。');
-  out.push('巡检阶段严格只读：没有安装、卸载、删除、停止进程、修改系统设置或改变 Git 状态。', '');
+  out.push(isFixRescan(s)
+    ? '本巡检是一键修复批次的只读复扫：本阶段自身没有安装、卸载、删除、停止进程、修改系统设置或改变 Git 状态；该批次随后可能已经执行变更，具体以 `logs\\actions` 的执行记录与 `reports\\*-fix-*.md` 为准。'
+    : '巡检阶段严格只读：没有安装、卸载、删除、停止进程、修改系统设置或改变 Git 状态。', '');
   if (a && a.headline) out.push(`**核心建议：${a.headline}**`, '');
   const states = AN.SECTION_IDS.map(id => {
     const info = sectionInfo(scan, id);
-    const reused = info.sec && info.sec.reusedFrom ? `，沿用 ${info.sec.reusedFrom}` : '';
-    return `${AN.SECTION_TITLES[id]} ${STATUS_LABEL[info.status] || info.status}${reused}`;
+    const sec = info.sec || {};
+    const reused = sec.reusedFrom ? `，沿用 ${sec.reusedFrom}`
+      : sec.freshness === 'volume-stable-reuse' ? '，卷稳定沿用（不是本次实测）'
+        : sec.freshness === 'mixed' ? '，部分沿用' : '';
+    const aborted = sec.aborted === true ? '，因取消未运行' : '';
+    return `${AN.SECTION_TITLES[id]} ${STATUS_LABEL[info.status] || info.status}${reused}${aborted}`;
   });
   out.push(`区块状态：${states.join('；')}。`, '');
   return out;
@@ -405,7 +446,9 @@ function chAgents(scan, a) {
       }
       out.push('');
     });
-    out.push('这些情况属于**入口与用途需要厘清**，不是自动卸载依据；本轮没有执行任何修复。', '');
+    out.push(isFixRescan(scan)
+      ? '这些情况属于**入口与用途需要厘清**，不是自动卸载依据；本轮巡检阶段自身没有执行修复，但它所属的一键修复批次随后可能已经执行变更，见 `logs\\actions` 与 `reports\\*-fix-*.md`。'
+      : '这些情况属于**入口与用途需要厘清**，不是自动卸载依据；本轮没有执行任何修复。', '');
   }
 
   const D = sectionInfo(scan, 'devenv');
@@ -624,7 +667,8 @@ function chSpace(scan, a) {
     if (t.exists === false) { rows.push([t.name || t.id, code(t.path), '不存在', '本次未发现该目录']); continue; }
     const item = cleanupItem(a, t.id);
     const ms = measureState(t);
-    let judge = item ? item.note : (objs(t.parts).length ? '按子项分级，见下' : '');
+    // note 可能缺失：judge 必须是字符串，否则下面的 includes 会抛异常，整章丢失。
+    let judge = str(item ? item.note : (objs(t.parts).length ? '按子项分级，见下' : ''));
     if (!judge && isNum(t.externalHardlinkBytes) && t.externalHardlinkBytes > 0) judge = `约 ${fmtGiB(t.externalHardlinkBytes)} 存在目录外硬链接引用`;
     if (!ms.known && !judge.includes('不能记成 0')) judge = [judge, '不能记成 0'].filter(Boolean).join('；');
     const tier = item ? `${item.tier} 级` : (t.tier ? `${t.tier} 级` : '');
@@ -647,8 +691,15 @@ function chSpace(scan, a) {
   out.push(`缓存应走原管理器机制（不手工修改缓存内部结构）。**这些命令本轮均未执行。**${docs.length ? ` ${docs.join('、')}` : ''}`, '');
 
   const bds = objs(sp.buildDirs);
-  const bdTotal = bds.reduce((s, b) => s + (isNum(b.allocatedBytes) ? b.allocatedBytes : 0), 0);
-  out.push(`### 3. 构建目录：另有约 ${fmtGiB(bdTotal)} 的条件性候选`, '');
+  // 构建目录合计同样走三态：未测完的目录不加数字，只让合计变成下界；全部未知时不写 0。
+  const bdStates = bds.map(b => measureState(b));
+  const bdKnown = bdStates.filter(x => x.known);
+  const bdTotal = bdKnown.reduce((s, x) => s + x.bytes, 0);
+  const bdUnknown = bdStates.length - bdKnown.length;
+  const bdHeading = !bdStates.length ? '### 3. 构建目录：本轮没有达到阈值的条件性候选'
+    : !bdKnown.length ? '### 3. 构建目录：条件性候选大小未知（全部未测完或不可读）'
+      : `### 3. 构建目录：另有${bdKnown.some(x => x.lowerBound) || bdUnknown ? '至少' : '约'} ${fmtGiB(bdTotal)} 的条件性候选${bdUnknown ? `（另有 ${bdUnknown} 个未测完，未计入）` : ''}`;
+  out.push(bdHeading, '');
   out.push(...table(['目录', '类型', '实际占用 GiB', 'Git 检查'], bds.map(b => [
     code(b.path), BUILD_KIND_LABEL[b.kind] || b.kind || '构建目录', `${b.complete === false ? '至少 ' : ''}${gib(b.allocatedBytes)}`,
     [b.trackedFiles === 0 ? '无已跟踪文件' : `已跟踪文件 ${isNum(b.trackedFiles) ? b.trackedFiles : '未知'}`,
@@ -677,10 +728,16 @@ function chSpace(scan, a) {
   else {
     const vs = objs(cs.versions);
     const old = vs.filter(v => v.keep === false && !v.isCurrent);
-    const oldBytes = old.reduce((s, v) => s + (isNum(v.allocatedBytes) ? v.allocatedBytes : 0), 0);
-    out.push(`Codex 独立 CLI 在 ${code(cs.root)} 下保留了 ${vs.length} 个版本目录，current 指向 ${code(cs.current)}。${old.length
-      ? `如果未来确认无引用、并保留当前版与上一版，另外 ${old.length} 个旧版占约 **${fmtGiB(oldBytes)}**。这是待审候选，不是当前授权的删除清单。`
-      : '没有超出保留数量的旧版本。'}`, '');
+    // 旧版本目录可能没测完或没权限：未知项不加数字，只让合计数变成下界；全未知时说「大小未知」。
+    const states = old.map(v => measureState(v));
+    const knownStates = states.filter(x => x.known);
+    const oldBytes = knownStates.reduce((s, x) => s + x.bytes, 0);
+    const unknownN = states.length - knownStates.length;
+    const lower = knownStates.some(x => x.lowerBound) || unknownN > 0;
+    const oldText = !knownStates.length
+      ? `另外 ${old.length} 个旧版大小未知（${states.length} 项都没测完或不可读，不能记成 0）`
+      : `另外 ${old.length} 个旧版${lower ? '至少占' : '占约'} **${fmtGiB(oldBytes)}**${unknownN ? `（另有 ${unknownN} 个未测完，未计入合计）` : ''}`;
+    out.push(`Codex 独立 CLI 在 ${code(cs.root)} 下保留了 ${vs.length} 个版本目录，current 指向 ${code(cs.current)}。${old.length ? `${oldText}。这是待审候选，不是当前授权的删除清单；各版本目录独立测量，假定版本间没有硬链接（有共享时合计会虚高）。` : '没有超出保留数量的旧版本。'}`, '');
   }
 
   out.push('### 6. 收益分层', '');
@@ -695,13 +752,13 @@ function chSpace(scan, a) {
     if (builds.length) bParts.push(`${builds.length} 个构建目录 ${builds.some(i => itemLower(scan, i)) ? '至少 ' : ''}${gib(builds.reduce((s2, i) => s2 + i.bytes, 0))}`);
     for (const i of bItems.filter(x => x.actionId === 'codex.quarantine-old')) bParts.push(`${i.name} ${i.bytes == null ? '未知' : `${itemLower(scan, i) ? '至少 ' : ''}${gib(i.bytes)}`}`);
     const bText = bParts.join(' + ');
-    const sumBytes = tierSum(A, B);
     const aP = totalPhrase(scan, A);
     const bP = totalPhrase(scan, B);
-    const sumLower = /^(至少|合计)/.test(aP) || /^(至少|合计)/.test(bP);
+    const sumP = sumPhrase(scan, A, B);
     out.push(`- **第一轮候选：${aP}**${aText ? `（${aText}）` : ''}。`);
     out.push(`- **第二轮条件性候选：${bP}**${bText ? `（${bText}）` : ''}。`);
-    out.push(`- **两轮账面候选合计${sumLower ? '至少' : '约'} ${fmtGiB(sumBytes)}**，但不是保证释放量。`);
+    // 任一桶没有数字就只说未知：缺数当 0 累加会写出「合计至少 0.00 GiB」这种没有依据的话。
+    out.push(`- **两轮账面候选合计${sumP}**，但不是保证释放量。`);
     out.push('- uv、pnpm、Temp、运行时缓存不再直接相加，避免把未确认安全性、硬链接引用或不完整扫描当成收益。', '');
     const na = strs(a.cleanup.notAdded);
     if (na.length) {
@@ -723,7 +780,16 @@ function chTools(scan, a, cfg) {
   const t = id => toolOf(ag, id);
   const has = id => !!(t(id) && t(id).installed);
   const state = id => (!ag ? '（安装情况本次未采集）' : has(id) ? '' : '（本次未发现）');
+  // 「本次未发现」是一个已采集的结论；区块没采时只能说未采集，不能说没装。
+  const missingText = () => (ag ? '本次未发现' : '安装情况本次未采集');
+  const installedPrefix = id => (has(id) ? '已安装，' : `${missingText()}，`);
   const docOf = id => { const c = cfgTool(cfg, id); return c ? c.doc || null : null; };
+  // 扫描顺序里的盘符必须来自本次实测：写死历史报告里的本机盘符会让复核员去核不存在的卷。
+  const vols = objs(sectionInfo(scan, 'system').data && sectionInfo(scan, 'system').data.volumes);
+  const letters = uniq(vols.map(v => str(v.letter).toUpperCase()).filter(x => /^[A-Z]:$/.test(x)));
+  const sweep = !letters.length
+    ? '先扫系统盘，再看其余卷（本次没有采到卷清单，请按实际盘符核对）'
+    : letters.length > 1 ? `先扫 ${letters[0]}，再看 ${letters.slice(1).join('、')}` : `只扫 ${letters[0]}`;
 
   out.push('### 推荐分工：统一入口，不强行合并所有历史', '');
   out.push(...table(['管理对象', '本机建议'], [
@@ -732,14 +798,14 @@ function chTools(scan, a, cfg) {
     ['Codex 会话与其 Worktree', '用 Codex 自身项目／聊天／Worktree 功能'],
     ['Claude、OpenCode 等历史', '保留各自原生历史管理，不迁移数据库'],
     ['账号／供应商配置', `CC Switch${has('cc-switch') ? '' : state('cc-switch')} 仅在明确需要时使用，不承担清理职责`],
-    ['进程和占用诊断', has('procexp') ? '**Process Explorer** 已安装，可直接使用' : '待批准后补充 **Process Explorer**'],
-    ['磁盘可视化盘点', has('wiztree') ? '**WizTree** 已安装，只看不删' : '待批准后补充 **WizTree**'],
+    ['进程和占用诊断', has('procexp') ? '**Process Explorer** 已安装，可直接使用' : `待批准后补充 **Process Explorer**${state('procexp')}`],
+    ['磁盘可视化盘点', has('wiztree') ? '**WizTree** 已安装，只看不删' : `待批准后补充 **WizTree**${state('wiztree')}`],
     ['Windows 临时文件', '谨慎设置 **存储感知**'],
     ['跨 Agent Worktree 编排', '**Pane 暂列试点，不直接接管正式项目**'],
   ]), '');
 
   const vc = t('version-center');
-  out.push(`### 1. Agent 版本中心：${has('version-center') ? '已经存在，优先复用' : '本次未发现'}`, '');
+  out.push(`### 1. Agent 版本中心：${has('version-center') ? '已经存在，优先复用' : missingText()}`, '');
   if (has('version-center')) {
     const x = vc.extra || {};
     const port = isNum(x.port) ? x.port : null;
@@ -748,7 +814,7 @@ function chTools(scan, a, cfg) {
   } else out.push(ag ? '本次没有发现 Agent 版本中心；入口与版本可先在本工具「Agent」页核对。' : 'Agent 区块本次未采集，无法确认。', '');
 
   const oc = t('orcaterm');
-  out.push(`### 2. OrcaTerm：${has('orcaterm') ? '已安装，可以先承担终端整理' : '本次未发现'}`, '');
+  out.push(`### 2. OrcaTerm：${has('orcaterm') ? '已安装，可以先承担终端整理' : missingText()}`, '');
   if (has('orcaterm')) out.push(`实际程序 ${code(oc.path)}${oc.version ? `，版本 ${oc.version}` : ''}（OrcaTerm 终端产品，不要与同名 Orca Agent 管理器混淆）。`, '');
   out.push(`建议：「通用设置 → 终端设置 → 新建 Shell 连接类型」选 PowerShell 7；确认 Shell 为 \`C:\\Program Files\\PowerShell\\7\\pwsh.exe\`；每个项目单独打开终端、先确认工作目录；标签名统一成「项目｜Agent｜任务」；同一个工作副本只安排一个写入者，并行修改用独立 Worktree；暂不启用凭据同步、远程连接或自动启动。${docOf('orcaterm') ? ` ${link('OrcaTerm 桌面文档', docOf('orcaterm'))}` : ''}`, '');
 
@@ -758,22 +824,22 @@ function chTools(scan, a, cfg) {
   const wz = t('wiztree');
   if (has('wiztree')) {
     out.push('### 4. WizTree：已安装，用于可视化盘点', '');
-    out.push(`实际程序 ${code(wz.path)}${wz.version ? `，版本 ${wz.version}` : ''}。不启用任何清理动作；先扫 C:，再看 E:、J:；用 **Allocated／实际分配空间** 排序；先定位本报告列出的缓存目录；对大目录用「打开所在位置」检查归属，不直接批量删除；不对 \`.codex\`、\`.claude\`、数据库、模型或项目源码执行「看起来很大就删」。完整 NTFS 快速扫描若要求管理员权限，应另行批准。${docOf('wiztree') ? ` ${link('使用指南', docOf('wiztree'))}` : ''}`, '');
+    out.push(`实际程序 ${code(wz.path)}${wz.version ? `，版本 ${wz.version}` : ''}。不启用任何清理动作；${sweep}；用 **Allocated／实际分配空间** 排序；先定位本报告列出的缓存目录；对大目录用「打开所在位置」检查归属，不直接批量删除；不对 \`.codex\`、\`.claude\`、数据库、模型或项目源码执行「看起来很大就删」。完整 NTFS 快速扫描若要求管理员权限，应另行批准。${docOf('wiztree') ? ` ${link('使用指南', docOf('wiztree'))}` : ''}`, '');
   } else {
     out.push(`### 4. WizTree：适合补充，${ag ? '但尚未发现已安装' : '安装情况本次未采集'}`, '');
-    out.push(`批准安装后：从官方入口取得、先不启用任何清理动作；先扫 C:，再看 E:、J:；用 **Allocated／实际分配空间** 排序；先定位本报告列出的缓存目录；对大目录用「打开所在位置」检查归属，不直接批量删除；不对 \`.codex\`、\`.claude\`、数据库、模型或项目源码执行「看起来很大就删」。WizTree 支持硬链接去重；完整 NTFS 快速扫描若要求管理员权限，应另行批准。${docOf('wiztree') ? ` ${link('使用指南', docOf('wiztree'))}` : ''}`, '');
+    out.push(`批准安装后：从官方入口取得、先不启用任何清理动作；${sweep}；用 **Allocated／实际分配空间** 排序；先定位本报告列出的缓存目录；对大目录用「打开所在位置」检查归属，不直接批量删除；不对 \`.codex\`、\`.claude\`、数据库、模型或项目源码执行「看起来很大就删」。WizTree 支持硬链接去重；完整 NTFS 快速扫描若要求管理员权限，应另行批准。${docOf('wiztree') ? ` ${link('使用指南', docOf('wiztree'))}` : ''}`, '');
   }
 
   const pe = t('procexp');
-  out.push(`### 5. Process Explorer：${has('procexp') ? '已安装，' : ''}适合诊断，不当「加速器」`, '');
+  out.push(`### 5. Process Explorer：${installedPrefix('procexp')}适合诊断，不当「加速器」`, '');
   out.push(`${has('procexp') ? `实际程序 ${code(pe.path)}${pe.version ? `，版本 ${pe.version}` : ''}。先普通权限运行` : '批准后：从微软 Sysinternals 官方页面取得；先普通权限运行'}；显示进程树，增加 PID、CPU、Private Bytes、Working Set、启动时间等列；分别展开 Codex、ZCode、OrcaTerm；文件删不掉时用句柄搜索定位占用者；优先在应用内正常结束任务，不用 Kill Process Tree；不开启向第三方提交程序文件的功能。${docOf('procexp') ? ` ${link('Process Explorer', docOf('procexp'))}` : ''}`, '');
 
   out.push('### 6. Windows 存储感知：只管系统临时文件', '');
-  out.push(`建议人工核对：设置 → 系统 → 存储 → 存储感知；频率选「磁盘空间不足时」；下载文件夹自动删除设为「从不」；第一阶段回收站自动删除也设为「从不」；云端文件自动仅联机先不启用；「临时文件」页逐项检查，不勾选下载内容或旧 Windows 安装；不把存储感知当成 E/J 盘项目清理器。 ${link('存储感知说明', STORAGE_SENSE_DOC)}`, '');
+  out.push(`建议人工核对：设置 → 系统 → 存储 → 存储感知；频率选「磁盘空间不足时」；下载文件夹自动删除设为「从不」；第一阶段回收站自动删除也设为「从不」；云端文件自动仅联机先不启用；「临时文件」页逐项检查，不勾选下载内容或旧 Windows 安装；不把存储感知当成${letters.length > 1 ? ` ${letters.slice(1).join('/')} 等卷` : '其他卷'}上的项目清理器。 ${link('存储感知说明', STORAGE_SENSE_DOC)}`, '');
 
   const pc = cfgTool(cfg, 'pane') || {};
   const pn = t('pane');
-  out.push(`### 7. Pane：${has('pane') ? '已安装，' : ''}仅建议试点`, '');
+  out.push(`### 7. Pane：${installedPrefix('pane')}仅建议试点`, '');
   out.push(`${has('pane') ? `本机已安装（${code(pn.path)}${pn.version ? `，${pn.version}` : ''}），先按试点清单核查边界。` : (ag ? '本机未安装，不必立即安装。' : '安装情况本次未采集。')}${[link('发布页', pc.release), link('仓库说明', pc.doc)].filter(Boolean).join('、')}`, '');
   out.push('README 描述了自动复制项目密钥文件、跨机器访问、删除会话时清理 Worktree 等行为，需先验证边界。安全试点：另行批准安装、用正式发布包、不绕过 SmartScreen；只加入一个无密钥、无真实业务数据的测试仓库；不启用 Remote Access；核查自动密钥复制和 Workspaces 的实际开关；测试创建/关闭/恢复/删除会话对工作目录的影响；验证未提交、未跟踪、忽略文件的保留行为；通过后再讨论少量正式项目迁入，不批量导入、不搬迁历史数据库。', '');
   return out;
@@ -804,10 +870,15 @@ function chRisk(scan, a) {
   const pressure = has(/^disk-low-/);
 
   out.push('### 风险优先级', '');
-  const rows = [
-    ['高', has(/^(dirty-repos|linked-worktrees-dirty)$/) ? '删除有改动的 Worktree／仓库，清空会话数据库' : '清空会话数据库、误删项目目录', '默认保护；先确认成果保存和恢复路径'],
-    ['高', '终止共享 Node／Python／MCP 进程，误禁代理远控', '禁止按进程名或「后台很多」批量处理'],
-  ];
+  // 前两行过去无条件输出，进程/仓库区块没采时也会写成像本次发现的结论。现在按证据出行，
+  // 没有对应发现的那条降到「通用风险模型」，不冒充本次采集结果。
+  const dataEvidence = has(/^(dirty-repos|linked-worktrees-dirty)$/);
+  const procEvidence = has(/^(protected-items|process-group-large-)/);
+  const rows = [];
+  if (dataEvidence) rows.push(['高', '删除有改动的 Worktree／仓库，清空会话数据库', '默认保护；先确认成果保存和恢复路径']);
+  if (procEvidence) rows.push(['高', '终止共享 Node／Python／MCP 进程，误禁代理远控', '禁止按进程名或「后台很多」批量处理']);
+  const generic = [!dataEvidence && '清空会话数据库、误删项目目录', !procEvidence && '终止共享 Node／Python／MCP 进程，误禁代理远控'].filter(Boolean);
+  if (generic.length) rows.push(['高', generic.join('；'), '通用风险模型（与本次采集无关）：本次没有采到相应证据，只作原则约束，不据此认定本机存在该风险']);
   if (has(/^git-conflicts$/)) rows.push(['高', '有未合并冲突的工作副本', '先由用户在对应工具里处理冲突']);
   if (entryNames.length) rows.push(['中', `入口问题：${entryNames.join('、')}`, '单独做入口治理，不混入缓存删除']);
   rows.push(['中', 'uv/pnpm 硬链接、运行时与缓存混放', '用原管理器处理，按实际占用复核']);
@@ -870,7 +941,11 @@ function chEvidence(scan, a) {
     const info = sectionInfo(scan, id);
     const title = AN.SECTION_TITLES[id];
     if (!info.sec) { out.push(`- ${title}：本次未采集。`); continue; }
-    const head = `${STATUS_LABEL[info.status] || info.status}${isNum(info.sec.durationMs) ? `，耗时 ${fmtNum(info.sec.durationMs / 1000, 1)} 秒` : ''}${info.sec.reusedFrom ? `，沿用 ${info.sec.reusedFrom}` : ''}`;
+    const reuseNote = info.sec.reusedFrom ? `，沿用 ${info.sec.reusedFrom}`
+      : info.sec.freshness === 'volume-stable-reuse' ? '，逐项沿用上一轮（不是本次实测）'
+        : info.sec.freshness === 'mixed' ? '，部分沿用'
+          : info.sec.freshness === 'unknown' ? '，本次没有实测到任何对象' : '';
+    const head = `${STATUS_LABEL[info.status] || info.status}${isNum(info.sec.durationMs) ? `，耗时 ${fmtNum(info.sec.durationMs / 1000, 1)} 秒` : ''}${reuseNote}`;
     out.push(`- **${title}**（${head}）`);
     if (!info.usable) out.push(`  - ${notCollected(info)}`);
     for (const e of objs(info.sec.evidence)) {
@@ -885,7 +960,9 @@ function chEvidence(scan, a) {
   const cov = a ? strs(a.coverage) : uniq(AN.SECTION_IDS.flatMap(id => { const i = sectionInfo(scan, id); return strs(i.sec && i.sec.limits); }));
   out.push(...(cov.length ? cov.map(c => `- ${mdText(c)}`) : ['- （本次没有记录覆盖限制）']));
   out.push('- 未验证每个应用登录、真实模型调用、完整 GUI 设置或新版本兼容性', '');
-  out.push('**本轮结论：只读盘点已经足以支持下一步决策；实际清理、入口修复、安装工具和设置修改都需要在窗口中单独生成计划并确认后才会执行。**', '');
+  out.push(isFixRescan(scan)
+    ? '**本轮结论：这是一键修复批次内的只读复扫，本阶段自身只读；该批次随后可能已经执行变更，实际改了什么要看 `logs\\actions` 的执行记录与 `reports\\*-fix-*.md`，不能把本页当成一次独立审计。后续清理、入口修复、安装工具和设置修改仍需在窗口中单独生成计划并确认后才执行。**'
+    : '**本轮结论：只读盘点已经足以支持下一步决策；实际清理、入口修复、安装工具和设置修改都需要在窗口中单独生成计划并确认后才会执行。**', '');
   return out;
 }
 
@@ -916,7 +993,8 @@ function baseline(scan) {
   if (sys) {
     const os = sys.os || {};
     const cpu = sys.cpu || {};
-    out.push(`- 系统：${[os.caption, os.displayVersion].filter(Boolean).join(' ') || '未知'}，Build ${os.build || '未知'}；${cpu.name || 'CPU 未知'}${isNum(cpu.cores) ? `，${cpu.cores} 核／${cpu.logicalProcessors} 线程` : ''}；内存 ${gib(sys.memory && sys.memory.totalBytes)} GiB；${sys.isAdmin ? '管理员会话' : '非管理员会话'}。`);
+    // isAdmin 未知（提权状态没读到）时不能说「非管理员会话」，那是把未知渲染成结论；与正文表格同一套三态。
+    out.push(`- 系统：${[os.caption, os.displayVersion].filter(Boolean).join(' ') || '未知'}，Build ${os.build || '未知'}；${cpu.name || 'CPU 未知'}${isNum(cpu.cores) ? `，${cpu.cores} 核／${isNum(cpu.logicalProcessors) ? cpu.logicalProcessors : '线程数未知'}` : ''}；内存 ${gib(sys.memory && sys.memory.totalBytes)} GiB；${sys.isAdmin === true ? '管理员会话' : sys.isAdmin === false ? '非管理员会话（普通权限）' : '管理员权限状态未知'}。`);
     const vols = objs(sys.volumes).map(v => `${v.letter} 剩余 ${gib(v.freeBytes)} GiB（${isNum(v.freePct) ? fmtNum(v.freePct, 1) : '?'}%）`);
     if (vols.length) out.push(`- 磁盘：${vols.join('；')}。`);
     const groups = (Array.isArray(sys.sharedDiskGroups) ? sys.sharedDiskGroups : []).filter(g => Array.isArray(g) && g.length > 1);
@@ -956,12 +1034,17 @@ function renderHandoff(scan, config) {
     out.push('');
   };
   out.push(`# 交接说明（巡检 ${s.id || '未知'}，${localTime(s.startedAt)}）`, '');
+  out.push(`**本次产物来源：${triggerLabel(s)}（trigger \`${triggerOf(s)}\`）。**`);
+  if (isCanceled(s)) out.push('**本次巡检被取消**：未采集的区块是中断造成的，不是「检查过、没有问题」；这份交接不能作为对比基线，请重跑后再据此决策。', '');
   out.push('以下内容可直接复制到另一个 Agent 聊天。数字是巡检时刻的快照，不代表当前状态；涉及路径的结论动手前要现场复核。', '');
 
   block('授权边界', () => [
     '默认严格只读。可以查询系统、安装登记、程序版本、进程资源、项目路径、Git 状态及文件元数据；不读取凭据、敏感配置正文或会话数据库内容。',
     '不得安装、卸载、停止进程、删除文件、修改系统设置或 Git 状态。用户说「继续/goon」不扩大以上授权。',
     '任何变更先给出确切对象、影响、预计收益、保留项和回滚方式，再取得批准；在本工具里只能由用户在窗口中逐项确认后执行。',
+    isFixRescan(s)
+      ? '本份交接来自一键修复批次的只读复扫：复扫阶段自身只读，但该批次随后可能已经执行变更（改名隔离、卸载重装等）。接手前必须先读 `logs\\actions` 的执行记录与 `reports\\*-fix-*.md`，不要把它当成一次独立审计。'
+      : '本份交接来自独立只读巡检：巡检阶段自身只读，没有执行变更。',
   ]);
 
   block('本机基线', () => baseline(scan));
@@ -988,8 +1071,7 @@ function renderHandoff(scan, config) {
     const bP = totalPhrase(scan, B);
     if (A) lines.push(`- A 级，计入${aP.replace(/^合计/, '')}：${fmtItems(A).join('；') || '无'}。`);
     if (B) lines.push(`- B 级，计入${bP.replace(/^合计/, '')}：${fmtItems(B).join('；') || '无'}。`);
-    const sumLower = /^(至少|合计)/.test(aP) || /^(至少|合计)/.test(bP);
-    if (A && B) lines.push(`- 两轮账面候选合计${sumLower ? '至少' : '约'} ${fmtGiB(tierSum(A, B))}，不是保证释放量；仍需批准、占用检查和恢复条件确认。`);
+    if (A && B) lines.push(`- 两轮账面候选合计${sumPhrase(scan, A, B)}，不是保证释放量；仍需批准、占用检查和恢复条件确认。`);
     const na = strs(a.cleanup.notAdded);
     if (na.length) {
       lines.push('- 不相加的项目：');

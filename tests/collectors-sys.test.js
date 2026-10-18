@@ -744,7 +744,7 @@ test('devenv.run：打桩 runner 与夹具目录，WSL 只用 --list --verbose',
   assert.equal(tool('scoop').found, false);
   assert.equal(tool('choco').found, false);
   assert.deepEqual([tool('wsl').found, tool('wsl').version, tool('wsl').exitCode], [true, '2.7.13.0', 0]);
-  assert.deepEqual(data.wsl, { installed: true, distros: [{ name: 'Ubuntu', state: 'Stopped', version: 2, isDefault: true, basePath: String.raw`C:\Users\u\wsl-distros\ubuntu` }] });
+  assert.deepEqual(data.wsl, { installed: true, distrosUnconfirmed: false, distros: [{ name: 'Ubuntu', state: 'Stopped', version: 2, isDefault: true, basePath: String.raw`C:\Users\u\wsl-distros\ubuntu` }] });
   assert.equal(data.docker.found, false);
   assert.ok(data.docker.checked.includes(path.join(PF, 'Docker')));
   assert.deepEqual(data.npmCopies.map(c => c.version), ['11.19.0', '12.0.2']);

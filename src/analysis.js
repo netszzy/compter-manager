@@ -68,6 +68,7 @@ const cat = (a, b) => (/[A-Za-z0-9_)）]$/.test(a) && !/[)）]$/.test(a) ? `${a}
 const basename = p => str(p).split(/[\\/]/).filter(Boolean).pop() || str(p);
 // 「约 X」或「至少 X」：下界数字不能说成约数。
 const about = (bytes, lower) => (isNum(bytes) ? `${lower ? '至少' : '约'} ${fmtGiB(bytes)}` : '大小未知');
+const aboutMiB = (bytes, lower) => (isNum(bytes) ? `${lower ? '至少' : '约'} ${fmtMiB(bytes)}` : '大小未知');
 const tierALower = (sp, A) => !!sp && A.items.some(i => sp.lower(i.id));
 const aItemText = (sp, i) => cat(i.name, about(i.bytes, sp && sp.lower(i.id)));
 // A 级合计的说法：有未知项时只能说「至少」，全部未知时不给数字。
@@ -110,18 +111,26 @@ const act = (actionId, params, label, available, reason = null) =>
 
 function diskFacts(sys, th, historyTail = null) {
   if (!sys) return null;
-  const vols = objs(sys.volumes).filter(v => typeof v.letter === 'string' && isNum(v.sizeBytes) && v.sizeBytes > 0 && isNum(v.freeBytes)).map(v => {
+  const vols = [];
+  // 数据不全的卷不能被静默丢掉：结论层必须能说"这几块盘本次没参与判定"。
+  const skipped = [];
+  for (const v of objs(sys.volumes)) {
+    if (typeof v.letter !== 'string' || !v.letter) continue;      // 连盘符都没有：脏数据，不是"未判定的卷"
+    const letter = String(v.letter).toUpperCase();
+    const reason = (!isNum(v.sizeBytes) || v.sizeBytes <= 0) ? '容量数据缺失或非法'
+      : !isNum(v.freeBytes) ? '剩余空间缺失' : null;
+    if (reason) { skipped.push({ letter, reason }); continue; }
     const pct = isNum(v.freePct) ? v.freePct : Math.round((v.freeBytes / v.sizeBytes) * 1000) / 10;
     const freeGiB = U.toGiB(v.freeBytes);
     // 迟滞：上一次已在告警，就要越过恢复线才解除（恢复线 = 告警线 × diskFreeRecoverFactor）
-    const prev = DP.prevAlertedFrom(historyTail, v.letter, th);
+    const prev = DP.prevAlertedFrom(historyTail, letter, th);
     const st = DP.evaluate({ sizeBytes: v.sizeBytes, freeBytes: v.freeBytes }, th, prev);
-    return Object.assign({}, v, { pct, freeGiB, low: st.alert, held: st.held, recovered: st.recovered,
-      prevAlerted: prev, recoverPctGiB: st.recoverPctGiB });
-  });
+    vols.push(Object.assign({}, v, { letter, pct, freeGiB, low: st.alert, held: st.held, recovered: st.recovered,
+      prevAlerted: prev, recoverPctGiB: st.recoverPctGiB }));
+  }
   const groups = (Array.isArray(sys.sharedDiskGroups) ? sys.sharedDiskGroups : [])
     .map(g => (Array.isArray(g) ? g.map(String) : [])).filter(g => g.length > 1);
-  return { vols, low: vols.filter(v => v.low), groups, disks: objs(sys.physicalDisks) };
+  return { vols, low: vols.filter(v => v.low), groups, disks: objs(sys.physicalDisks), skipped };
 }
 
 /** 已列出的 dirty 仓库按改动类型分开。trackedChanges 不是数字时记为未知，不当成 0。 */
@@ -230,7 +239,6 @@ function entryFacts(agents, cfg) {
   for (const t of objs(agents.managementTools)) if (t.id) f.tools[t.id] = t;
   f.pathDirs = objs(agents.pathDirs);
   f.desktop = objs(agents.desktop);
-  f.problemCount = f.broken.length + f.multi.length + f.mismatches.length + f.other.filter(o => o.code === 'shadowed').length;
   // 影响当前使用的入口问题（不含仅有旧版残留的 low 级多份安装）
   f.majorCount = f.broken.length + f.multi.filter(m => m.major).length + f.mismatches.length;
   return f;
@@ -521,16 +529,46 @@ function classifyProtected(cfg) {
 
 // ---------- 发现 ----------
 
+// 跌破告警线一半，或剩余低于这个绝对量，就不只是"提醒"，而是必须优先处理的空间风险。
+const DISK_CRITICAL_FREE_GIB = 10;
+function diskSeverity(v, th) {
+  const warnPct = Number(th.diskFreeWarnPct), warnGiB = Number(th.diskFreeWarnGiB);
+  const halfPct = Number.isFinite(warnPct) ? warnPct / 2 : 7.5;
+  const halfGiB = Number.isFinite(warnGiB) ? warnGiB / 2 : 30;
+  if ((isNum(v.pct) && v.pct < halfPct) || (isNum(v.freeGiB) && v.freeGiB < halfGiB)
+    || (isNum(v.freeGiB) && v.freeGiB < DISK_CRITICAL_FREE_GIB)) return 'high';
+  return 'medium';
+}
+
 function diskFindings(d, th, add) {
   if (!d) return;
+  // 阈值本身被配坏时不能静默：diskPolicy 已回退默认口径，这里把回退说出去。
+  const thNotes = DP.lines(th).notes || [];
+  if (thNotes.length) {
+    add({
+      id: 'disk-threshold-invalid', severity: 'medium', category: 'coverage', section: 'system',
+      title: `磁盘告警阈值有非法取值，已按默认口径回退（${thNotes.length} 项）`,
+      detail: `${thNotes.join('；')}。告警线不能因为键缺失或写成 null／"abc" 就折成 0 而整体静默。`,
+      paths: [],
+    });
+  }
   for (const v of d.low) {
     add({
-      id: `disk-low-${v.letter}`, severity: 'medium', category: 'space', section: 'system',
+      id: `disk-low-${v.letter}`, severity: diskSeverity(v, th), category: 'space', section: 'system',
       title: `${v.letter} 剩余空间偏低：约 ${fmtGiB(v.freeBytes)}（${v.pct}%）`,
       detail: v.held
-        ? `上一次已在告警，本次回到告警线（${th.diskFreeWarnPct}% 或 ${th.diskFreeWarnGiB} GiB）之上但还没到恢复线（${v.recoverPctGiB.pct}% 或 ${v.recoverPctGiB.gib} GiB，当前 ${v.freeGiB} GiB），所以先保持提示、不反复抖动。先按实际分配口径定位大目录，再按批次申请清理，不按「看起来很大」直接删除。`
+        ? `上一次已在告警，本次回到告警线（${th.diskFreeWarnPct}% 或 ${th.diskFreeWarnGiB} GiB）之上但还没到恢复线（${v.recoverPctGiB.pct}% 且 ${v.recoverPctGiB.gib} GiB，两条要同时满足；当前 ${v.freeGiB} GiB），所以先保持提示、不反复抖动。先按实际分配口径定位大目录，再按批次申请清理，不按「看起来很大」直接删除。`
         : `低于提示阈值（可用比例低于 ${th.diskFreeWarnPct}% 或可用低于 ${th.diskFreeWarnGiB} GiB）。先按实际分配口径定位大目录，再按批次申请清理，不按「看起来很大」直接删除。`,
       paths: [`${v.letter}\\`],
+    });
+  }
+  // 数据不全、没能参与判定的卷：单独说出去，不能让"剩下的卷都宽裕"覆盖掉它们。
+  if (d.skipped && d.skipped.length) {
+    add({
+      id: 'disk-volume-unmeasured', severity: 'info', category: 'coverage', section: 'system',
+      title: `${d.skipped.length} 个卷的容量数据不全，未参与低容量判定`,
+      detail: `${d.skipped.map(s => `${s.letter} ${s.reason}`).join('；')}。未判定不等于没有压力，这些盘本次不能算宽裕。`,
+      paths: d.skipped.map(s => `${s.letter}\\`),
     });
   }
   for (const grp of d.groups) {
@@ -580,8 +618,12 @@ function gitFindings(g, add) {
   const linkedDirtyN = Math.max(g.linkedDirty.length, g.linkedDirtyCount || 0);
   if (linkedDirtyN > 0) {
     const all = g.linkedCount > 0 && linkedDirtyN >= g.linkedCount;
-    const total = sumKnown(g.linkedDirty.map(r => r.allocatedBytes));
-    const listed = g.linkedDirty.map(r => `${r.path}（${changeText(r)}，约 ${fmtMiB(r.allocatedBytes)}）`);
+    // 三态口径：有 worktree 大小未知或是下界时，合计不能说成"约"。
+    const wtStates = g.linkedDirty.map(r => measureState(r));
+    const wtKnown = wtStates.filter(s => s.known);
+    const total = sumKnown(wtStates.map(s => s.bytes));
+    const wtLower = wtKnown.length < wtStates.length || wtKnown.some(s => s.lowerBound);
+    const listed = g.linkedDirty.map((r, i) => `${r.path}（${changeText(r)}，${aboutMiB(wtStates[i].bytes, wtStates[i].lowerBound)}）`);
     const notes = [];
     if (g.linkedDirty.length < linkedDirtyN) notes.push(`明细列出 ${g.linkedDirty.length} 个，统计为 ${linkedDirtyN} 个`);
     if (g.detachedLinked.length) notes.push(`其中 ${g.detachedLinked.length} 个处于 detached HEAD，这本身不表示孤立或可删除`);
@@ -590,10 +632,11 @@ function gitFindings(g, add) {
         ? `Git 标记 ${g.prunable.length} 个为 prunable、${g.missingWt.length} 个注册路径不存在，仍需逐个确认`
         : '所有已列出的注册路径均存在，没有发现 Git 标记为 prunable 的项');
     }
+    const totalText = wtKnown.length ? `合计实际占用${aboutMiB(total, wtLower)}` : '合计大小未知（明细里没有一个是已知大小）';
     add({
       id: 'linked-worktrees-dirty', severity: 'high', category: 'data-risk', section: 'git',
       title: `${linkedDirtyN} 个附加 Worktree ${all ? '全部' : ''}有改动，必须保留`,
-      detail: `${listed.length ? `${listed.join('；')}；合计实际占用约 ${fmtMiB(total)}。` : '巡检明细未列出具体路径。'}这些 Worktree 的数据风险远高于空间收益。${notes.length ? notes.join('；') + '。' : ''}`,
+      detail: `${listed.length ? `${listed.join('；')}；${totalText}。` : '巡检明细未列出具体路径。'}这些 Worktree 的数据风险远高于空间收益。${notes.length ? notes.join('；') + '。' : ''}`,
       paths: g.linkedDirty.map(r => r.path),
     });
   }
@@ -922,19 +965,26 @@ function spaceFindings(sp, cleanup, add) {
     });
   }
   if (sp.buildDirs.length) {
-    const total = sumKnown(sp.buildDirs.map(b => b.allocatedBytes));
+    // 与 buildCleanup 同一套三态口径：成员有未知或下界时，合计只能说"至少"，全未知就不给数字。
+    const states = sp.buildDirs.map(b => measureState(b));
+    const known = states.filter(s => s.known);
+    const unknownCount = states.length - known.length;
+    const total = sumKnown(states.map(s => s.bytes));
+    const lower = known.length < states.length || known.some(s => s.lowerBound);
+    const totalText = known.length ? about(total, lower) : '合计大小未知';
     add({
       id: 'build-dirs', severity: 'low', category: 'space', section: 'space',
-      title: `${sp.buildDirs.length} 个构建目录约 ${fmtGiB(total)}（条件性候选）`,
-      detail: `${sp.buildDirs.map(b => `${b.path} 约 ${fmtGiB(b.allocatedBytes)}（${b.trackedFiles === 0 ? '无已跟踪文件' : `已跟踪文件 ${isNum(b.trackedFiles) ? b.trackedFiles : '未知'}`}，${b.ignored === true ? '命中忽略规则' : '未命中忽略规则'}）`).join('；')}。命中忽略规则不等于可以立即删除：.next 可能是运行服务依赖的构建产物，Rust 构建目录也可能包含正在使用的程序；处理前仍需检查文件占用和重建条件。`,
+      title: `${sp.buildDirs.length} 个构建目录${totalText}（条件性候选${unknownCount ? `，其中 ${unknownCount} 个大小未知` : ''}）`,
+      detail: `${sp.buildDirs.map((b, i) => `${b.path} ${about(states[i].bytes, states[i].lowerBound)}（${b.trackedFiles === 0 ? '无已跟踪文件' : `已跟踪文件 ${isNum(b.trackedFiles) ? b.trackedFiles : '未知'}`}，${b.ignored === true ? '命中忽略规则' : '未命中忽略规则'}）`).join('；')}。命中忽略规则不等于可以立即删除：.next 可能是运行服务依赖的构建产物，Rust 构建目录也可能包含正在使用的程序；处理前仍需检查文件占用和重建条件。${lower ? `${unknownCount ? `${unknownCount} 个目录大小未知，未计入合计` : ''}${unknownCount ? '；' : ''}部分统计未完成，合计只是下界。` : ''}`,
       paths: sp.buildDirs.map(b => b.path),
     });
   }
   if (sp.oldCodex.length) {
+    const codexText = sp.oldCodexState.unknown ? '合计大小未知' : about(sp.oldCodexBytes, sp.oldCodexState.lowerBound);
     add({
       id: 'codex-old-versions', severity: 'low', category: 'space', section: 'space',
-      title: `Codex 独立 CLI 保留了 ${sp.versions.length} 个版本目录，${sp.oldCodex.length} 个旧版约 ${fmtGiB(sp.oldCodexBytes)}`,
-      detail: '保留当前版与上一版；确认 current 不指向它们、没有进程从这些目录运行后才可隔离。这是待审候选，不是删除授权。',
+      title: `Codex 独立 CLI 保留了 ${sp.versions.length} 个版本目录，${sp.oldCodex.length} 个旧版${codexText}`,
+      detail: `保留当前版与上一版；确认 current 不指向它们、没有进程从这些目录运行后才可隔离。这是待审候选，不是删除授权。${sp.oldCodexState.unknown ? '旧版本大小全部未知，不能承诺回收量。' : sp.oldCodexState.lowerBound ? '部分旧版本大小未知或扫描未完成，合计只是下界。' : ''}`,
       paths: sp.oldCodex.map(v => v.path),
     });
   }
@@ -1067,6 +1117,16 @@ function npmGlobalIndex(e) {
   return idx;
 }
 
+/** 磁盘"宽裕"结论的三态口径：未采集、没有卷的容量可用、有卷未参与判定时都不能说成宽裕。
+ *  返回 null 才表示"已测卷确实宽裕"；否则返回可直接进文案的缺口说明。 */
+function diskComfortCaveat(facts) {
+  const d = facts.disk;
+  if (!d) return '磁盘状态本次未采集';
+  if (!d.vols || !d.vols.length) return '本次没有任何卷的容量口径可用';
+  if (d.skipped && d.skipped.length) return `已测卷宽裕，但 ${d.skipped.map(s => `${s.letter}${s.reason}`).join('；')}，这些卷未参与判定`;
+  return null;
+}
+
 function entrySuggestion(facts, ctx) {
   const e = facts.entry;
   const base = { id: 'entry', letter: 'B', title: '入口治理', order: 1 };
@@ -1157,10 +1217,13 @@ function entrySuggestion(facts, ctx) {
     ? `发现 ${problems.join('、')}。${steps.join('；')}。`
     : `本次未发现失效入口或重复安装，入口无需处理${disabledNames.length ? `（${disabledNames.join('、')} 的停用包装器只需厘清）` : ''}。`;
   const confirmed = [...e.broken.map(b => `${b.agent.name} 失效`), ...e.multi.filter(m => m.major).map(m => `${m.agent.name} 多入口`)];
+  const diskCaveat = diskComfortCaveat(facts);
   const rationale = major
     ? `${confirmed.length ? confirmed.join('、') + '是已经确认的问题；' : ''}入口治理不触碰缓存、会话和项目数据；隔离失效包装器是原地改名，可回滚。${ctx.pressure || ctx.lowElsewhere.length
       ? '磁盘虽有压力，仍建议把入口治理与缓存清理分开执行。'
-      : '磁盘目前足够宽裕，没必要为了几十 GiB 冒险触碰正在使用的环境。'}`
+      : (diskCaveat
+        ? `${diskCaveat}，不能据此说磁盘宽裕；在口径补全前也没必要为几十 GiB 冒险触碰正在使用的环境。`
+        : '磁盘目前足够宽裕，没必要为了几十 GiB 冒险触碰正在使用的环境。')}`
     : has
       ? '只有不在 PATH 前列或版本相同的旧安装，不影响当前使用；需要时先核对快捷方式与启动配置的引用再处理。'
       : '没有入口问题时无需治理；需要时用版本中心核对版本即可。';
@@ -1262,9 +1325,9 @@ function buildSuggestions(facts, cleanup, scan, cfg) {
       ? `${pressureVols.map(v => v.letter).join('、')} 空间偏低，第一轮缓存清理的收益最明确；每批单独确认，清理后可能需要重新下载。`
       : ctx.lowElsewhere.length
         ? `${ctx.lowElsewhere.join('、')} 空间偏低，但第一轮缓存候选不在这些盘上，清理它们缓解不了；应先按实际分配口径定位该盘的大目录。需要时再单独批准。`
-        : facts.disk
-          ? '磁盘宽裕，不必为几十 GiB 冒险；需要时再单独批准，清理后可能需要重新下载，影响离线使用和恢复速度。'
-          : '磁盘状态本次未采集，无法判断是否有空间压力；需要时再单独批准。';
+        : diskComfortCaveat(facts)
+          ? `${diskComfortCaveat(facts)}，无法确认没有空间压力；需要时再单独批准，清理后可能需要重新下载。`
+          : '磁盘宽裕，不必为几十 GiB 冒险；需要时再单独批准，清理后可能需要重新下载，影响离线使用和恢复速度。';
     list.push({
       id: 'cache-a', letter: 'A', title: '第一轮缓存清理', order: 4,
       summary: A.items.length
@@ -1302,11 +1365,19 @@ function buildSuggestions(facts, cleanup, scan, cfg) {
           : ms.lowerBound || !ms.known ? '扫描未完成，收益只是下界' : null)));
     }
     const B = cleanup.tiers[1];
-    const bd = sp ? sumKnown(sp.buildDirs.filter(b => b.trackedFiles === 0 && b.ignored === true).map(b => b.allocatedBytes)) : 0;
+    // 同一句话里只用一个口径：计数与求和都限于"满足隔离前置"的子集，其余单独说明。
+    const eligible = sp ? sp.buildDirs.filter(b => b.trackedFiles === 0 && b.ignored === true) : [];
+    const elStates = eligible.map(b => measureState(b));
+    const elKnown = elStates.filter(s => s.known);
+    const bd = sumKnown(elStates.map(s => s.bytes));
+    const bdLower = elKnown.length < elStates.length || elKnown.some(s => s.lowerBound);
+    const bdText = !sp || !sp.buildDirs.length ? '没有发现的构建目录'
+      : !eligible.length ? `${sp.buildDirs.length} 个构建目录都不满足隔离前置，无可计入项`
+        : `${eligible.length} 个满足隔离前置的构建目录${elKnown.length ? about(bd, bdLower) : '大小未知'}（共扫描 ${sp.buildDirs.length} 个，其余不满足前置未计入）`;
     list.push({
       id: 'cache-b', letter: null, title: '第二轮条件性候选', order: 5,
       summary: sp
-        ? `${sp.buildDirs.length} 个构建目录${about(bd, sp.buildDirs.some(b => measureState(b).lowerBound || !measureState(b).known))}${sp.oldCodex.length ? ` + 旧 Codex 独立版${sp.oldCodexState.unknown ? '大小未知' : about(sp.oldCodexBytes, sp.oldCodexState.lowerBound)}` : ''}，合计${about(B.totalBytes, B.lowerBound)}；uv、pnpm 只走原管理器命令，收益不相加。`
+        ? `${bdText}${sp.oldCodex.length ? ` + 旧 Codex 独立版${sp.oldCodexState.unknown ? '大小未知' : about(sp.oldCodexBytes, sp.oldCodexState.lowerBound)}` : ''}，合计${about(B.totalBytes, B.lowerBound)}；uv、pnpm 只走原管理器命令，收益不相加。`
         : '缓存与空间区块本次未采集，无法给出第二轮候选。',
       rationale: '命中忽略规则不等于可以立即删除；构建目录隔离是移到同卷、仓库外的 .cm-quarantine（瞬时、可回滚，不会在仓库里留下未跟踪内容），不释放空间，观察无影响后才能经单独的永久删除动作释放；Next.js 的 .next 可能被运行中的服务读取，只能逐项确认。uv、pnpm 存在硬链接引用或未完成扫描，不能承诺回收量。',
       recommended: false, risk: maxRisk(actions), actions,
@@ -1360,6 +1431,9 @@ function buildSuggestions(facts, cleanup, scan, cfg) {
 function buildConclusions(facts, cleanup, S) {
   const out = [];
   const d = facts.disk;
+  // 数据不全、没参与判定的卷：正面结论必须带上这个口子，不能说成"没有压力"。
+  const gap = d && d.skipped && d.skipped.length
+    ? d.skipped.map(s => `${s.letter} ${s.reason}，未判定`).join('；') : '';
   if (d && d.vols.length) {
     if (!d.low.length) {
       const c = d.vols.find(v => v.letter === 'C:');
@@ -1367,14 +1441,16 @@ function buildConclusions(facts, cleanup, S) {
       const tight = d.vols.slice().sort((a, b) => a.pct - b.pct)[0];
       const parts = [c, big].filter(Boolean).map(v => `${driveName(v.letter)}剩余约 ${fmtInt(v.freeGiB)} GiB`);
       const tail = tight && tight !== c && tight !== big ? `；${driveName(tight.letter)}相对更满，但仍剩约 ${fmtInt(tight.freeGiB)} GiB` : '';
-      out.push(`没有紧迫的磁盘空间压力。${parts.join('，')}${tail}。`);
+      out.push(`${gap ? `已测卷无压力；${gap}。` : '没有紧迫的磁盘空间压力。'}${parts.join('，')}${tail}。`);
     } else {
       const aVols = uniq(cleanup.tiers[0].items.map(i => volumeOf(i.path)));
       const helps = !aVols.length || d.low.some(v => aVols.includes(v.letter));
       out.push(`${d.low.map(v => `${v.letter} 剩余约 ${fmtInt(v.freeGiB)} GiB（${v.pct}%）`).join('，')}，低于提示阈值；${helps
         ? '可以按批次推进第一轮缓存清理，但仍需逐项批准。'
-        : '第一轮缓存候选不在这些盘上，清理缓存缓解不了，应先按实际分配口径定位该盘的大目录。'}`);
+        : '第一轮缓存候选不在这些盘上，清理缓存缓解不了，应先按实际分配口径定位该盘的大目录。'}${gap ? `另有 ${gap}。` : ''}`);
     }
+  } else if (gap) {
+    out.push(`磁盘容量本次无法判定：${gap}。未判定不等于没有压力。`);
   }
   const e = facts.entry;
   if (e) {

@@ -46,11 +46,7 @@ if (-not $out.Contains('volumes')) {
     })
   }
 }
-Step 'partitions' 'Get-Partition（DriveLetter -> DiskNumber）' {
-  $out.partitions = @(Get-Partition | Where-Object { "$($_.DriveLetter)" -match '^[A-Za-z]$' } | ForEach-Object {
-    [ordered]@{ letter = "$($_.DriveLetter):"; disk = [int]$_.DiskNumber }
-  })
-}
+` + H.PS_PARTITIONS_STEP + String.raw`
 if (-not $out.Contains('partitions')) {
   Step 'partitions-fallback' 'Get-CimInstance Win32_LogicalDiskToPartition' {
     $out.partitions = @(Get-CimInstance -ClassName Win32_LogicalDiskToPartition | ForEach-Object {
@@ -73,15 +69,24 @@ if (-not $out.Contains('disks')) {
     })
   }
 }
-Step 'physicalDisks' 'Get-PhysicalDisk（MediaType）' {
-  $out.media = @(Get-PhysicalDisk | ForEach-Object { [ordered]@{ deviceId = "$($_.DeviceId)"; mediaType = "$($_.MediaType)" } })
+Step 'physicalDisks' 'Get-PhysicalDisk 关联 Get-Disk（MediaType 按盘号配对）' {
+  $out.media = @(Get-PhysicalDisk | ForEach-Object {
+    $pd = $_
+    $nums = @()
+    try { $nums = @($pd | Get-Disk -ErrorAction Stop | ForEach-Object { [int]$_.Number }) } catch { $nums = @() }
+    [ordered]@{ deviceId = "$($pd.DeviceId)"; mediaType = "$($pd.MediaType)"; diskNumbers = $nums }
+  })
 }
 Step 'logonUi' 'Get-Process -Name LogonUI（只读：锁屏推断依据）' {
-  $lu = @(Get-Process -Name LogonUI -ErrorAction SilentlyContinue)
-  $out.logonUi = [ordered]@{ present = ($lu.Count -gt 0); count = $lu.Count }
+  try {
+    $lu = @(Get-Process -Name LogonUI -ErrorAction Stop)
+    $out.logonUi = [ordered]@{ present = ($lu.Count -gt 0); count = $lu.Count }
+  } catch {
+    if ("$($_.FullyQualifiedErrorId)" -match '^NoProcessFoundForGivenName') { $out.logonUi = [ordered]@{ present = $false; count = 0 } } else { throw }
+  }
 }
 Step 'monitor' 'Get-CimInstance root\wmi WmiMonitorBasicDisplayParams（只读：显示器电源状态）' {
-  $mon = @(Get-CimInstance -Namespace 'root/wmi' -ClassName WmiMonitorBasicDisplayParams -ErrorAction SilentlyContinue)
+  $mon = @(Get-CimInstance -Namespace 'root/wmi' -ClassName WmiMonitorBasicDisplayParams -ErrorAction Stop)
   $out.monitor = [ordered]@{ count = $mon.Count; active = @($mon | ForEach-Object { [bool]$_.Active }) }
 }
 $out | ConvertTo-Json -Depth 6 -Compress
@@ -144,10 +149,7 @@ function buildSystemData(raw, nowMs = Date.now()) {
     })),
   };
 
-  const normLetter = l => {
-    const m = /^([A-Za-z]):?$/.exec(String(l || '').trim());
-    return m ? `${m[1].toUpperCase()}:` : null;
-  };
+  const normLetter = H.normLetter;
   const letterDisk = new Map();
   for (const p of H.arr(raw.partitions)) {
     const l = normLetter(p.letter);
@@ -180,11 +182,23 @@ function buildSystemData(raw, nowMs = Date.now()) {
   }
   for (const ls of lettersByDisk.values()) ls.sort();
 
-  const media = new Map(H.arr(raw.media).map(m => [String(m.deviceId), m.mediaType]));
+  // 介质类型按「Get-PhysicalDisk 关联出来的 Get-Disk 盘号」配对，不再拿 Get-Disk 的 Number 去查
+  // 由 Get-PhysicalDisk DeviceId 建的表——两者属不同命名空间（Storage Spaces／多命名空间 NVMe 的
+  // DeviceId 形如 1-0，带读卡器时盘号也会错位），错配会把 A 盘介质安到 B 盘上。
+  // 只有 PowerShell 侧确证了 diskNumbers 才采信；配对不上就留空，不猜。
+  const mediaByNumber = new Map();
+  let mediaRows = 0, mediaPaired = 0;
+  for (const m of H.arr(raw.media)) {
+    mediaRows++;
+    const nums = H.arr(m.diskNumbers).map(Number).filter(Number.isInteger);
+    if (!nums.length) continue;
+    mediaPaired++;
+    for (const n of nums) if (!mediaByNumber.has(n)) mediaByNumber.set(n, m.mediaType);
+  }
   const physicalDisks = H.arr(raw.disks)
     .map(d => {
       const n = Number(d.number);
-      const mt = media.get(String(n));
+      const mt = mediaByNumber.get(n);
       return {
         number: n,
         model: H.nonEmpty(d.model) || '',
@@ -195,6 +209,13 @@ function buildSystemData(raw, nowMs = Date.now()) {
       };
     })
     .sort((a, b) => a.number - b.number);
+
+  // 盘号与物理盘介质对应关系未能确认时给出缺口说明（未知不折叠成「没有介质类型」）。
+  const limits = [];
+  const mediaStep = steps.get('physicalDisks');
+  if (mediaStep && mediaStep.ok && mediaRows > 0 && mediaPaired < mediaRows) {
+    limits.push('盘号与物理盘介质类型的对应关系未能完全确认（Get-Disk 与 Get-PhysicalDisk 属不同命名空间，Storage Spaces／多命名空间 NVMe 尤其如此）：未能确认对应关系的盘其介质类型记为未知，不会把 A 盘的介质类型安到 B 盘上');
+  }
 
   // 大盘在前，与契约示例 [["E:","F:"],["D:","K:"]] 的顺序一致；盘大小未知时按盘号。
   const diskSize = new Map(physicalDisks.map(d => [d.number, d.sizeBytes]));
@@ -224,14 +245,14 @@ function buildSystemData(raw, nowMs = Date.now()) {
     },
     cpu,
     memory,
-    pwsh: { version: (raw.pwsh && raw.pwsh.version) || null, path: (raw.pwsh && raw.pwsh.path) || U.PWSH },
-    isAdmin: raw.isAdmin === true,
+    pwsh: { version: (raw.pwsh && raw.pwsh.version) || null, path: H.nonEmpty(raw.pwsh && raw.pwsh.path) },
+    isAdmin: raw.isAdmin === true ? true : raw.isAdmin === false ? false : null,
     volumes,
     physicalDisks,
     sharedDiskGroups,
     presence,
   };
-  return { data, problems };
+  return { data, problems, limits };
 }
 
 async function run(ctx) {
@@ -244,11 +265,12 @@ async function run(ctx) {
     return null;
   }
   H.recordSteps(ctx, r.data.steps, 'system/');
-  const { data, problems } = buildSystemData(r.data);
+  const { data, problems, limits } = buildSystemData(r.data);
   for (const p of problems) {
     ctx.addError(p.step, p.error);
     ctx.addLimit(p.limit);
   }
+  for (const l of limits || []) ctx.addLimit(l);
   if (data.presence) for (const l of data.presence.limits) ctx.addLimit(l);
   ctx.progress(100, `卷 ${data.volumes.length} 个，物理盘 ${data.physicalDisks.length} 块`);
   return data;

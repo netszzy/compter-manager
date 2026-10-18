@@ -81,18 +81,24 @@ async function processCheck(env, dirs, label) {
   const r = await env.guard.processesUnder(dirs);
   if (!r.ok) return H.pc(`没有进程从${label}运行`, false, `无法查询进程：${r.error}`);
   const note = r.unknownExe ? `（另有 ${r.unknownExe} 个进程的程序路径无权读取，未纳入判断）` : '';
-  return H.pc(`没有进程从${label}运行`, r.processes.length === 0, r.processes.length
-    ? `正在运行：${r.processes.map(p => `${p.name}(${p.pid})`).join('、')}${note}`
-    : `未发现${note}`);
+  if (r.processes.length) {
+    return H.pc(`没有进程从${label}运行`, false, `正在运行：${r.processes.map(p => `${p.name}(${p.pid})`).join('、')}${note}`);
+  }
+  // 读不到程序路径的多是提权进程，它们可能正从该目录运行：不能声称"没有进程在运行"。
+  // 也不因此阻断（真在用则改名会自然失败），按「未定」显示成警告。
+  if (r.conclusive === false) return H.pc(`未能完全确认没有进程从${label}运行`, false, `未发现${note}`, false);
+  return H.pc(`没有进程从${label}运行`, true, `未发现${note}`);
 }
 
 async function lockCheck(env, files, extraNote) {
   const r = await env.guard.findLockers(files);
   const notes = [r.note, extraNote].filter(Boolean).join('；');
   if (!r.ok) return H.pc('没有文件被占用', false, `无法检查文件占用：${r.error}`);
-  return H.pc('没有文件被占用', r.lockers.length === 0, r.lockers.length
-    ? `占用进程：${r.lockers.map(l => `${l.name || '未知'}(${l.pid})`).join('、')}`
-    : `检查了 ${r.checked} 个文件，未发现占用${notes ? `；${notes}` : ''}`);
+  if (r.lockers.length) return H.pc('没有文件被占用', false, `占用进程：${r.lockers.map(l => `${l.name || '未知'}(${l.pid})`).join('、')}`);
+  if (r.conclusive === false) {
+    return H.pc('未能完全确认没有文件被占用', false, `只抽样检查了 ${r.checked}/${r.total} 个文件，未覆盖的部分未知${notes ? `；${notes}` : ''}`, false);
+  }
+  return H.pc('没有文件被占用', true, `检查了 ${r.checked} 个文件，未发现占用${notes ? `；${notes}` : ''}`);
 }
 
 // ---------- 启动类 ----------
@@ -303,7 +309,9 @@ function cacheDef(o) {
       const info = cacheInfo(scan, config, o.targetIdOf(params), o.partId);
       if (!info.t) return no('本次巡检没有测量这个缓存');
       if (info.t.exists === false) return no('缓存目录不存在');
-      if (!info.bytes) return no('巡检测得占用为 0，无需清理');
+      // null/undefined 是「未测得」，与「测得为 0」不是一回事；不能把未测量报成「无需清理」
+      if (info.bytes == null) return no('巡检未能测得该缓存的占用（可能是无权限或遍历未完成），无法确认可清理');
+      if (info.bytes === 0) return no('巡检测得占用为 0，无需清理');
       const tl = H.tool(scan, o.toolId);
       if (!tl || !tl.found) return no(`巡检未找到 ${o.toolName}`);
       return OK;
@@ -354,18 +362,26 @@ function cacheDef(o) {
     async verify(env, plan) {
       const t = plan.targets[0];
       const m = await walk(t.path, { budgetMs: 60000 });
+      // 只有 ENOENT 才算"目录已不存在"；权限抖动/瞬时 IO 错分不清 → 核验降级为不通过
+      const gone = !m.exists && m.statErrorCode === 'ENOENT';
+      const unmeasurable = !m.exists && m.statErrorCode != null && m.statErrorCode !== 'ENOENT';
       const after = m.exists ? m.allocatedBytes : 0;
-      const shrunk = !m.exists || (t.bytes ? after < t.bytes * 0.5 : true) || after < 64 * U.MiB;
-      const freed = t.bytes != null ? Math.max(0, t.bytes - after) : null;
-      const checks = [{
-        name: '重新测量',
-        ok: o.strict ? shrunk : true,
-        detail: `巡检时 ${H.fmtBytes(t.bytes)}，现在 ${m.exists ? `${H.fmtBytes(after)}${m.complete ? '' : '（至少，测量未完成）'}` : '目录已不存在'}；约释放 ${H.fmtBytes(freed)}${o.strict ? '' : '（prune 只删未引用条目，释放量取决于现场）'}`,
-      }];
+      const shrunk = gone || (t.bytes ? after < t.bytes * 0.5 : true) || after < 64 * U.MiB;
+      // 精确释放量要求遍历完整且没有拒绝访问，否则只能给下界
+      const precise = m.complete && m.denied === 0;
+      const freed = (t.bytes == null || !precise) ? null : Math.max(0, t.bytes - after);
+      const freedText = freed != null ? `约释放 ${H.fmtBytes(freed)}` : '释放量只是下界（未能完成精确测量）';
+      const rmName = o.strict ? '重新测量' : '重新测量（prune 释放量取决于现场）';
+      const recheck = unmeasurable
+        ? { name: rmName, ok: false, blocking: true,
+            detail: `无法确认目录是否已清空：读取 ${t.path} 出错（${m.statErrorCode}）` }
+        : { name: rmName, ok: o.strict ? shrunk : true, blocking: o.strict,
+            detail: `巡检时 ${H.fmtBytes(t.bytes)}，现在 ${m.exists ? `${H.fmtBytes(after)}${precise ? '' : '（至少，测量未完成）'}` : '目录已不存在'}；${freedText}${o.strict ? '' : '（prune 只删未引用条目，释放量取决于现场）'}` };
+      const checks = [recheck];
       const exe = plan.commands[0].file;
       const out = await H.query(env, exe, o.versionArgs, { cwd: home() });
       checks.push({ name: `${o.toolName} 仍可运行`, ok: !!out, detail: out ? U.firstLine(out) : '版本查询失败' });
-      return { ok: checks.every(c => c.ok), checks, freedBytes: freed };
+      return { ok: checks.every(c => c.blocking === false ? true : c.ok), checks, freedBytes: freed };
     },
   };
 }
@@ -674,6 +690,34 @@ def({
   verify: (env, plan) => verifyFiles([plan.facts.file]),
 });
 
+// 失效入口与被遮蔽旧入口两个隔离动作：execute/rollback 行为完全一致，只是提示里的名词不同；改名结果核验也一致。
+function quarantineEntry(noun) {
+  return {
+    async execute(env, plan, io) {
+      const r = await Q.disableFiles(plan.targets.map(t => t.path), io.log);
+      return {
+        ok: r.ok,
+        summary: r.ok ? `已隔离 ${r.renames.length} 个${noun}` : `隔离中断：${r.error}（已完成 ${r.renames.length} 个，可回滚）`,
+        details: { renames: r.renames },
+        undo: r.renames.length ? { renames: r.renames } : undefined,
+      };
+    },
+    async rollback(env, record, io) {
+      return Q.restoreRenames(record.undo && record.undo.renames, io.log);
+    },
+  };
+}
+// 逐项确认改名后「原名已空、目标名存在」——两个隔离动作的这段核验逐行相同
+async function renameResultChecks(renames) {
+  const checks = [];
+  for (const r of renames) {
+    const gone = !(await H.lstatSafe(r.from));
+    const there = !!(await H.lstatSafe(r.to));
+    checks.push({ name: `已改名 ${path.basename(r.from)}`, ok: gone && there, detail: gone && there ? r.to : '改名结果与预期不符' });
+  }
+  return checks;
+}
+
 def({
   id: 'entry.quarantine-wrapper', title: '隔离失效命令入口', suggestion: 'entry', tier: null, kind: 'quarantine', risk: 'low',
   paramsSpec: { command: '命令名，如 gemini' },
@@ -717,7 +761,8 @@ def({
     const pre = [scanFreshCheck(env), H.pc('找到目标缺失的包装器', cands.length > 0, cands.length ? `${cands.length} 个：${cands.map(c => path.basename(c.file)).join('、')}` : '现场没有目标缺失的包装器（可能已修复）')];
     for (const c of cands) {
       const dest = `${c.file}${Q.WRAPPER_TAG}`;
-      pre.push(H.pc(`隔离名可用：${path.basename(dest)}`, !(await H.lstatSafe(dest)), (await H.lstatSafe(dest)) ? `${dest} 已存在` : '可用'));
+      const taken = await H.lstatSafe(dest);
+      pre.push(H.pc(`隔离名可用：${path.basename(dest)}`, !taken, taken ? `${dest} 已存在` : '可用'));
     }
     const others = H.arr(a && a.resolutions).filter(r => !cands.some(c => H.samePath(c.file, r.path)) && r.kind !== 'disabled');
     return body({
@@ -734,31 +779,15 @@ def({
       prechecks: pre,
     });
   },
-  async execute(env, plan, io) {
-    const r = await Q.disableFiles(plan.targets.map(t => t.path), io.log);
-    return {
-      ok: r.ok,
-      summary: r.ok ? `已隔离 ${r.renames.length} 个失效入口` : `隔离中断：${r.error}（已完成 ${r.renames.length} 个，可回滚）`,
-      details: { renames: r.renames },
-      undo: r.renames.length ? { renames: r.renames } : undefined,
-    };
-  },
+  ...quarantineEntry('失效入口'),
   async verify(env, plan, result) {
     const renames = H.arr(result.details && result.details.renames);
-    const checks = [];
-    for (const r of renames) {
-      const gone = !(await H.lstatSafe(r.from));
-      const there = !!(await H.lstatSafe(r.to));
-      checks.push({ name: `已改名 ${path.basename(r.from)}`, ok: gone && there, detail: gone && there ? r.to : '改名结果与预期不符' });
-    }
+    const checks = await renameResultChecks(renames);
     const cmd = plan.params.command;
     const res = await resolveCommand(env, cmd);
     const still = res.paths.filter(p => renames.some(r => H.samePath(r.from, p)));
     checks.push({ name: `${cmd} 不再解析到失效入口`, ok: res.ok && !still.length, detail: !res.ok ? `无法查询：${res.error}` : (still.length ? `仍解析到 ${still.join('、')}` : (res.paths.length ? `当前解析：${res.paths[0]}` : '当前没有可用入口')) });
     return { ok: checks.every(c => c.ok), checks };
-  },
-  async rollback(env, record, io) {
-    return Q.restoreRenames(record.undo && record.undo.renames, io.log);
   },
 });
 
@@ -890,23 +919,10 @@ def({
       facts: { primary: a.primary },
     });
   },
-  async execute(env, plan, io) {
-    const r = await Q.disableFiles(plan.targets.map(t => t.path), io.log);
-    return {
-      ok: r.ok,
-      summary: r.ok ? `已隔离 ${r.renames.length} 个旧入口` : `隔离中断：${r.error}（已完成 ${r.renames.length} 个，可回滚）`,
-      details: { renames: r.renames },
-      undo: r.renames.length ? { renames: r.renames } : undefined,
-    };
-  },
+  ...quarantineEntry('旧入口'),
   async verify(env, plan, result) {
     const renames = H.arr(result.details && result.details.renames);
-    const checks = [];
-    for (const r of renames) {
-      const gone = !(await H.lstatSafe(r.from));
-      const there = !!(await H.lstatSafe(r.to));
-      checks.push({ name: `已改名 ${path.basename(r.from)}`, ok: gone && there, detail: gone && there ? r.to : '改名结果与预期不符' });
-    }
+    const checks = await renameResultChecks(renames);
     const cmd = plan.params.command;
     const res = await resolveCommand(env, cmd);
     const still = res.paths.filter(p => renames.some(r => H.samePath(r.from, p)));
@@ -914,9 +930,6 @@ def({
     checks.push({ name: `${cmd} 不再解析到旧入口`, ok: res.ok && !still.length, detail: !res.ok ? `无法查询：${res.error}` : (still.length ? `仍解析到 ${still.join('、')}` : '通过') });
     checks.push({ name: `${cmd} 首选仍是原首选入口`, ok: primaryFirst, detail: res.ok ? (res.paths[0] || '没有解析结果') : `无法查询：${res.error}` });
     return { ok: checks.every(c => c.ok), checks };
-  },
-  async rollback(env, record, io) {
-    return Q.restoreRenames(record.undo && record.undo.renames, io.log);
   },
 });
 
@@ -1206,7 +1219,7 @@ def(cacheDef({
   command: (exe, info) => ({ display: `pnpm store prune --store-dir ${info.dir}`, file: exe, args: ['store', 'prune', '--store-dir', info.dir] }),
   versionArgs: ['--version'],
   // E:\.pnpm-store 只有 1 级深度，按目标放行深度规则；其余规则照常生效。
-  guardAllow: info => (info.dir && require('./guard').depthOf(info.dir) < 3 ? ['shallow'] : []),
+  guardAllow: info => (info.dir && guard.depthOf(info.dir) < 3 ? ['shallow'] : []),
   keep: () => ['仍被项目引用的包不会被删除', '另一块盘上的 store 不在本次范围'],
   impact: info => ['预计收益取巡检实际占用，是上限不是承诺；store 内大量硬链接与项目共享', ...(info.complete ? [] : ['巡检时该 store 未遍历完成，占用只是下界'])],
 }));
@@ -1520,7 +1533,8 @@ function installDef({ id, toolId, name, wingetId, extraKeep }) {
       const exe = await firstExisting(cfgExes(env.config));
       return { ok: listed, checks: [
         { name: 'winget 已登记安装', ok: listed, detail: listed ? wingetId : `winget list 未列出（退出码 ${res.code}）` },
-        { name: '程序位于配置的位置', ok: true, detail: exe || '不在配置列出的位置（以 winget 登记为准）' },
+        // 只做信息展示：winget 装的位置可能与配置不同（快捷方式、多盘符），不阻断核验
+        { name: '配置位置（信息项）', ok: !!exe, blocking: false, detail: exe ? `配置位置存在：${exe}` : '不在配置列出的位置（以 winget 登记为准）' },
       ] };
     },
     async rollback(env, record, io) {
@@ -1632,6 +1646,9 @@ if ("$cur" -cne $env:CM_EXPECT) { [ordered]@{ ok = $false; reason = 'changed' } 
 $kind = [Microsoft.Win32.RegistryValueKind]$env:CM_KIND
 $k.SetValue('Path', $env:CM_VALUE, $kind)
 $k.Close()
+# 广播只是让已打开的会话尽快看到新值：它失败不能把"已经写成的新值"报成失败，否则记录与现场不一致。
+$broadcast = $true
+try {
 if (-not ('CmEnvBroadcast' -as [type])) {
 Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices;
@@ -1643,7 +1660,8 @@ public static class CmEnvBroadcast {
 }
 $r = [UIntPtr]::Zero
 [void][CmEnvBroadcast]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$r)
-[ordered]@{ ok = $true } | ConvertTo-Json -Compress
+} catch { $broadcast = $false }
+[ordered]@{ ok = $true; broadcast = $broadcast } | ConvertTo-Json -Compress
 `;
 
 const pathKey = s => String(s || '').trim().replace(/[\\/]+$/, '').toLowerCase();
@@ -1657,16 +1675,22 @@ function expandVars(s, envMap) {
 /**
  * 纯函数：给出清理后的用户级 PATH。只删三类：空条目、与前面（用户级或系统级）重复的条目、目录确实不存在的条目。
  * 含无法展开的变量、相对路径、盘符不存在（移动盘/未挂载）、无法确认是否存在的条目一律保留。
+ * 末尾分号产生的空条目不算 removed（不改变解析结果），单独放进 notes 让调用方在文案里显式说明。
  * @param {{raw:string, machine:string, envMap:object, probe:Map<string,'exists'|'missing'|'unknown'|'no-drive'>}} o
  */
 function planUserPath({ raw, machine, envMap, probe }) {
   const parts = String(raw || '').split(';');
   const seen = new Set(String(machine || '').split(';').map(x => expandVars(x, envMap)).map(pathKey).filter(Boolean));
   const machineKeys = new Set(seen);
-  const keep = [], removed = [], kept = [];
+  const keep = [], removed = [], kept = [], notes = [];
   for (const [i, entry] of parts.entries()) {
     const t = entry.trim();
-    if (!t) { if (i < parts.length - 1 || parts.length === 1) removed.push({ entry, reason: '空条目' }); continue; }
+    if (!t) {
+      // 末尾分号产生的空条目不改变解析结果，但会让新值与旧值不同；单独记一笔让它在确认文案里显式出现
+      if (i === parts.length - 1 && parts.length > 1) { notes.push('末尾分号'); continue; }
+      removed.push({ entry, reason: '空条目' });
+      continue;
+    }
     const ex = expandVars(t, envMap);
     const key = pathKey(ex);
     if (seen.has(key)) { removed.push({ entry: t, reason: machineKeys.has(key) ? '与系统级 PATH 重复（系统级排在前面，已生效）' : '与前面的用户级条目重复' }); continue; }
@@ -1679,7 +1703,7 @@ function planUserPath({ raw, machine, envMap, probe }) {
     if (st === 'no-drive') kept.push({ entry: t, reason: '盘符当前不存在（可能是移动盘或未挂载），保留' });
     else if (st === 'unknown') kept.push({ entry: t, reason: '无法确认是否存在，保留' });
   }
-  return { value: keep.join(';'), removed, kept };
+  return { value: keep.join(';'), removed, kept, notes };
 }
 
 async function probePaths(raw, envMap) {
@@ -1705,7 +1729,7 @@ async function readUserPath(env) {
 async function writeUserPath(env, expect, value, kind) {
   const r = await env.pwshJson(USER_PATH_WRITE, { timeoutMs: 60000, env: { ...process.env, CM_EXPECT: expect, CM_VALUE: value, CM_KIND: kind } });
   if (!r.ok) return { ok: false, reason: r.error };
-  return r.data && r.data.ok ? { ok: true } : { ok: false, reason: r.data && r.data.reason === 'changed' ? '写入前发现 PATH 已被其他程序修改，未写入' : '写入失败' };
+  return r.data && r.data.ok ? { ok: true, broadcast: r.data.broadcast !== false } : { ok: false, reason: r.data && r.data.reason === 'changed' ? '写入前发现 PATH 已被其他程序修改，未写入' : '写入失败' };
 }
 
 def({
@@ -1721,7 +1745,7 @@ def({
   async plan(env) {
     const cur = await readUserPath(env);
     const pre = [H.pc('读取 HKCU\\Environment\\Path', cur.ok && cur.raw != null, cur.ok ? (cur.raw == null ? '用户级 PATH 不存在' : `类型 ${cur.kind}，${cur.raw.split(';').filter(Boolean).length} 个条目`) : cur.error)];
-    let plan = { value: '', removed: [], kept: [] };
+    let plan = { value: '', removed: [], kept: [], notes: [] };
     if (cur.ok && cur.raw != null) {
       pre.push(H.pc('值类型是字符串（REG_SZ / REG_EXPAND_SZ）', ['String', 'ExpandString'].includes(cur.kind), cur.kind || '未知'));
       plan = planUserPath({ raw: cur.raw, machine: cur.machine, envMap: process.env, probe: await probePaths(cur.raw, process.env) });
@@ -1737,7 +1761,11 @@ def({
         { display: `写入 HKCU\\Environment\\Path（${cur.kind || '?'}，原值指纹 ${rawHash}）并广播 WM_SETTINGCHANGE`, file: 'pwsh', args: [] },
       ],
       keep: ['系统级 PATH（HKLM）不动', ...plan.kept.map(k => `保留 ${k.entry}（${k.reason}）`)],
-      impact: ['新开的终端/程序才会看到新 PATH；已打开的窗口保留旧值', '只删除不存在的目录和重复项，命令解析结果不应改变'],
+      impact: [
+        '新开的终端/程序才会看到新 PATH；已打开的窗口保留旧值',
+        '只删除不存在的目录和重复项，命令解析结果不应改变',
+        ...(plan.notes.includes('末尾分号') ? ['原 PATH 末尾的多余分号会在写入的新值中去掉——纯格式差异，不改变任何条目的解析结果'] : []),
+      ],
       backup: '执行前把原值与类型导出到 reports/<时间>-user-path-backup.json',
       rollback: '写回原值与原类型；若期间 PATH 又被其他程序改过则拒绝回滚（不覆盖）',
       prechecks: pre,
@@ -1752,8 +1780,20 @@ def({
     await fsp.writeFile(file, JSON.stringify({ key: 'HKCU\\Environment\\Path', kind: f.kind, value: f.raw, newValue: f.value, removed: f.removed, at: new Date(env.nowMs()).toISOString() }, null, 2), { encoding: 'utf8', flag: 'wx' });
     io.log(`已导出备份：${file}`);
     const w = await writeUserPath(env, f.raw, f.value, f.kind);
-    if (!w.ok) return { ok: false, summary: w.reason, details: { backup: file } };
-    io.log(`已写入用户级 PATH，删除 ${f.removed.length} 个条目`);
+    if (!w.ok) {
+      // SetValue 之后还有 Add-Type 与广播步骤：它们报错会让整次调用看起来"失败"，而注册表其实已经改过。
+      // 回读现场确认：已生效就必须登记 undo，否则记录说没改、现场却改了，界面也拿不到回滚入口。
+      const after = await readUserPath(env);
+      if (after.ok && after.raw === f.value) {
+        io.log(`PATH 已改为新值，但收尾步骤报错（${w.reason}）`);
+        return {
+          ok: false, summary: `${w.reason}；PATH 实际已改为新值，可回滚`, details: { backup: file, written: true },
+          undo: { userPath: { kind: f.kind, value: f.raw, written: f.value, backup: file } },
+        };
+      }
+      return { ok: false, summary: w.reason, details: { backup: file } };
+    }
+    io.log(`已写入用户级 PATH，删除 ${f.removed.length} 个条目${w.broadcast === false ? '（广播 WM_SETTINGCHANGE 未成功：新开的程序仍会拿到新值，已打开的窗口要重开才看得到）' : ''}`);
     return { ok: true, summary: `已从用户级 PATH 删除 ${f.removed.length} 个条目，备份 ${file}`, details: { backup: file }, undo: { userPath: { kind: f.kind, value: f.raw, written: f.value, backup: file } } };
   },
   async verify(env, plan) {
@@ -1799,4 +1839,4 @@ function checkAvailable(actionId, params, scan, config) {
   try { return d.available(scan, config, p); } catch (e) { return no(`可用性判断失败：${e.message}`); }
 }
 
-module.exports = { DEFS, get, checkAvailable, planUserPath, userPathIssues, expandVars, urlWhitelist, ACTION_IDS: DEFS.map(d => d.id), badParams, EXEC_ID_RE, SCAN_ID_RE };
+module.exports = { DEFS, get, checkAvailable, planUserPath, userPathIssues, expandVars, urlWhitelist, ACTION_IDS: DEFS.map(d => d.id), PURGEABLE, badParams, EXEC_ID_RE, SCAN_ID_RE };

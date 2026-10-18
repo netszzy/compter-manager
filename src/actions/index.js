@@ -241,6 +241,8 @@ function describe(def, scan, config) {
     paramsSpec: def.paramsSpec || {},
     requiresConfirm: typeof def.confirm === 'function',
     rollbackable: typeof def.rollback === 'function',
+    // 永久删除入口由动作目录把守，前端不再自己抄一份 id 清单（两处漂移会让人看不到入口）。
+    purgeable: catalog.PURGEABLE.has(def.id),
     available, instances,
   };
 }
@@ -278,6 +280,11 @@ async function prunePlans(env) {
 async function createPlan(actionId, params, deps = {}) {
   const def = catalog.get(actionId);
   if (!def) throw reject('UNKNOWN_ACTION', `未知动作：${actionId}`);
+  // 变更型动作必须自带逐字确认短语：只靠每个 def 自觉写 confirm 是 fail-open 的默认值，
+  // 漏写一个就等于"无需确认即可改机"，所以在注册层直接拒绝生成计划。
+  if (!NON_MUTATING_KINDS.has(def.kind) && typeof def.confirm !== 'function') {
+    throw reject('NO_CONFIRM_PHRASE', `动作 ${def.id} 属于变更类型（${def.kind}）却没有定义确认短语，已拒绝生成计划`);
+  }
   const p = def.normalize(params || {});
   const env = await buildEnv(deps);
   const av = safeAvailable(def, env, p);

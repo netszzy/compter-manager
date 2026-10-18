@@ -16,17 +16,16 @@ Step 'admin' 'WindowsPrincipal.IsInRole(Administrator)' {
   $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
   $out.isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
-Step 'physical' 'Get-PhysicalDisk' {
+Step 'physical' 'Get-PhysicalDisk 关联 Get-Disk（介质/盘号配对）' {
   $out.physical = @(Get-PhysicalDisk | ForEach-Object {
-    [ordered]@{ deviceId = "$($_.DeviceId)"; model = "$($_.FriendlyName)".Trim(); mediaType = "$($_.MediaType)"; busType = "$($_.BusType)"
-      size = [long]$_.Size; health = "$($_.HealthStatus)"; operational = "$(@($_.OperationalStatus) -join ',')" }
+    $pd = $_
+    $nums = @()
+    try { $nums = @($pd | Get-Disk -ErrorAction Stop | ForEach-Object { [int]$_.Number }) } catch { $nums = @() }
+    [ordered]@{ deviceId = "$($pd.DeviceId)"; diskNumbers = $nums; model = "$($pd.FriendlyName)".Trim(); mediaType = "$($pd.MediaType)"; busType = "$($pd.BusType)"
+      size = [long]$pd.Size; health = "$($pd.HealthStatus)"; operational = "$(@($pd.OperationalStatus) -join ',')" }
   })
 }
-Step 'partitions' 'Get-Partition（DriveLetter -> DiskNumber）' {
-  $out.partitions = @(Get-Partition | Where-Object { "$($_.DriveLetter)" -match '^[A-Za-z]$' } | ForEach-Object {
-    [ordered]@{ letter = "$($_.DriveLetter):"; disk = [int]$_.DiskNumber }
-  })
-}
+` + H.PS_PARTITIONS_STEP + String.raw`
 Step 'events' 'Get-WinEvent System（近 ${EVENT_DAYS} 天，Level 1-3，disk/Ntfs/stornvme/storahci）' {
   $providers = @(${EVENT_PROVIDERS.map(p => `'${p}'`).join(', ')})
   $ev = @()
@@ -74,6 +73,15 @@ const STEP_LIMITS = {
 };
 
 const num = v => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+// Get-StorageReliabilityCounter 对「控制器不提供」的字段会返回该类型最大值哨兵（UInt16→65535、UInt32→4294967295、UInt8→255）。
+// 按字段位宽过滤，避免把哨兵当成真实读数（否则报告里会出现「温度 65535℃」这类假高危）。
+const SMART_U8_UNKNOWN = 255;
+const SMART_U16_UNKNOWN = 65535;
+const SMART_U32_UNKNOWN = 4294967295;
+const numU8 = v => { const n = num(v); return n === null || n === SMART_U8_UNKNOWN ? null : n; };
+const numU16 = v => { const n = num(v); return n === null || n === SMART_U16_UNKNOWN ? null : n; };
+const numU32 = v => { const n = num(v); return n === null || n === SMART_U32_UNKNOWN ? null : n; };
+const numWear = v => { const n = numU8(v); return n === SMART_U16_UNKNOWN ? null : n; };
 const LEVEL_NAME = { 1: 'critical', 2: 'error', 3: 'warning' };
 
 /** nvidia-smi CSV（noheader,nounits）→ GPU 列表；[N/A]、[Not Supported] 记 null。 */
@@ -98,26 +106,32 @@ function buildHealthData(raw) {
   const steps = H.stepMap(raw);
   const problems = [];
   for (const s of steps.values()) {
-    if (s.name === 'reliability') continue;
     if (!s.ok) problems.push({ step: s.name, error: s.error || 'failed', limit: STEP_LIMITS[s.name] || `${s.name} 查询失败` });
   }
   const isAdmin = raw.isAdmin === true ? true : raw.isAdmin === false ? false : null;
-  const letters = new Map();
+  // 分区按 Get-Disk 盘号命名空间（Get-Partition.DiskNumber）建表。
+  const lettersByDisk = new Map();
   for (const p of H.arr(raw.partitions)) {
-    const m = /^([A-Za-z]):?$/.exec(String(p.letter || '').trim());
+    const l = H.normLetter(p.letter);
     const d = Number(p.disk);
-    if (!m || !Number.isInteger(d)) continue;
-    if (!letters.has(d)) letters.set(d, []);
-    letters.get(d).push(`${m[1].toUpperCase()}:`);
+    if (!l || !Number.isInteger(d)) continue;
+    if (!lettersByDisk.has(d)) lettersByDisk.set(d, []);
+    lettersByDisk.get(d).push(l);
   }
   const disks = H.arr(raw.physical).map(d => {
-    const n = num(d.deviceId);
+    // 盘号/分区对应只在 PowerShell 侧确证了 diskNumbers（Get-PhysicalDisk | Get-Disk）时才可信；
+    // 拿 Get-PhysicalDisk 的 DeviceId（形如 1-0）去套 Get-Disk 盘号是跨命名空间错配，会把 A 盘的分区安到 B 盘上。
+    const nums = H.arr(d.diskNumbers).map(Number).filter(Number.isInteger);
+    const deviceId = H.nonEmpty(d.deviceId);
+    const number = nums.length ? nums[0] : num(d.deviceId);
+    const srcNums = nums.length ? nums : (Number.isInteger(number) ? [number] : []);
+    const diskLetters = [...new Set(srcNums.flatMap(k => lettersByDisk.get(k) || []))].sort();
     const mt = H.nonEmpty(d.mediaType);
     return {
-      number: n, model: H.nonEmpty(d.model) || '', mediaType: mt && !/^(unspecified|unknown|0)$/i.test(mt) ? mt : null,
+      number, deviceId, model: H.nonEmpty(d.model) || '', mediaType: mt && !/^(unspecified|unknown|0)$/i.test(mt) ? mt : null,
       busType: H.nonEmpty(d.busType), sizeBytes: num(d.size) || 0,
       healthStatus: H.nonEmpty(d.health), operationalStatus: H.nonEmpty(d.operational),
-      letters: (letters.get(n) || []).sort(), reliability: null, reliabilityError: null,
+      letters: diskLetters, reliability: null, reliabilityError: null,
     };
   }).sort((a, b) => (a.number ?? 99) - (b.number ?? 99));
 
@@ -143,17 +157,27 @@ function buildHealthData(raw) {
 }
 
 function applyReliability(disks, reliabilityArray) {
-  const rel = new Map(H.arr(reliabilityArray).map(r => [String(r.deviceId), r]));
+  // reliability.ps1 与 Get-PhysicalDisk 同命名空间（都按 DeviceId 输出），优先按 deviceId 字符串配对；
+  // 兼容旧形状：再按 diskNumbers（Get-Disk 盘号）与把盘号当 deviceId 的字符串各兜一次。
+  const relByDeviceId = new Map();
+  const relByNumber = new Map();
+  for (const r of H.arr(reliabilityArray)) {
+    if (!r) continue;
+    if (r.deviceId != null && String(r.deviceId) !== '') relByDeviceId.set(String(r.deviceId), r);
+    for (const n of H.arr(r.diskNumbers).map(Number).filter(Number.isInteger)) if (!relByNumber.has(n)) relByNumber.set(n, r);
+  }
   const relFailed = [];
   const updated = H.arr(disks).map(d => {
-    const r = rel.get(String(d.number)) || null;
+    const r = (d.deviceId != null ? relByDeviceId.get(String(d.deviceId)) : null)
+      || (Number.isInteger(d.number) ? (relByNumber.get(d.number) || relByDeviceId.get(String(d.number))) : null)
+      || null;
     let reliability = null, reliabilityError = null;
     if (r && r.ok) {
       reliability = {
-        temperatureC: num(r.temperature) || null, temperatureMaxC: num(r.temperatureMax) || null, powerOnHours: num(r.powerOnHours),
-        readErrorsTotal: num(r.readErrorsTotal), readErrorsUncorrected: num(r.readErrorsUncorrected),
-        writeErrorsTotal: num(r.writeErrorsTotal), writeErrorsUncorrected: num(r.writeErrorsUncorrected),
-        startStopCycles: num(r.startStop), loadUnloadCycles: num(r.loadUnload), wearPct: num(r.wear),
+        temperatureC: numU16(r.temperature) || null, temperatureMaxC: numU16(r.temperatureMax) || null, powerOnHours: numU32(r.powerOnHours),
+        readErrorsTotal: numU32(r.readErrorsTotal), readErrorsUncorrected: numU32(r.readErrorsUncorrected),
+        writeErrorsTotal: numU32(r.writeErrorsTotal), writeErrorsUncorrected: numU32(r.writeErrorsUncorrected),
+        startStopCycles: numU32(r.startStop), loadUnloadCycles: numU32(r.loadUnload), wearPct: numWear(r.wear),
       };
       if (Object.values(reliability).every(v => v == null)) {
         reliability = null;

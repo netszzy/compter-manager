@@ -53,6 +53,9 @@ function parsePathext(s) {
 /**
  * 判断目录项是否是 command 的入口。返回 null 表示无关（含 .bak/.old 等备份文件）。
  * 已禁用变体：<cmd>.<ext>.disabled-by-* 或 <cmd>.disabled-*，ext 记原扩展名。
+ * 无扩展名只能先按 wrapper 登记（PARSABLE_EXT 含 ''，随后读文本判断）；
+ * 读到二进制时由采集侧按 resolveWrapper 的 readState='native' 改判为原生入口，
+ * 否则这份以无扩展名发布的原生安装会既走不到 native 也走不到 wrapperTarget，从 installs 里消失。
  */
 function classifyEntry(fileName, command, pathext) {
   const name = lower(fileName), cmd = lower(command);
@@ -196,6 +199,12 @@ function parseWrapperText(text, file, env) {
   return pickTarget(cands, file);
 }
 
+/**
+ * 读取入口文件的前 64KB 并判定类型（三态，绝不把「读不到」当成「不是脚本」）。
+ * @returns {Promise<{text:string|null, binary:boolean, truncated:boolean, error:string|null}>}
+ *  binary=true 表示内容是二进制（很可能就是以无扩展名发布的原生入口）；
+ *  error 非空表示根本没读到（不存在、权限、目录）。两者含义不同，调用方要分开处理。
+ */
 async function readText(file) {
   let fh;
   try {
@@ -203,12 +212,15 @@ async function readText(file) {
     const buf = Buffer.alloc(MAX_WRAPPER_BYTES);
     const { bytesRead } = await fh.read(buf, 0, MAX_WRAPPER_BYTES, 0);
     const b = buf.subarray(0, bytesRead);
-    if (b[0] === 0xff && b[1] === 0xfe) return b.subarray(2).toString('utf16le');
-    if (b.subarray(0, 1024).includes(0)) return null;     // 二进制，不是脚本
+    const truncated = bytesRead >= MAX_WRAPPER_BYTES;
+    if (b[0] === 0xff && b[1] === 0xfe) return { text: b.subarray(2).toString('utf16le'), binary: false, truncated, error: null };
+    if (b.subarray(0, 1024).includes(0)) return { text: null, binary: true, truncated, error: null };   // 二进制，不是脚本
     let s = b.toString('utf8');
     if (s.charCodeAt(0) === 0xfeff) s = s.slice(1);
-    return s;
-  } catch { return null; } finally { if (fh) await fh.close().catch(() => {}); }
+    return { text: s, binary: false, truncated, error: null };
+  } catch (e) {
+    return { text: null, binary: false, truncated: false, error: (e && e.code) || String(e && e.message || e) };
+  } finally { if (fh) await fh.close().catch(() => {}); }
 }
 
 /** true=存在，false=确认不存在（ENOENT），null=无法判断（权限、asar 内部）。跟随链接。 */
@@ -221,19 +233,27 @@ async function statExists(p) {
   return false;
 }
 
-/** 解析包装器（最多跟随 3 层转发 shim），返回最终目标。 */
+/**
+ * 解析包装器（最多跟随 3 层转发 shim），返回最终目标。
+ * 结果除 target/exists 外还带一个 readState，区分四种「为什么没有目标」：
+ *   native     内容是二进制 —— 很可能就是以无扩展名发布的原生可执行，不是包装器；
+ *   unreadable 根本没读到（权限/损坏）—— 未知，不能当成「没有安装」；
+ *   unparsed   读到了文本但解析不出目标；
+ *   parsed     解析出目标（target 非空）。
+ */
 async function resolveWrapper(file, env, depth = 0, seen = new Set()) {
-  const text = await readText(file);
-  if (text == null) return { target: null, exists: null };
-  const pick = parseWrapperText(text, file, env);
-  if (!pick) return { target: null, exists: null };
+  const r = await readText(file);
+  if (r.binary) return { target: null, exists: null, readState: 'native', truncated: r.truncated };
+  if (r.error) return { target: null, exists: null, readState: 'unreadable', error: r.error };
+  const pick = parseWrapperText(r.text, file, env);
+  if (!pick) return { target: null, exists: null, readState: 'unparsed', truncated: r.truncated };
   const exists = await statExists(pick.target);
   seen.add(normKey(file));
   if (pick.forward && exists && depth < 3 && !seen.has(normKey(pick.target))) {
     const next = await resolveWrapper(pick.target, env, depth + 1, seen);
     if (next.target) return next;
   }
-  return { target: pick.target, exists };
+  return { target: pick.target, exists, readState: 'parsed', truncated: r.truncated };
 }
 
 // ---------- package.json ----------
@@ -446,8 +466,10 @@ function groupBy(list, keyFn) {
 
 /**
  * 由解析结果推出 issues 与 status（纯函数）。
- * a: { primaryRes, resolutions, version, exec: {attempted, ok, code, timedOut, error, versionFound},
+ * a: { primaryRes, resolutions, version, exec: {attempted, ok, code, timedOut, error, versionFound, skipReason},
  *      installs, variantsByDir: Map(dirKey -> 完整路径[]), pkgDirMissing: Set(resolution.path) }
+ * 新增两类 info issue：exec-skipped（没跑成的原因，含入口来源未验证）、wrapper-unreadable（包装器文本读不到）。
+ * resolution.readState（native/unreadable/unparsed/parsed）由采集侧 enrich 填，只在内部用于给 issue，不进契约字段。
  */
 function deriveIssues(a) {
   const issues = [];
@@ -516,6 +538,29 @@ function deriveIssues(a) {
     });
   }
 
+  // 没执行成功要有原因可看：skipReason（无扩展名/被取消/坏包装/入口来源未验证）以前只产出不消费，
+  // 读者只能对着 version:null + status:'ok' 猜。这里明确写成 info issue，状态仍按事实给。
+  if (ex.attempted === false && ex.skipReason) {
+    issues.push({
+      code: 'exec-skipped', severity: 'info',
+      detail: `未执行 --version：${ex.skipReason}${a.primaryRes ? `（首选入口 ${a.primaryRes.path}）` : ''}；` +
+        (a.version ? `版本取自包元数据 ${a.version}` : '版本未知（不是「没有安装」）'),
+      paths: a.primaryRes ? [a.primaryRes.path] : [],
+    });
+  }
+
+  // 包装器文本根本读不到（权限/坏文件）时不能算「没有目标」，也不能算「未安装」：明确记为未能确认。
+  const unreadable = live.filter(r => r.readState === 'unreadable');
+  for (const [, rs] of groupBy(unreadable, r => normKey(r.dir))) {
+    const r0 = rs[0];
+    issues.push({
+      code: 'wrapper-unreadable', severity: 'info',
+      detail: `${rs.map(r => W.basename(r.path)).join('、')}（${r0.dir}）的包装器文本读不到` +
+        `${r0.error ? `（${String(r0.error).slice(0, 80)}）` : ''}：目标未确认，既不算坏包装也不算已确认安装`,
+      paths: rs.map(r => r.path),
+    });
+  }
+
   let status = 'ok';
   if (!a.primaryRes) status = 'missing';
   else if (a.primaryRes.kind === 'wrapper' && a.primaryRes.targetExists === false) status = 'broken';
@@ -523,12 +568,27 @@ function deriveIssues(a) {
   return { issues, status };
 }
 
+// 包名白名单：packageName / npmPrefix 取自被安装包自己的 package.json（不受信内容），而 removeCommand 会以
+// 「移除命令（仅参考）」展示给人复制执行。只放行 npm 合法包名字形，其余一律不给命令，不给人一条可能被动过的手串。
+const PKG_NAME_RE = /^(@[a-z0-9.-]+\/)?[a-z0-9._-]{1,214}$/;
+const SAFE_PREFIX_RE = /^[A-Za-z]:[\\/][^"<>|&^%\r\n]*$/;
+
+function safePackageName(name) {
+  if (typeof name !== 'string') return null;
+  const s = name.trim();
+  return PKG_NAME_RE.test(s) ? s : null;
+}
+
 function removeCommandFor(inst) {
-  if (!inst.packageName) return null;
+  const name = safePackageName(inst && inst.packageName);
+  if (!name) return null;
   // pnpm\bin\node_modules 是 npm 以 pnpm 管理的 node.exe 所在目录为 prefix 装进去的，pnpm remove -g 管不到。
-  if (inst.npmPrefix) return `npm uninstall -g ${inst.packageName} --prefix "${inst.npmPrefix}"`;
-  if (inst.manager === 'npm') return `npm uninstall -g ${inst.packageName}`;
-  if (inst.manager === 'pnpm') return `pnpm remove -g ${inst.packageName}`;
+  if (inst.npmPrefix) {
+    if (typeof inst.npmPrefix !== 'string' || !SAFE_PREFIX_RE.test(inst.npmPrefix.trim())) return null;
+    return `npm uninstall -g ${name} --prefix "${inst.npmPrefix.trim()}"`;
+  }
+  if (inst.manager === 'npm') return `npm uninstall -g ${name}`;
+  if (inst.manager === 'pnpm') return `pnpm remove -g ${name}`;
   return null;
 }
 
@@ -542,5 +602,5 @@ module.exports = {
   detectManager, inferProductName,
   extractVersion, pickExeVersion, sameVersion, compareNumericVersion,
   normalizeUninstall, matchUninstall, matchAppx, parsePublisherDn, parseAppxManifest, parsePort, iconPath,
-  deriveIssues, removeCommandFor,
+  deriveIssues, removeCommandFor, safePackageName,
 };

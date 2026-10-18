@@ -22,7 +22,7 @@ const DIRS = {
 };
 const CONFIG_PATH = path.join(DIRS.config, 'audit.config.json');
 const PWSH = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe';
-const TOOL_VERSION = '3.1.0';
+const TOOL_VERSION = '3.2.0';
 
 // ---------- 子进程 ----------
 
@@ -175,7 +175,8 @@ const GIT_FILTER_SENSITIVE = new Set(['status']);
 // 读出该仓库（含 system/global/local）配置的全部 filter 驱动名，生成「空命令 + 非必需」覆盖。
 // git 对空的 clean/process 命令不执行，required=false 让它直接按原始内容比对。
 async function gitFilterOverrides(dir, opts) {
-  const res = await run('git', [...GIT_READONLY_ARGS, '-C', dir, 'config', '--get-regexp', '^filter\\.'],
+  const exec = typeof opts.run === 'function' ? opts.run : run;
+  const res = await exec('git', [...GIT_READONLY_ARGS, '-C', dir, 'config', '--get-regexp', '^filter\\.'],
     { timeoutMs: 20000, env: GIT_ENV(), encoding: 'utf8', signal: opts && opts.signal });
   const names = new Set();
   for (const line of res.stdout.split(/\r?\n/)) {
@@ -189,6 +190,9 @@ async function gitFilterOverrides(dir, opts) {
 
 function git(dir, args, opts = {}) {
   const sub = args[0];
+  // opts.run 只为测试注入实参断言而存在（默认仍是本模块的 run），生产调用路径不变。
+  const exec = typeof opts.run === 'function' ? opts.run : run;
+  const { run: _ignoredRun, ...runOpts0 } = opts;
   if (!GIT_READONLY_SUBCOMMANDS.has(sub)) throw new Error(`git ${sub} is not allowed (read-only)`);
   if (sub === 'worktree' && args[1] !== 'list') throw new Error('only `git worktree list` is allowed');
   if (sub === 'config' && !args.slice(1).some(a => GIT_CONFIG_READ.has(a))) {
@@ -196,14 +200,14 @@ function git(dir, args, opts = {}) {
   }
   if (args.slice(1).some(a => /^--(output|ext-diff|textconv|exec)\b/.test(a))) throw new Error('git option not allowed (read-only)');
   const base = [...GIT_READONLY_ARGS, '-C', dir];
-  const runOpts = { timeoutMs: 60000, env: GIT_ENV(), encoding: 'utf8', ...opts };
-  if (!GIT_FILTER_SENSITIVE.has(sub)) return run('git', [...base, ...args], runOpts);
-  return gitFilterOverrides(dir, opts).then(f => {
+  const runOpts = { timeoutMs: 60000, env: GIT_ENV(), encoding: 'utf8', ...runOpts0 };
+  if (!GIT_FILTER_SENSITIVE.has(sub)) return exec('git', [...base, ...args], runOpts);
+  return gitFilterOverrides(dir, { ...opts, run: exec }).then(f => {
     if (!f.ok) {
       // 读不出驱动名就不冒险运行可能触发 filter 的命令
       return { code: -1, stdout: '', stderr: '', error: '无法读取 filter 配置，已跳过以免执行仓库配置的外部 filter', timedOut: false, truncated: false, ms: 0 };
     }
-    return run('git', [...base, ...f.args, ...args], runOpts).then(r => Object.assign(r, { filtersNeutralized: f.names }));
+    return exec('git', [...base, ...f.args, ...args], runOpts).then(r => Object.assign(r, { filtersNeutralized: f.names }));
   });
 }
 
@@ -219,7 +223,15 @@ function expandPath(p) {
   return path.normalize(s);
 }
 
+// 采集到的进程名是 Win32_Process.Name（带 .exe、可能含空格），规则声明的是裸名，
+// 两侧都归一再比较，否则占用判定永不命中。
 const norm = p => path.resolve(p).replace(/[\\/]+$/, '').toLowerCase();
+const procBase = name => String(name == null ? '' : name)
+  .split(/[\\/]/).pop()
+  .replace(/\.(exe|cmd|bat|com)$/i, '')
+  .trim()
+  .toLowerCase();
+
 function isInside(base, target) {
   const b = norm(base), t = norm(target);
   return t === b || t.startsWith(b + '\\');
@@ -332,7 +344,7 @@ module.exports = {
   ROOT, DIRS, CONFIG_PATH, PWSH, TOOL_VERSION,
   run, runShim, pwsh, pwshJson, killTree, decode,
   git, GIT_READONLY_ARGS, GIT_READONLY_SUBCOMMANDS, gitFilterOverrides,
-  expandPath, norm, isInside, exists, realpathSafe,
+  expandPath, norm, procBase, isInside, exists, realpathSafe,
   readJson, writeJsonAtomic, loadConfig,
   stamp, nowIso, GiB, MiB, toGiB, toMiB, stableStringify, hash, randomId,
   firstLine, stripAnsi, matchVersion, VERSION_RE, pLimit,

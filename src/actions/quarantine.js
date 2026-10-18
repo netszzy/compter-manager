@@ -66,9 +66,22 @@ async function quarantineInPlace(dir, stamp, facts, log = () => {}) {
 }
 
 /** 构建目录的隔离容器根：同卷盘符根下的 .cm-quarantine（不在任何仓库工作树里）。 */
-const outsideContainerRoot = dir => (process.env.CM_QUARANTINE_ROOT
-  ? path.resolve(process.env.CM_QUARANTINE_ROOT)
-  : path.join(path.parse(path.resolve(dir)).root, QUAR_TAG));
+function outsideContainerRoot(dir) {
+  const fallback = path.join(path.parse(path.resolve(dir)).root, QUAR_TAG);
+  const override = process.env.CM_QUARANTINE_ROOT;
+  if (!override) return fallback;
+  // 容器落点决定"改完还能不能搬回来"，所以测试用的覆盖也必须过同一套形态约束：本地盘符绝对路径，
+  // 且不得落在系统目录（那里跨卷、需要提权、且回滚语义不成立）。不合法就退回盘符根，不静默接受。
+  const resolved = path.resolve(override);
+  const sysRoots = [process.env.SystemRoot, process.env.windir, process.env.ProgramFiles,
+    process.env['ProgramFiles(x86)'], process.env.ProgramW6432, process.env.ProgramData]
+    .filter(Boolean).map(p => path.resolve(p).toLowerCase());
+  if (!/^[A-Za-z]:[\\/]/.test(resolved) || sysRoots.some(s => resolved.toLowerCase().startsWith(s + '\\'))) {
+    process.stderr.write(`CM_QUARANTINE_ROOT 形态不合法或落在系统目录，已改用 ${fallback}\n`);
+    return fallback;
+  }
+  return resolved;
+}
 
 /** 把原路径编码成容器里的一级目录名，便于一眼看出它来自哪里：E:\codex\abtop\target → E~codex~abtop~target。 */
 const encodePath = p => path.resolve(p).replace(/^([A-Za-z]):[\\/]*/, '$1~').split(/[\\/]+/).filter(Boolean).join('~').replace(/[<>:"|?*]/g, '_');

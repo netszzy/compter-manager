@@ -57,7 +57,17 @@ function actions() {
 
 const jobs = new Map();
 let jobSeq = 0;
-const NON_MUTATING = /^(launch|open|export|pane)\./;
+// 「是否变更型」的真源是动作目录里的 kind（与 src/actions/index.js 的 NON_MUTATING_KINDS 同一份口径）。
+// 原先这里按 id 前缀再推一遍，新增动作时两份定义必然漂移。
+const NON_MUTATING_KINDS = new Set(['launch', 'export']);
+function isMutating(actionId) {
+  const id = String(actionId || '');
+  try {
+    const def = require('./actions/catalog').get(id);
+    if (def) return !NON_MUTATING_KINDS.has(def.kind);
+  } catch { /* 目录读不到时退回保守判定 */ }
+  return !/^(launch|open|export|pane)\./.test(id);
+}
 
 function runningJobs() {
   return [...jobs.values()].filter(j => j.status === 'running');
@@ -211,8 +221,8 @@ async function handleApi(req, res, url) {
   if (req.method === 'POST' && p === '/api/scans') {
     const body = await readBody(req);
     const elevatedReliability = body.elevatedReliability === true;
-    if (elevatedReliability && String(body.confirmText || '') !== '采集磁盘可靠性计数') {
-      return fail(res, 400, '确认短语不符，应为「采集磁盘可靠性计数」');
+    if (elevatedReliability && String(body.confirmText || '') !== scanner.ELEVATED_CONFIRM) {
+      return fail(res, 400, `确认短语不符，应为「${scanner.ELEVATED_CONFIRM}」`);
     }
     const conflict = busyConflict(true);
     if (conflict) return fail(res, 409, conflict);
@@ -228,6 +238,7 @@ async function handleApi(req, res, url) {
       phases,
       incremental: body.incremental !== false,
       elevatedReliability,
+      elevatedConfirm: String(body.confirmText || ''),
       trigger: 'ui',
       signal: job.controller.signal,
       onEvent: ev => {
@@ -280,7 +291,7 @@ async function handleApi(req, res, url) {
     // 是否变更型以服务端保存的计划为准，不信任客户端传来的 actionId。
     const plan = await U.readJson(path.join(U.DIRS.actions, 'plans', `${r[1]}.json`));
     if (!plan) return fail(res, 404, '计划不存在或已过期，请重新生成');
-    const mutating = !NON_MUTATING.test(String(plan.actionId || ''));
+    const mutating = isMutating(plan.actionId);
     const conflict = busyConflict(mutating);
     if (conflict) return fail(res, 409, conflict);
     const job = createJob('action', plan.title || plan.summary || plan.actionId, { mutating, planId: r[1], actionId: plan.actionId });

@@ -71,7 +71,7 @@ function repoList(scan) {
 function staticCheck(p, { config, scan }) {
   const np = path.resolve(p);
   const hits = [];
-  const hit = (kind, reason) => hits.push({ kind, reason });
+  const hit = (kind, reason, extra) => hits.push({ kind, reason, ...(extra || {}) });
   if (/^[A-Za-z]:\\?$/.test(np)) hit('root', '这是盘符根目录');
   if (/^[A-Za-z]:\\(\$recycle\.bin|system volume information)(\\|$)/i.test(np)) hit('system', '这是回收站或系统卷信息目录');
   for (const h of homeDirs()) {
@@ -85,7 +85,8 @@ function staticCheck(p, { config, scan }) {
     if (U.isInside(s, np)) hit('system', `位于系统目录 ${s} 内`);
     else if (U.isInside(np, s)) hit('system', `包含系统目录 ${s}`);
   }
-  if (np.split(/[\\/]+/).some(seg => seg.toLowerCase() === '.git')) hit('git', '路径位于 .git 目录内');
+  const pathSegs = np.split(/[\\/]+/).map(s => s.toLowerCase());
+  if (pathSegs.includes('.git')) hit('git', '路径位于 .git 目录内', { atMarker: pathSegs[pathSegs.length - 1] === '.git' });
   const exceptions = ((config && config.protectedPathExceptions) || []).map(U.expandPath);
   for (const raw of (config && config.protectedPaths) || []) {
     const prot = U.expandPath(raw);
@@ -97,9 +98,14 @@ function staticCheck(p, { config, scan }) {
   }
   // WSL 发行版数据目录（ext4.vhdx）以注册表登记为准，不依赖配置里写死的路径
   const wsl = scan && scan.sections && scan.sections.devenv && scan.sections.devenv.data && scan.sections.devenv.data.wsl;
-  for (const dd of (wsl && wsl.distros) || []) {
+  const wslDistros = (wsl && wsl.distros) || [];
+  for (const dd of wslDistros) {
     if (!dd || !dd.basePath) continue;
     if (U.isInside(dd.basePath, np) || U.isInside(np, dd.basePath)) hit('protected', `涉及 WSL 发行版 ${dd.name} 的数据目录 ${dd.basePath}`);
+  }
+  // 注册表读不出 BasePath 时上面那条保护等于不存在（lxss 步骤失败会被折叠成空清单），所以显式拦住 WSL 形态路径。
+  if (wsl && (wsl.distrosUnconfirmed === true || wslDistros.some(d => d && !d.basePath))) {
+    if (/\\wsl|\.vhdx$/i.test(np)) hit('wslUnconfirmed', `WSL 发行版数据目录未能确认（Lxss 登记未读到），涉及 WSL 形态的路径一律不动：${np}`);
   }
   const git = repoList(scan);
   if (git) {
@@ -217,7 +223,7 @@ async function assertInvalidGitMarker(target, opts = {}) {
     if (h.kind === 'shallow') return false;
     if (h.kind !== 'git') return true;
     if (h.marker && U.norm(h.marker) === U.norm(dir)) return false; // 就是这个标记本身
-    return !/^路径位于 \.git 目录内$/.test(h.reason); // 末段 .git 是目标本身；上层 .git 段已在上面拒绝
+    return !h.atMarker; // 末段 .git 就是目标本身；上层 .git 段已在上面拒绝（不再靠中文理由文本判定）
   });
   if (bad) throw new GuardError(target, bad.kind, bad.reason);
   const up = await ancestorWithGit(dir);
@@ -308,7 +314,7 @@ function pickLockSample(files) {
 
 /**
  * 用 Restart Manager 查哪些进程占用这些文件。
- * @returns {Promise<{ok:boolean, lockers:{pid:number,name:string|null}[], checked:number, total:number, sampled:boolean, note:string|null, error:string|null}>}
+ * @returns {Promise<{ok:boolean, conclusive:boolean, sampled:boolean, lockers:{pid:number,name:string|null}[], checked:number, total:number, note:string|null, error:string|null}>}
  */
 async function findLockers(files, opts = {}) {
   const pwshJson = opts.pwshJson || U.pwshJson;
@@ -317,15 +323,16 @@ async function findLockers(files, opts = {}) {
   const note = pick.sampled
     ? `文件 ${pick.total} 个，超过上限 ${MAX_LOCK_FILES}，已按 .exe/.dll/.node/.pdb 优先抽样检查`
     : null;
-  if (!pick.files.length) return { ok: true, lockers: [], checked: 0, total: 0, sampled: false, note, error: null };
+  if (!pick.files.length) return { ok: true, conclusive: true, lockers: [], checked: 0, total: 0, sampled: false, note, error: null };
   const r = await pwshJson(RM_SCRIPT, { input: JSON.stringify(pick.files), timeoutMs });
   if (!r.ok || !r.data) {
-    return { ok: false, lockers: [], checked: 0, total: pick.total, sampled: pick.sampled, note, error: r.error || '查询失败' };
+    return { ok: false, conclusive: false, lockers: [], checked: 0, total: pick.total, sampled: pick.sampled, note, error: r.error || '查询失败' };
   }
   const lockers = (Array.isArray(r.data.lockers) ? r.data.lockers : [])
     .filter(l => l && Number.isInteger(l.pid))
     .map(l => ({ pid: l.pid, name: l.name || null }));
-  return { ok: true, lockers, checked: r.data.checked || pick.files.length, total: pick.total, sampled: pick.sampled, note, error: null };
+  // 抽样只查了优先级最高的 500 个文件：结论对未检查的部分不成立，conclusive 标给调用方按「未定」处理。
+  return { ok: true, conclusive: !pick.sampled, lockers, checked: r.data.checked || pick.files.length, total: pick.total, sampled: pick.sampled, note, error: null };
 }
 
 // ---------- 可执行路径位于目录内的进程 ----------
@@ -339,7 +346,7 @@ $list = @(Get-CimInstance Win32_Process -Property ProcessId,Name,ExecutablePath 
 
 /**
  * @param {string|string[]} dirs
- * @returns {Promise<{ok:boolean, processes:{pid:number,name:string,exePath:string}[], unknownExe:number, error:string|null}>}
+ * @returns {Promise<{ok:boolean, conclusive:boolean, processes:{pid:number,name:string,exePath:string}[], unknownExe:number, error:string|null}>}
  */
 async function processesUnder(dirs, opts = {}) {
   const pwshJson = opts.pwshJson || U.pwshJson;
@@ -351,12 +358,15 @@ async function processesUnder(dirs, opts = {}) {
     if (real) bases.push(real);
   }
   const r = await pwshJson(PROC_SCRIPT, { timeoutMs: 60000 });
-  if (!r.ok || !r.data) return { ok: false, processes: [], unknownExe: 0, error: r.error || '查询失败' };
+  if (!r.ok || !r.data) return { ok: false, conclusive: false, processes: [], unknownExe: 0, error: r.error || '查询失败' };
   const all = Array.isArray(r.data.processes) ? r.data.processes : [];
   const processes = all
     .filter(p => p && p.exe && p.pid !== r.data.self && bases.some(b => U.isInside(b, p.exe)))
     .map(p => ({ pid: p.pid, name: p.name, exePath: p.exe }));
-  return { ok: true, processes, unknownExe: all.filter(p => p && !p.exe).length, error: null };
+  const unknownExe = all.filter(p => p && !p.exe).length;
+  // 提权进程的程序路径普通用户读不到，它们可能正从目标目录运行：conclusive=false 让调用方按「未定」处理，
+  // 而不是把"看不见"当成"没有进程在运行"。
+  return { ok: true, conclusive: unknownExe === 0, processes, unknownExe, error: null };
 }
 
 // ---------- 命令行引用了某个目录的进程（例如正在 serve 这个项目的 node） ----------

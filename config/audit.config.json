@@ -18,7 +18,6 @@
     "diskFreeWarnGiB": 60,
     "diskFreeRecoverFactor": 1.5,
     "buildDirMinBytes": 524288000,
-    "tempOldDays": 30,
     "processGroupWarnMiB": 3072,
     "planTtlSeconds": 900,
     "entryScanMaxAgeHours": 6,
@@ -259,7 +258,7 @@
         "E:\\cc\\bin\\wiztree\\WizTree64.exe"
       ],
       "pathCommand": "WizTree64",
-      "winget": "AntibodySoftware.WizTree",
+      "_note:winget": "死键：没有任何代码读取它。安装动作用的包 ID 硬编码在 src/actions/catalog.js 的 tools.install-wiztree（当前值 AntibodySoftware.WizTree）；改这里静默无效，要可配置需让 catalog 读 config。",
       "doc": "https://diskanalyzer.com/guide"
     },
     {
