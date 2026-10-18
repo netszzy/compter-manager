@@ -5,7 +5,7 @@
 
 export const ELEVATED_RELIABILITY_CONFIRM = '采集磁盘可靠性计数';
 
-export const FIX_CONFIRM = Object.freeze({ safe: '执行安全修复', standard: '执行标准修复', aggressive: '执行激进修复' });
+export const FIX_CONFIRM = Object.freeze({ safe: '执行安全修复', standard: '执行标准修复' });
 
 /** 回滚一次执行的确认短语：「回滚 <执行 ID 前 6 位>」。 */
 export const rollbackPhrase = execId => `回滚 ${String(execId == null ? '' : execId).slice(0, 6)}`;

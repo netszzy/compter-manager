@@ -1,0 +1,114 @@
+/* 多 Agent 巡检台：机检工作台视觉。
+   暖纸 / 暖炭黑、单一赭红信号色、Bahnschrift + Cascadia Mono、细线与等宽读数。
+   所有数据仍由 app.js 以 textContent 渲染；这里只负责壳、排版与状态。 */
+
+:root {
+  --font-body: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Noto Sans SC", sans-serif;
+  --font-display: "Bahnschrift", "Segoe UI Variable Display", "Microsoft YaHei UI", "Noto Sans SC", sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "Microsoft YaHei UI", monospace;
+  --icon-font: "Segoe Fluent Icons", "Segoe MDL2 Assets";
+  --radius: 2px;
+
+  --bg: #eeeae1;
+  --grid: rgba(48, 40, 29, 0.045);
+  --glow: rgba(179, 67, 31, 0.1);
+  --surface: #f8f5ee;
+  --surface-2: #e9e3d7;
+  --surface-3: #ded6c7;
+  --line: #d5ccbd;
+  --line-strong: #b8ac99;
+  --text: #221e18;
+  --text-2: #5a5043;
+  --text-3: #6f6456;
+
+  --accent: #b3431f;
+  --accent-hover: #963616;
+  --accent-soft: #f1ded3;
+  --accent-ink: #fff9f2;
+
+  --high: #9f241b;
+  --high-soft: #f4ddd7;
+  --medium: #7a5200;
+  --medium-soft: #f2e5c8;
+  --low: #4b5d72;
+  --low-soft: #e3e7ea;
+  --info: #5c625f;
+  --info-soft: #e8e5dc;
+  --ok: #2f6a4a;
+  --ok-soft: #dfeadd;
+
+  --shadow: 0 22px 56px rgba(45, 35, 22, 0.16);
+  --overlay: rgba(28, 23, 17, 0.46);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15130f;
+    --grid: rgba(238, 232, 220, 0.035);
+    --glow: rgba(225, 122, 77, 0.08);
+    --surface: #1e1a15;
+    --surface-2: #27221b;
+    --surface-3: #312a21;
+    --line: #393227;
+    --line-strong: #51473a;
+    --text: #eee8dc;
+    --text-2: #c0b6a5;
+    --text-3: #938777;
+
+    --accent: #e17a4d;
+    --accent-hover: #f08a5a;
+    --accent-soft: #3a241b;
+    --accent-ink: #1b120d;
+
+    --high: #f08a80;
+    --high-soft: #3b211d;
+    --medium: #e0ac5a;
+    --medium-soft: #382c17;
+    --low: #9db4cc;
+    --low-soft: #202a34;
+    --info: #aaa294;
+    --info-soft: #27231c;
+    --ok: #82bd96;
+    --ok-soft: #1d2f23;
+
+    --shadow: 0 24px 64px rgba(0, 0, 0, 0.58);
+    --overlay: rgba(0, 0, 0, 0.62);
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text);
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(1100px 520px at 7% -12%, var(--glow), transparent 64%),
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: auto, 28px 28px, 28px 28px;
+  background-attachment: fixed;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+[hidden] { display: none !important; }
+button, input, select { font: inherit; color: inherit; }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+::selection { background: var(--accent); color: var(--accent-ink); }
+* { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--line-strong); border: 3px solid var(--bg); }
+::-webkit-scrollbar-track { background: transparent; }
+
+.icon {
+  font-family: var(--icon-font);
+  font-style: normal;
+  font-size: 15px;
+  line-height: 1;
+  display: inline-block;
+  width: 16px;
+  text-align: center;
+}
+

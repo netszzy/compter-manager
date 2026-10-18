@@ -55,11 +55,11 @@ node src/cli.js fix --level standard --dry-run
 兼容入口（3.0，单一执行链为 `fix --level safe`）：
 
 ```bash
-node src/cli.js playbook safe --dry-run
+node src/cli.js fix --level safe --dry-run
 ```
 
 ```bash
-node src/cli.js playbook safe --confirm 执行安全优化
+node src/cli.js fix --level safe --confirm 执行安全修复 --expect '<预演返回的 next>'
 ```
 
 也接受 `--confirm 执行安全修复`。这个别名采用 `fix` JSON 形状，不再返回 `resolved/appeared/remaining`，新报告统一是 `*-fix-safe.md`；历史 `*-optimize-safe.md` 保留。

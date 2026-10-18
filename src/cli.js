@@ -13,9 +13,7 @@ process.env.UV_THREADPOOL_SIZE = process.env.UV_THREADPOOL_SIZE || '16';
 //   node src/cli.js do <动作> [--params JSON] --confirm <短语>   生成计划并在同一进程执行（短语必须与计划一致）
 //   node src/cli.js history                         执行记录
 //   node src/cli.js rollback <执行ID> --confirm "回滚 <ID前6位>"
-//   node src/cli.js playbook [safe] [--dry-run] [--confirm 执行安全优化|执行安全修复] [--expect JSON]
-//                                                   3.0 兼容别名：等价于 fix --level safe；JSON 为 fix 形状
-//   node src/cli.js fix [--level safe|standard|aggressive] [--dry-run] [--confirm 执行标准修复] [--expect JSON]
+//   node src/cli.js fix [--level safe|standard] [--dry-run] [--confirm 执行标准修复] [--expect JSON]
 //                                                   自动修复（2.0）：按级别一次确认，逐个执行后复扫核验，失败或意外新发现自动回滚，写修复报告
 //   node src/cli.js fix --policy                    打印自动修复分级表（动作 → 级别 → 回滚方式）
 //   node src/cli.js trend [--limit N]               历史趋势（runs/history.jsonl）与上次相比的变化
@@ -76,6 +74,11 @@ function planView(p) {
 
 async function main() {
   const [cmd, arg] = process.argv.slice(2);
+  // 4.0 移除 playbook 兼容入口（D3）：给一句明确的替代命令，而不是栈回溯。
+  if (cmd === 'playbook') {
+    process.stderr.write('playbook 已在 4.0 移除；请改用 node src/cli.js fix --level safe（先加 --dry-run 预演）。\n');
+    process.exit(2);
+  }
   const pi = process.argv.indexOf('--phases');
   if (cmd === 'trend') {
     const H = require('./history');
@@ -140,7 +143,7 @@ async function main() {
     });
     process.exit(res.items.some(x => ['failed', 'verify-failed', 'rejected', 'heal-failed'].includes(x.status)) || res.aborted ? 4 : 0);
   }
-  if (['actions', 'plan', 'do', 'history', 'rollback', 'playbook'].includes(cmd)) {
+  if (['actions', 'plan', 'do', 'history', 'rollback'].includes(cmd)) {
     const actions = require('./actions');
     if (cmd === 'actions') {
       const res = await actions.listActions(await scanner.latestScan(), U.loadConfig());
@@ -170,25 +173,6 @@ async function main() {
       const r = await actions.rollback(arg, opt('--confirm') || '', io);
       out(r);
       process.exit(r && r.ok ? 0 : 4);
-    }
-    if (cmd === 'playbook') {
-      const pb = require('./playbook');
-      const F = require('./autofix');
-      const id = arg && !arg.startsWith('--') ? arg : 'safe';
-      if (!pb.get(id)) throw new Error(`没有这个预案：${id}；可用：${pb.list().map(p => p.id).join(', ')}`);
-      const expect = parseExpect(has('--dry-run'));
-      process.stderr.write('3.0：playbook safe 即 fix --level safe。\n');
-      const res = await pb.runPlaybook(id, { dryRun: has('--dry-run'), confirmText: opt('--confirm') || '', expect, io,
-        onEvent: ev => { if (ev.type === 'phase') process.stderr.write(`  [复扫] ${ev.title}\n`); } });
-      out({
-        playbook: 'safe', kind: 'fix', level: 'safe', dryRun: res.dryRun, confirmPhrase: F.CONFIRM.safe,
-        beforeScanId: res.beforeScanId, beforeScanPersisted: res.beforeScanPersisted, afterScanId: res.afterScanId, aborted: res.aborted,
-        items: res.items.map(x => ({ actionId: x.actionId, params: x.params, level: x.level, risk: x.risk, rollback: x.rollbackHow,
-          status: x.status, blocked: x.blocked, failedChecks: x.failedChecks, execId: x.execId, result: x.resultSummary,
-          rescan: x.rescan, healed: x.healed, targets: x.targets })),
-        deferred: res.deferred.map(d => `${d.label || d.actionId}：${d.why}`), reportPath: res.reportPath,
-      });
-      process.exit(res.aborted || res.items.some(x => ['failed', 'verify-failed', 'rejected', 'heal-failed'].includes(x.status)) ? 4 : 0);
     }
   }
   if (cmd === 'scan') {
@@ -249,7 +233,7 @@ async function main() {
     process.stdout.write(JSON.stringify({ id: scan.id, headline: a.headline, counts: a.counts, conclusions: a.conclusions, findings: a.findings, suggestions: a.suggestions, coverage: a.coverage }, null, 2) + '\n');
     return;
   }
-  process.stderr.write('用法：node src/cli.js scan [--phases a,b] [--incremental|--full] [--elevated-reliability --confirm 采集磁盘可靠性计数] [--trigger cli|pc-audit] | list | report [id] | handoff [id] | summary [id] | actions | plan <动作> | do <动作> --confirm <短语> | history | rollback <执行ID> --confirm <短语> | playbook [safe] [--dry-run|--confirm 执行安全优化|执行安全修复] | fix [--level safe|standard|aggressive] [--dry-run|--confirm <短语>] [--policy] | trend [--limit N]\n');
+  process.stderr.write('用法：node src/cli.js scan [--phases a,b] [--incremental|--full] [--elevated-reliability --confirm 采集磁盘可靠性计数] [--trigger cli|pc-audit] | list | report [id] | handoff [id] | summary [id] | actions | plan <动作> | do <动作> --confirm <短语> | history | rollback <执行ID> --confirm <短语> | fix [--level safe|standard] [--dry-run|--confirm <短语>] [--policy] | trend [--limit N]\n');
   process.exit(2);
 }
 

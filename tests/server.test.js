@@ -51,7 +51,7 @@ test('缺少或错误 token 被拒绝', async () => {
   assert.strictEqual((await request({ urlPath: '/api/state', headers: { 'x-cm-token': 'deadbeef' } })).status, 401);
   assert.strictEqual((await request({ urlPath: '/api/state', headers: { 'x-cm-token': token } })).status, 200);
   const state = JSON.parse((await request({ urlPath: '/api/state', headers: { 'x-cm-token': token } })).text);
-  assert.strictEqual(state.apiVersion, 2);
+  assert.strictEqual(state.apiVersion, 3);
   assert.strictEqual(state.scanSchema, 2);
 });
 
@@ -88,26 +88,13 @@ test('一次性可靠性采集必须先提供精确确认短语', async () => {
   assert.strictEqual((await post({ phases: ['system'], elevatedReliability: true, confirmText: '采集磁盘可靠性计数' })).status, 400);
 });
 
-test('playbook 兼容别名：列表公布 fix:safe 与两句短语；错误短语被拒', async () => {
-  const list = await request({ urlPath: '/api/playbooks', headers: { 'x-cm-token': token } });
-  assert.strictEqual(list.status, 200);
-  const pb = JSON.parse(list.text).find(x => x.id === 'safe');
-  assert.ok(pb && pb.confirmPhrase === '执行安全优化');
-  assert.deepStrictEqual(pb.acceptPhrases, ['执行安全优化', '执行安全修复']);
-  assert.strictEqual(pb.aliasOf, 'fix:safe');
-  const bad = await request({ method: 'POST', urlPath: '/api/playbooks/safe/run', headers: { 'x-cm-token': token, 'content-type': 'application/json' }, body: JSON.stringify({ dryRun: false, confirmText: '执行' }) });
-  assert.strictEqual(bad.status, 400);
-  const missing = await request({ method: 'POST', urlPath: '/api/playbooks/nope/run', headers: { 'x-cm-token': token, 'content-type': 'application/json' }, body: '{}' });
-  assert.strictEqual(missing.status, 404);
-});
-
 test('一键修复（2.0）：级别与分级表可读；执行必须带该级别的确认短语与预演清单；历史可读', async () => {
   const noToken = await request({ urlPath: '/api/fix' });
   assert.strictEqual(noToken.status, 401);
   const r = await request({ urlPath: '/api/fix', headers: { 'x-cm-token': token } });
   assert.strictEqual(r.status, 200);
   const fix = JSON.parse(r.text);
-  assert.deepStrictEqual(fix.levels.map(l => l.id), ['off', 'safe', 'standard', 'aggressive']);
+  assert.deepStrictEqual(fix.levels.map(l => l.id), ['off', 'safe', 'standard']);
   assert.strictEqual(fix.levels.find(l => l.id === 'standard').confirmPhrase, '执行标准修复');
   assert.ok(fix.policy.every(p => p.level && p.why && p.rollback));
   for (const id of ['entry.reinstall', 'entry.remove-duplicate', 'cache.npm-clean', 'quarantine.purge', 'path.user-clean', 'tools.install-wiztree']) {

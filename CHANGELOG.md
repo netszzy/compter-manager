@@ -1,6 +1,43 @@
 # 变更记录
 
-## 未发布：4.0 重构（进行中）
+## 4.0.0（2026-10-19）
+
+规划见 [docs/refactor-4.0-plan.md](docs/refactor-4.0-plan.md)，架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。已确认的决定：4.0 移除 `aggressive` 修复级别与 `playbook` 兼容入口，报告拆分暂缓，导航只做视觉分组，各阶段串行。
+
+**Phase 5 前端模块化**
+
+- `web/app.js`（2008 行）→ `web/js/main.js`（1212 行）+ `web/js/views/` 11 个视图工厂；视图之间不互相调用，依赖经 `ctx` 注入，视图正文未改。`index.html` 改为 `<script type="module" src="js/main.js">`。
+- `web/styles.css`（1024 行）→ `styles/{tokens,layout,content,overlays}.css` 四个文件，`styles.css` 只剩 `@import`（顺序即层叠顺序）。
+- 新增 `scripts/smoke-ui.js`（`npm run smoke`）：起本地服务 + Edge headless（CDP，Node 内置 WebSocket，零依赖），逐个访问 11 个路由，检查 console 错误/异常/渲染失败。首轮就抓到视图实例化早于 `VIEWS` 定义导致的 TDZ，已修。
+- `tests/shared.test.js` 的前端导入检查改为扫描 `web/js/` 全部模块。
+- 未做：`store` 与 `confirm` 组件仍未拆成独立模块（仍在 `main.js`）；视图抽出后 `main.js` 仍有 1212 行。
+
+**Phase 6 接口收口**
+
+- 移除 `aggressive` 修复级别（D2）：`LEVELS = off | safe | standard`，`admits()` 不再有 aggressive 例外，界面与共享标签/短语同步删除。
+- 移除 `playbook` 兼容入口（D3）：删除 `src/playbook.js`、CLI 子命令分支、`/api/playbooks*` 与对应测试；`node src/cli.js playbook` 现在提示改用 `fix --level safe` 并以退出码 2 结束。
+- `apiVersion` 2 → 3；版本号 4.0.0。
+- 新增 `docs/ARCHITECTURE.md`（四条不变量、分层表、数据流、加东西的清单、威胁模型、验证手段）。
+- 文档归位：`upgrade-3.0.md`、`MOLE-3.3.md`、`MOLE-3.4-repair.md`、`source-report-2026-10-15.md` 移到 `docs/history/`；`PLAYBOOK.md` 归档为 `docs/history/PLAYBOOK-3.x.md`；`CONTRACT.md`、`README.md`、`WORKFLOW.md` 同步移除 4.0 已删的兼容面。
+- 未做：`http/routes.js` 路由表、`http/jobs.js` 任务运行器、`commands/*.js` CLI 命令表（`server.js` 与 `cli.js` 仍是分支式实现）。
+
+**Phase 5/6 验证**
+
+- `node --test "tests/*.test.js"`：**314/314 通过**（删除 3 个 playbook 用例、新增 2 个 Phase 4 验收与 4 个目标表用例后的净数）。
+- `npm run smoke`：11 个路由 0 console 错误 / 异常。
+- `npm run golden -- check`：37 个文件与基线一致（基线已按登记项更新：`engineVersion` 3.5.0 → 4.0.0）。
+
+**Phase 4 语义收敛**（同版本新增）
+
+- 可用性只判一次：`analyze()` 接收注入的 `availability`，建议里的 `available/reason` 一律取动作注册表；`scan.js` 注入 `actions.checkAvailable`。两个 fixture 上影子比对差异 0。启动类动作在巡检缺少安装状态时按「拿不准就拒绝」处理（与分析层口径一致）。
+- 计划存储单一语义：落盘为准、内存只做缓存；服务重启后计划仍可用，确认短语按 def 重算；过期与一次性消费同时删内存与盘上文件。
+- 巡检编号冲突：`allocateScanId` 撞号或同秒重复时等到下一秒再取，格式不变。
+- 配置校验：20 个顶层键的类型/必填/拼写检查，未知键警告一次（`core/config.js`）。
+- 分析结果新增 `engineVersion`（只增不改）。
+- 新增 `rules/targets.js` 统一目标表（measure/assess/aiRole/actionId），`TARGET_ACTION` 以这里为准。
+
+### Phase 0–3（4.0.0 的重构记录，按时间顺序）
+
 
 规划见 [docs/refactor-4.0-plan.md](docs/refactor-4.0-plan.md)；已确认的决定：4.0 移除 `aggressive` 修复级别与 `playbook` 兼容入口，报告拆分暂缓，导航只做视觉分组，各阶段串行。
 

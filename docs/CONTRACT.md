@@ -461,19 +461,15 @@ Plan = PlanBody & { planId, actionId, params, createdAt, expiresAt, fingerprint,
 
 - 规则层否决（3.1）：`staticCheck()` 末尾追加 `src/rules/index.js` 的 `ruleVetoes(path)`，命中四类不可豁免的 kind：`packaged`（UWP/MSIX 包的数据根，只能动包内子项）、`scoopCurrent`（scoop 在用的 `apps\<app>\current`）、`steamLibrary`（`…\steamapps` 库根）、`secret`（密钥/凭据存储目录）。这些 kind **不在 `BYPASSABLE` 里**，动作里写 `allow: ['protected','shallow']` 也绕不过；要放宽必须显式改 `BYPASSABLE` 并过评审。判定是纯路径函数，不加放行语义：范围之外的路径一律不产生命中，普通项目目录（`E:\...\.next`、`runs/`）不受影响。
 
-## 6. 优化预案 `src/playbook.js`
+## 6. 优化预案（4.0 已移除）
 
-- 3.0 `playbook safe` 是 `fix --level safe` 的兼容别名，窗口不再显示独立「优化预案」面板。
-- `list()`：目前 `{ id:'safe', title, summary, confirmPhrase:'执行安全优化', acceptPhrases:['执行安全优化','执行安全修复'], aliasOf:'fix:safe', risks, kinds }`。`risks`/`kinds` 仅供界面展示，不作为执行授权规则。
-- `select(pb, analysis, defs) → { picks, deferred }`：纯函数。只挑 `recommended` 建议里风险与类型都在白名单内、`available !== false` 的动作；launch 类忽略；其余进 `deferred`，带 `why`（没有自动执行的原因）与 `advice`（默认建议）。
-- `confirmAccepted(text)` 接受两句确认；`runPlaybook(id, o)` 仅调用 `runFix('safe')`，把确认短语规范为 `执行安全修复`。筛选须与 `autofix.select('safe')` 一致。
-- CLI/API JSON 使用 `kind:'fix'` 结果，不返回 `resolved` / `appeared` / `remaining`；所有新修复报告统一写 `*-fix-safe.md`，旧 `*-optimize-safe.md` 留作历史。
-
+- 4.0 删除了 `src/playbook.js`、CLI `playbook` 子命令与 `/api/playbooks*`（决定 D3）；等价用法是 `fix --level safe`。
+- 旧脚本会收到明确的替代提示并以退出码 2 结束，不再静默转发。
 ## 6.1 自动修复 `src/autofix.js`（2.0）
 
-- 级别 `LEVELS = off | safe | standard | aggressive`；默认取 `config.autoFix.level`（缺省 `safe`）。确认短语：`执行安全修复` / `执行标准修复` / `执行激进修复`；off 只能预演。
+- 级别 `LEVELS = off | safe | standard`；默认取 `config.autoFix.level`（缺省 `safe`）。确认短语：`执行安全修复` / `执行标准修复`；off 只能预演。4.0 移除了 `aggressive` 级别（决定 D2）。
 - `POLICY[actionId] = { level: 'safe'|'standard'|'manual', why, rollback, rescan: SectionId[] }`。`levelOf(def)` 的**代码硬规则优先于登记表**：`kind ∈ install/uninstall/cleanup/purge/env/registry/service`、`risk = high`、未登记、非 quarantine/export、没有 `rollback` 的隔离 → 一律 `manual`（只能逐项确认，永远不进自动批次）。
-- `admits(level, lv, recommended)`：级别 ≤ 本次级别；safe 级还要求所在建议被推荐（aggressive 除外）。
+- `admits(level, lv, recommended)`：级别 ≤ 本次级别；safe 级还要求所在建议被推荐。
 - `select(level, analysis, defs) → { picks, deferred }`：纯函数，launch 与试点清单忽略；`deferred` 带 `why` 与 `advice`。
 - `regressions(before, after, sections, expect)`：复扫区块里新出现、级别升高或新增对象的非 info 发现；本动作改名后的路径与 `entry-disabled-<命令>` 视为预期。
 - `runFix(level, { dryRun, confirmText, expect, io, onEvent, signal, scanner, actions, deps, reportsDir, config })`：校验短语 → 复扫 devenv/agents/git → `select` →（`expect` 过滤：预演后才出现的不执行）→ 逐个 `createPlan` →（dryRun 返回）→ 逐个 `executePlan`（各计划自己的短语；指纹、闸门、互斥照常）→ 动作自身核验失败，或按 `rescan` 复扫失败/出现回归 → 自动 `rollback`（`回滚 <id前6位>`）并记 `healed.reason`（自愈）；自动回滚失败 → `heal-failed` 并停止本批其余动作（`aborted`）。`config.autoFix.rescanAfterEach = false` 时只看动作自身核验。
@@ -576,8 +572,7 @@ P.end(env, { pid, createdAt, force })      // 执行：先核对 CreationDate（
 
 ## 7. 服务与界面
 
-- `src/server.js`：仅监听 `127.0.0.1`；启动时生成随机 token 注入 `index.html` 的 `<meta name="cm-token">`；除 `GET /api/ping` 外，所有 `/api/*` 需请求头 `X-CM-Token`；ping 只返回存活与 app 标识，不回传私密内容；校验 `Host` 为 `127.0.0.1:<port>`/`localhost:<port>`；POST 若带 `Origin` 必须同源；静态文件防目录穿越。`GET /api/state` 返回 `apiVersion: 2`、`scanSchema: 2`。
-- `GET /api/ping` 不需 token。`GET /api/state` 返回 `apiVersion: 2`、`scanSchema: 2`。`POST /api/scans` 接受 `{phases?, incremental?, elevatedReliability?, confirmText?}`；提权字段为 true 时必须精确确认 `采集磁盘可靠性计数`，且本次选择 health 阶段，否则 400。
-- `GET /api/playbooks` 暴露 `acceptPhrases` / `aliasOf`；`POST /api/playbooks/safe/run` 走 `runPlaybook` 适配器，执行可接受两句安全确认，`expect` 可选。
+- `src/server.js`：仅监听 `127.0.0.1`；启动时生成随机 token 注入 `index.html` 的 `<meta name="cm-token">`；除 `GET /api/ping` 外，所有 `/api/*` 需请求头 `X-CM-Token`；ping 只返回存活与 app 标识，不回传私密内容；校验 `Host` 为 `127.0.0.1:<port>`/`localhost:<port>`；POST 若带 `Origin` 必须同源；静态文件防目录穿越。`GET /api/state` 返回 `apiVersion: 3`、`scanSchema: 2`。
+- `GET /api/ping` 不需 token。`GET /api/state` 返回 `apiVersion: 3`、`scanSchema: 2`。`POST /api/scans` 接受 `{phases?, incremental?, elevatedReliability?, confirmText?}`；提权字段为 true 时必须精确确认 `采集磁盘可靠性计数`，且本次选择 health 阶段，否则 400。
 - 其他 API：`GET /api/fix`（级别、默认级别、分级表）、`POST /api/fix/run`（`{level, dryRun, confirmText, expect}`；执行必须带与级别一致的短语和预演清单，否则 400）、`GET /api/history?limit=N`。
 - 界面：`web/index.html` + `web/app.js` + `web/styles.css`，原生 JS，无框架、无 CDN。

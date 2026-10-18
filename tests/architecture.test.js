@@ -23,7 +23,7 @@ function layerOf(rel) {
     || ['elevated.js', 'incremental.js', 'schema.js', 'version.js', 'runs.js', 'history.js'].includes(p)) return 1;
   if (p.startsWith('collectors/') || p.startsWith('actions/') || p.startsWith('analysis/') || p.startsWith('report/')
     || p === 'analysis.js' || p === 'report.js') return 2;
-  if (['scan.js', 'autofix.js', 'playbook.js'].includes(p)) return 3;
+  if (['scan.js', 'autofix.js'].includes(p)) return 3;
   if (p.startsWith('dev/') || p.startsWith('http/') || p.startsWith('commands/')
     || ['server.js', 'cli.js', 'input.js'].includes(p)) return 4;
   return null;

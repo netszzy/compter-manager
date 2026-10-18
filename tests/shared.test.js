@@ -85,15 +85,20 @@ test('共享模块零依赖、无顶层 await（否则后端 require(esm) 会失
 });
 
 test('前端从共享模块导入的每个名字都真实存在（导入名写错会让整个页面白屏）', () => {
-  const app = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
-  const imports = [...app.matchAll(/import\s*\{([^}]*)\}\s*from\s*'(\.\/shared\/[\w.]+)'/g)];
-  assert.ok(imports.length >= 5, '应能解析到 app.js 的共享导入');
-  for (const [, names, spec] of imports) {
-    const mod = require(path.join(__dirname, '..', 'web', spec));
-    for (const n of names.split(',').map(x => x.trim()).filter(Boolean)) {
-      assert.ok(Object.prototype.hasOwnProperty.call(mod, n), `${spec} 没有导出 ${n}`);
+  const dirs = [path.join(__dirname, '..', 'web', 'js', 'views'), path.join(__dirname, '..', 'web', 'js')];
+  const files = dirs.flatMap(d => fs.readdirSync(d).filter(n => n.endsWith('.js')).map(n => path.join(d, n)));
+  let seen = 0;
+  for (const file of files) {
+    const src = fs.readFileSync(file, 'utf8');
+    for (const [, names, spec] of src.matchAll(/import\s*\{([^}]*)\}\s*from\s*'(\.{1,2}\/shared\/[\w.]+)'/g)) {
+      seen++;
+      const mod = require(path.resolve(path.dirname(file), spec));
+      for (const n of names.split(',').map(x => x.trim()).filter(Boolean)) {
+        assert.ok(Object.prototype.hasOwnProperty.call(mod, n), `${path.relative(__dirname, file)}：${spec} 没有导出 ${n}`);
+      }
     }
   }
+  assert.ok(seen >= 5, `应能解析到前端的共享导入（实际 ${seen} 处）`);
 });
 
 test('预演清单清洗：只保留 { actionId, params }；非数组为 undefined；不会凭空加条目', () => {

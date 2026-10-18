@@ -2,7 +2,7 @@
 
 - 日期：2026-10-18
 - 基线：提交 `ef5a203`（3.4.0），叠加工作区里**尚未提交**的 3.5.0 前端重设计（`web/*`、`README.md`、`CHANGELOG.md`、`src/analysis.js` 两处文案、`src/util.js` 版本号）
-- 状态：D1–D6 已确认（见第 9 节）；Phase 0、Phase 1、Phase 2 已完成，进度见第 10 节
+- 状态：D1–D6 已确认（见第 9 节）；Phase 0–6 已完成（有两项登记为未做，见第 10 节）
 - 范围：后端（`src/`）、前端（`web/`）、接口、测试与文档。采集口径、动作安全链、`scan.json` schema 2 不在重写之列
 - 文中 `文件:行号` 均以 2026-10-18 当前工作区（含未提交的 3.5 改动）为准
 
@@ -521,6 +521,40 @@ Phase 5 依赖 Phase 1 的 `web/shared` 与 API 新字段；之后它只改 `web
 拆分方法（可复用）：按行范围切分 + 自动推导跨模块引用；切片工具只在本机 `.tmp/` 里，产物进仓库。两处踩坑记录：（1）子模块缺 `U` 时 `node --test` 与 `node -e` 表现不同（前者 21 条发现、后者 26 条），根因是异常被分析层按区块吞掉——**不要只用手工脚本验证分析层**；（2）`const { a } = AN` 这类解构声明也算模块提供的名字，切分工具必须识别，否则被搬走的章节会拿到 undefined。
 
 
+
+### Phase 4 语义收敛（2026-10-19 完成）
+
+| 项 | 结果 |
+|---|---|
+| 可用性只判一次（4.4） | `analyze(scan, config, history, availability)`；`scan.js` 注入 `actions.checkAvailable`；建议里的 `available/reason` 由注册表覆盖。影子比对：`scan.sample` 26 个动作、`scan.v1.sample` 16 个动作，差异 0 |
+| 启动类口径收紧 | 巡检缺少安装状态（旧 schema/区块未采集）时不再乐观放行，改为「拿不准就拒绝」；这是本轮唯一的行为变化，已登记进黄金基线 |
+| 计划存储（4.6） | `loadPlan` 落盘为准、内存缓存；重启后可用，短语按 def 重算；`dropPlan` 同时删内存与盘上文件（过期/一次消费/现场漂移三处） |
+| 巡检编号 | `allocateScanId`：撞已有目录或同秒重复时等到下一秒，格式不变 |
+| 配置校验（4.7） | `configIssues()`：20 个顶层键的类型/必填/空数组/拼写；`loadConfig()` 坏配置直接抛中文原因，未知键只警告一次 |
+| engineVersion | 分析结果新增，只增不改；黄金基线按登记项更新（3.5.0 → 4.0.0） |
+| 统一目标表（4.5） | `rules/targets.js`：measure（spaceTargets）/assess（cleanRules）/aiRole/actionId 合成一张表；`TARGET_ACTION` 迁到这里；`tests/targets.test.js` 检查两侧不漂移 |
+| 未做 | 空间采集与清理评估仍各自读原模块（表是统一视图，不是唯一数据源）。真要「只读一张表」需要把 cleanRules 的 root/pattern 展开逻辑并进采集，属于下一轮 |
+
+### Phase 5 前端模块化（2026-10-19 完成，含登记缺口）
+
+| 项 | 结果 |
+|---|---|
+| 视图模块化 | `web/app.js` 2008 行 → `web/js/main.js` 1212 行 + `web/js/views/` 11 个工厂（视图间无互相调用，依赖经 ctx 注入，正文未改） |
+| 入口 | `index.html` → `js/main.js`；`tests/shared.test.js` 改为扫描全部前端模块 |
+| 样式 | `styles.css` 1024 行 → `styles/{tokens,layout,content,overlays}.css`，入口只剩 `@import` |
+| 冒烟 | 新增 `scripts/smoke-ui.js`（零依赖）：本地服务 + Edge headless + CDP（Node 内置 WebSocket），11 路由检查 console/异常/渲染失败；首轮即抓到视图实例化早于 `VIEWS` 的 TDZ |
+| 未做 | `store` 与 `confirm` 组件仍在 `main.js`；`main.js` 仍有 1212 行；未做视觉分组的模块带（D5 可选项） |
+
+### Phase 6 接口收口（2026-10-19 完成，含登记缺口）
+
+| 项 | 结果 |
+|---|---|
+| 移除 `aggressive`（D2） | `LEVELS = off|safe|standard`；`admits` 去掉例外；共享标签/短语、界面 chip、测试同步 |
+| 移除 `playbook`（D3） | 删除 `src/playbook.js`、CLI 分支、`/api/playbooks*`、`tests/playbook.test.js`；CLI 给出替代提示并以 2 退出；`PLAYBOOK.md` 归档到 `docs/history/PLAYBOOK-3.x.md` |
+| 契约版本 | `apiVersion` 3、`version` 4.0.0 |
+| 文档 | 新增 `docs/ARCHITECTURE.md`；`upgrade-3.0/MOLE-3.3/MOLE-3.4/source-report` 移入 `docs/history/`；`CONTRACT/README/WORKFLOW` 去掉已删兼容面 |
+| 验证 | 314/314；黄金 37 文件一致；`npm run smoke` 连跑 3 次 0 错误 |
+| 未做 | `http/routes.js` 路由表、`http/jobs.js` 任务运行器、`commands/*.js` CLI 命令表——`server.js` 与 `cli.js` 仍是分支式实现。这三项是纯结构调整，留作 4.1 的第一批 |
 
 ## 附录 A：问题 → 阶段对照
 

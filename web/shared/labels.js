@@ -23,7 +23,7 @@ export const FIX_ITEM_STATUS_LABEL = Object.freeze({
   'skipped-blocked': '跳过（有阻断项）', 'skipped-error': '跳过（计划失败）', 'skipped-aborted': '未执行（本批已停止）',
   rejected: '被拒绝（未改动）', planned: '未执行',
 });
-export const FIX_LEVEL_TITLE = Object.freeze({ off: '关闭', safe: '安全', standard: '标准', aggressive: '激进', manual: '逐项确认' });
+export const FIX_LEVEL_TITLE = Object.freeze({ off: '关闭', safe: '安全', standard: '标准', manual: '逐项确认' });
 
 // 计划任务状态：Windows 枚举名原样采集，展示时译成中文；未知值原样保留
 export const TASK_STATE_LABEL = Object.freeze({ Disabled: '已禁用', Ready: '就绪', Running: '运行中', Queued: '排队' });

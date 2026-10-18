@@ -53,7 +53,7 @@ test('select：safe 只收推荐建议里的 safe 级；standard 加入隔离无
   const markers = std.picks.filter(p => p.actionId === 'git.quarantine-marker').map(p => p.params.path);
   assert.deepEqual(markers, sample().sections.git.data.invalidMarkers.map(m => m.path));
   assert.ok(std.picks.every(p => ['safe', 'standard'].includes(p.level)));
-  for (const lv of ['safe', 'standard', 'aggressive']) {
+  for (const lv of ['safe', 'standard']) {
     const s = F.select(lv, an, DEFS);
     assert.ok(s.picks.every(p => F.levelOf(DEFS.get(p.actionId)).level !== 'manual'), lv);
     assert.ok(s.deferred.filter(d => d.level === 'manual').every(d => /^逐项确认|^暂不可用/.test(d.why)), lv);
@@ -62,7 +62,6 @@ test('select：safe 只收推荐建议里的 safe 级；standard 加入隔离无
   assert.ok(std.deferred.some(d => d.actionId === 'cache.npm-clean'));
   const keys = x => x.map(p => `${p.actionId}:${JSON.stringify(p.params)}`);
   assert.ok(keys(safe.picks).every(k => keys(std.picks).includes(k)), 'standard 包含 safe');
-  assert.ok(keys(std.picks).every(k => keys(F.select('aggressive', an, DEFS).picks).includes(k)), 'aggressive 包含 standard');
 });
 
 test('regressions：新出现/升级/新增对象算回归；改名后的预期路径、已停用包装器提示、info 不算', () => {
@@ -214,7 +213,7 @@ test('Next.js 的 .next 在任何级别都逐项确认；Rust target 仍按标�
   const next = bds.find(b => b.kind === 'next-build');
   const cargo = bds.find(b => b.kind === 'cargo-target');
   assert.ok(next && cargo, '样例里要有 .next 与 target 各一个');
-  for (const level of ['standard', 'aggressive']) {
+  for (const level of ['standard']) {
     const { picks, deferred } = F.select(level, s.analysis, DEFS, s);
     const isNext = x => x.actionId === 'build.quarantine' && U.norm(x.params.path) === U.norm(next.path);
     const isCargo = x => x.actionId === 'build.quarantine' && U.norm(x.params.path) === U.norm(cargo.path);

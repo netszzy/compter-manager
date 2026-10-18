@@ -1,0 +1,155 @@
+'use strict';
+// 零依赖界面冒烟：起本地服务 + Edge headless（CDP），逐个路由检查渲染与 console。
+// 用法：node scripts/smoke-ui.js [--port 18787] [--keep]
+// 只写 .tmp/：临时数据目录（CM_DATA_DIR）与 Edge 配置目录；不碰真实 runs/logs/reports。
+// 退出码：0 无错误；1 有 console 错误/异常/渲染失败；2 起不来（缺少 Edge 等）。
+
+const { spawn } = require('child_process');
+const fs = require('fs');
+const fsp = fs.promises;
+const os = require('os');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+const TMP = path.join(ROOT, '.tmp', 'smoke');
+const PORT = Number(process.argv.includes('--port') ? process.argv[process.argv.indexOf('--port') + 1] : 18787);
+const DEBUG_PORT = PORT + 1;
+const ROUTES = ['overview', 'next', 'system', 'devenv', 'agents', 'processes', 'git', 'space', 'health', 'history', 'report'];
+
+const EDGE_CANDIDATES = [
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+];
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const wait = async (fn, timeoutMs, label) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const v = await fn();
+    if (v) return v;
+    await sleep(120);
+  }
+  throw new Error(`等待超时：${label}`);
+};
+
+async function main() {
+  const edge = EDGE_CANDIDATES.find(p => fs.existsSync(p));
+  if (!edge) { console.error('找不到 Edge（msedge.exe），跳过界面冒烟'); process.exit(2); }
+
+  // 每次用独立的临时目录：Edge 会锁住 profile 里的文件，复用同目录时删除会失败。
+  const stamp = `${process.pid}-${Date.now().toString(36)}`;
+  const dataDir = path.join(TMP, `data-${stamp}`);
+  const profile = path.join(TMP, `edge-${stamp}`);
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(profile, { recursive: true });
+
+  const server = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), '--port', String(PORT)], {
+    cwd: ROOT, env: { ...process.env, CM_DATA_DIR: dataDir }, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let serverErr = '';
+  server.stderr.on('data', d => { serverErr += d.toString(); });
+  const base = `http://127.0.0.1:${PORT}`;
+
+  const browser = spawn(edge, [
+    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--disable-extensions', '--mute-audio', `--user-data-dir=${profile}`,
+    `--remote-debugging-port=${DEBUG_PORT}`, 'about:blank',
+  ], { stdio: 'ignore' });
+
+  const errors = [];
+  let done = false;   // 结果统计完成后不再收集（清理阶段杀掉服务会引发无意义的连接拒绝）
+  const cleanup = () => { try { browser.kill(); } catch { /* ignore */ } try { server.kill(); } catch { /* ignore */ } };
+  process.on('exit', cleanup);
+
+  let ws = null;
+  try {
+    await wait(async () => {
+      try { const r = await fetch(`${base}/api/ping`); return r.ok; } catch { return false; }
+    }, 15000, '服务启动');
+
+    const targets = await wait(async () => {
+      try { const r = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`); return (await r.json()).filter(t => t.type === 'page'); } catch { return null; }
+    }, 15000, 'Edge 调试端口');
+
+    ws = new WebSocket(targets[0].webSocketDebuggerUrl);
+    let seq = 0;
+    const pending = new Map();
+    ws.addEventListener('message', ev => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); return; }
+      if (!done) {
+        if (msg.method === 'Runtime.exceptionThrown') errors.push(`异常：${msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text}`);
+        if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
+          errors.push(`console.error：${msg.params.args.map(a => a.value ?? a.description ?? '').join(' ')}`);
+        }
+        if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error') errors.push(`页面错误：${msg.params.entry.text}`);
+      }
+    });
+    const send = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = ++seq;
+      pending.set(id, m => (m.error ? reject(new Error(`${method}: ${m.error.message}`)) : resolve(m.result)));
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+    await new Promise((res, rej) => { ws.addEventListener('open', res, { once: true }); ws.addEventListener('error', rej, { once: true }); });
+    await send('Runtime.enable');
+    await send('Log.enable');
+    await send('Page.enable');
+    await send('Page.navigate', { url: `${base}/` });
+    await sleep(800);
+    // 首屏加载期间 Edge 可能先拿到一次连接拒绝（服务刚监听/导航竞态）：这不是路由问题，
+    // 页面都还没就绪，清掉这批噪声，只保留首屏之后（真正的渲染期）错误。
+    errors.length = 0;
+
+    const results = [];
+    for (const route of ROUTES) {
+      await send('Runtime.evaluate', { expression: `location.hash = '#/${route}'` });
+      await sleep(450);
+      const probe = await send('Runtime.evaluate', {
+        expression: `(() => {
+          const view = document.querySelector('#view');
+          const danger = view && view.querySelector('.callout.danger');
+          return JSON.stringify({
+            route: location.hash,
+            len: view ? view.textContent.trim().length : -1,
+            danger: danger ? danger.textContent.slice(0, 160) : null,
+            title: (document.querySelector('#viewTitle') || {}).textContent || null,
+          });
+        })()`,
+        returnByValue: true,
+      });
+      const info = JSON.parse(probe.result.value || '{}');
+      results.push(info);
+      if (info.danger) errors.push(`路由 ${route} 渲染出错：${info.danger}`);
+      if (!(info.len > 4)) errors.push(`路由 ${route} 内容为空（${info.len} 字符）`);
+    }
+
+    done = true;
+    if (server.exitCode != null) {
+      errors.push(`本地服务在冒烟过程中退出（code=${server.exitCode}）：${serverErr.trim().split('\n').slice(-4).join(' / ')}`);
+    }
+    console.log(`路由 ${results.length} 个：`);
+    for (const r of results) console.log(`  ${String(r.route).padEnd(16)} 标题=${r.title || '-'} 正文=${r.len} 字符`);
+    if (errors.length) {
+      console.error(`\n发现 ${errors.length} 个问题：`);
+      for (const e of [...new Set(errors)]) console.error(' -', e);
+      process.exitCode = 1;
+    } else {
+      console.log('\n界面冒烟通过：0 个 console 错误 / 异常，全部路由有内容');
+    }
+  } catch (e) {
+    console.error('界面冒烟失败：', e.message);
+    if (serverErr.trim()) console.error(serverErr.trim().split('\n').slice(-8).join('\n'));
+    process.exitCode = 2;
+  } finally {
+    try { ws.close(); } catch { /* 已关闭 */ }
+    cleanup();
+    if (!process.argv.includes('--keep')) {
+      await fsp.rm(profile, { recursive: true, force: true }).catch(() => {});
+      await fsp.rm(dataDir, { recursive: true, force: true }).catch(() => {});
+    }
+    // WebSocket/子进程句柄可能让事件循环挂着；结果已定，直接退出。
+    process.exit(process.exitCode || 0);
+  }
+}
+
+main();

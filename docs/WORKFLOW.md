@@ -86,7 +86,7 @@
 
 Claude Code 工作流 `pc-optimize` 默认跑 `fix --level safe`，只有显式参数 `{ "level": "standard" }` 才跑标准级。
 
-兼容旧脚本，`node src/cli.js playbook safe` 与 `/api/playbooks/safe/run` 仅转发到 `runFix('safe')`，接受 `执行安全优化` 或 `执行安全修复`；不再生成 `*-optimize-safe.md`，JSON 采用 fix 形状。
+4.0 已移除 `playbook` 兼容入口：`node src/cli.js playbook` 会提示改用 `fix --level safe` 并以退出码 2 结束，`/api/playbooks*` 不再存在。
 
 ## 第六段：交接
 

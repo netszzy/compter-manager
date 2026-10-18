@@ -17,14 +17,13 @@ const defaultActions = require('./actions');
 const SK = require('./rules/skipReasons');
 const AM = require('./rules/actionMeta');
 
-const LEVELS = ['off', 'safe', 'standard', 'aggressive'];
+const LEVELS = ['off', 'safe', 'standard'];
 const LEVEL_TITLE = require('../web/shared/labels.js').FIX_LEVEL_TITLE;
 const CONFIRM = require('../web/shared/phrases.js').FIX_CONFIRM;
 const LEVEL_SUMMARY = {
   off: '不做任何自动修复，只列出可修复项。',
   safe: '只做推荐建议里风险为无/低的隔离与导出（与「安全优化」预案相同的范围）。',
   standard: '安全级 + 可完整回滚的中风险隔离：构建目录（移到同卷、仓库外的 .cm-quarantine；Next.js 的 .next 除外，逐项确认）、旧 Codex 版本、无效 .git 标记（一键改回）。',
-  aggressive: '标准级的动作不再要求所在建议被推荐（仍只限可完整回滚的隔离/导出）；卸载、安装、清理、永久删除、改注册表照样不做。',
 };
 // 这些类型永远需要逐项确认，任何级别都不进自动批次。
 const MANUAL_KINDS = new Set(['install', 'uninstall', 'cleanup', 'purge', 'env', 'registry', 'service', 'process']);
@@ -77,8 +76,9 @@ function configLevel(config) {
 function admits(level, lv, recommended) {
   if (level === 'off' || lv.level === 'manual') return false;
   if (rank(lv.level) > rank(level)) return false;
-  if (lv.level === 'safe' && level !== 'aggressive') return !!recommended;
-  return true; // standard 级动作本身就是「需要时再做」的候选，不要求所在建议被推荐；aggressive 连 safe 级也不要求
+  // safe 级只做推荐建议里的动作；standard 级本身就是「需要时再做」的候选，不要求所在建议被推荐。
+  if (lv.level === 'safe') return !!recommended;
+  return true;
 }
 
 /** 分级表：每个动作 → 级别、理由、回滚方式（供 CLI / 界面 / 文档展示）。 */
@@ -171,7 +171,7 @@ async function catalogMap() {
 }
 
 /**
- * @param {string} level  safe | standard | aggressive（off 只能预演）
+ * @param {string} level  safe | standard（off 只能预演）
  * @param {{dryRun?:boolean, confirmText?:string, expect?:object[], io?:object, onEvent?:Function, signal?:AbortSignal,
  *          scanner?:object, actions?:object, deps?:object, reportsDir?:string, config?:object}} o
  */
@@ -189,7 +189,7 @@ async function runFix(levelArg, o = {}) {
   if (!o.dryRun) {
     if (level === 'off') throw Object.assign(new Error('自动修复级别为 off，只能预演'), { code: 'LEVEL_OFF' });
     if (o.confirmText !== CONFIRM[level]) throw Object.assign(new Error(`确认短语不符，应为「${CONFIRM[level]}」`), { code: 'CONFIRM_MISMATCH' });
-    // 执行必须带预演清单：这一条放在这里而不是各调用方，CLI / 窗口 / playbook / 工作流都继承同一个收口，
+    // 执行必须带预演清单：这一条放在这里而不是各调用方，CLI / 窗口 / 工作流都继承同一个收口，
     // 缺省时只允许预演，避免"没给你看过计划的动作被批量执行"（单项短语由本批次代填，所以这一步不能省）。
     if (!Array.isArray(o.expect)) throw Object.assign(new Error('执行必须附带预演清单：先跑 --dry-run，再把它返回的 next 命令原样执行'), { code: 'NO_EXPECT' });
   }
