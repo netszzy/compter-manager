@@ -552,8 +552,8 @@ Phase 5 依赖 Phase 1 的 `web/shared` 与 API 新字段；之后它只改 `web
 | 移除 `aggressive`（D2） | `LEVELS = off|safe|standard`；`admits` 去掉例外；共享标签/短语、界面 chip、测试同步 |
 | 移除 `playbook`（D3） | 删除 `src/playbook.js`、CLI 分支、`/api/playbooks*`、`tests/playbook.test.js`；CLI 给出替代提示并以 2 退出；`PLAYBOOK.md` 归档到 `docs/history/PLAYBOOK-3.x.md` |
 | 契约版本 | `apiVersion` 3、`version` 4.0.0 |
-| 文档 | 新增 `docs/ARCHITECTURE.md`；`upgrade-3.0/MOLE-3.3/MOLE-3.4/source-report` 移入 `docs/history/`；`CONTRACT/README/WORKFLOW` 去掉已删兼容面 |
-| 验证 | 314/314；黄金 37 文件一致；`npm run smoke` 连跑 3 次 0 错误 |
+| 文档 | 新增 `docs/ARCHITECTURE.md` 与 `tests/contract.test.js`（Scan/Section/Analysis/Action/Plan 的形状）；`upgrade-3.0/MOLE-3.3/MOLE-3.4/source-report` 移入 `docs/history/`；`CONTRACT/README/WORKFLOW` 去掉已删兼容面 |
+| 验证 | 318/318（含 4 例契约形状测试）；黄金 37 文件一致；`npm run smoke` 连跑 3 次 0 错误 |
 | 未做 | `http/routes.js` 路由表、`http/jobs.js` 任务运行器、`commands/*.js` CLI 命令表——`server.js` 与 `cli.js` 仍是分支式实现。这三项是纯结构调整，留作 4.1 的第一批 |
 
 ## 附录 A：问题 → 阶段对照

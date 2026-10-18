@@ -21,9 +21,13 @@
 - 文档归位：`upgrade-3.0.md`、`MOLE-3.3.md`、`MOLE-3.4-repair.md`、`source-report-2026-10-15.md` 移到 `docs/history/`；`PLAYBOOK.md` 归档为 `docs/history/PLAYBOOK-3.x.md`；`CONTRACT.md`、`README.md`、`WORKFLOW.md` 同步移除 4.0 已删的兼容面。
 - 未做：`http/routes.js` 路由表、`http/jobs.js` 任务运行器、`commands/*.js` CLI 命令表（`server.js` 与 `cli.js` 仍是分支式实现）。
 
+**契约形状测试**
+
+- 新增 `tests/contract.test.js`（4 例）：Scan/Section、Analysis、Action 列表、Plan 的字段与类型；v1 巡检允许缺区块，但已有的必须完整。
+
 **Phase 5/6 验证**
 
-- `node --test "tests/*.test.js"`：**314/314 通过**（删除 3 个 playbook 用例、新增 2 个 Phase 4 验收与 4 个目标表用例后的净数）。
+- `node --test "tests/*.test.js"`：**318/318 通过**（删除 3 个 playbook 用例、新增 2 个 Phase 4 验收与 4 个目标表用例后的净数）。
 - `npm run smoke`：11 个路由 0 console 错误 / 异常。
 - `npm run golden -- check`：37 个文件与基线一致（基线已按登记项更新：`engineVersion` 3.5.0 → 4.0.0）。
 
