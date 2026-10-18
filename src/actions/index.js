@@ -8,6 +8,8 @@ const path = require('path');
 const U = require('../util');
 const catalog = require('./catalog');
 const guard = require('./guard');
+const occupancy = require('../probes/occupancy');
+const managers = require('../probes/managers');
 
 const ID_RE = /^[0-9a-f]{16}$/;
 const { NON_MUTATING_KINDS } = require('../rules/actionMeta');
@@ -75,7 +77,7 @@ async function updateRecord(dirs, id, patch) {
 
 async function buildEnv(deps = {}) {
   const config = deps.config || U.loadConfig();
-  const scan = Object.prototype.hasOwnProperty.call(deps, 'scan') ? deps.scan : await require('../scan').latestScan();
+  const scan = Object.prototype.hasOwnProperty.call(deps, 'scan') ? deps.scan : await require('../runs').latestScan();
   const dirs = dirsOf(deps);
   const nowMs = nowFn(deps);
   const pwshJson = deps.pwshJson || U.pwshJson;
@@ -90,13 +92,13 @@ async function buildEnv(deps = {}) {
     guard: {
       assertMutable: g.assertMutable || ((p, o = {}) => guard.assertMutable(p, { config, scan, git, ...o })),
       assertInvalidGitMarker: g.assertInvalidGitMarker || ((p, o = {}) => guard.assertInvalidGitMarker(p, { config, scan, git, ...o })),
-      findLockers: g.findLockers || (files => guard.findLockers(files, { pwshJson })),
-      processesUnder: g.processesUnder || (list => guard.processesUnder(list, { pwshJson })),
-      processesReferencing: g.processesReferencing || (list => guard.processesReferencing(list, { pwshJson })),
+      findLockers: g.findLockers || (files => occupancy.findLockers(files, { pwshJson })),
+      processesUnder: g.processesUnder || (list => occupancy.processesUnder(list, { pwshJson })),
+      processesReferencing: g.processesReferencing || (list => occupancy.processesReferencing(list, { pwshJson })),
       ancestorWithGit: g.ancestorWithGit || (p => guard.ancestorWithGit(p)),
-      managerBusy: g.managerBusy || (kind => guard.managerBusy(kind, { pwshJson })),
+      managerBusy: g.managerBusy || (kind => managers.managerBusy(kind, { pwshJson })),
     },
-    loadScan: deps.loadScan || (async id => (scan && scan.id === id ? scan : require('../scan').loadScan(id))),
+    loadScan: deps.loadScan || (async id => (scan && scan.id === id ? scan : require('../runs').loadScan(id))),
     stamp: () => U.stamp(new Date(nowMs())),
     records: { get: id => readRecord(dirs, id), update: (id, patch) => updateRecord(dirs, id, patch) },
     log: () => {},

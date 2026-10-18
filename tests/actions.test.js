@@ -12,6 +12,8 @@ const path = require('path');
 const U = require('../src/util');
 const A = require('../src/actions');
 const G = require('../src/actions/guard');
+const OCC = require('../src/probes/occupancy');
+const MGR = require('../src/probes/managers');
 const Q = require('../src/actions/quarantine');
 const H = require('../src/actions/_util');
 const catalog = require('../src/actions/catalog');
@@ -765,13 +767,13 @@ test('guard.findLockers：Restart Manager 能发现测试进程自己打开的�
   await writeFile(file, 'held');
   const fd = fs.openSync(file, 'r+');
   try {
-    const r = await G.findLockers([file]);
+    const r = await OCC.findLockers([file]);
     assert.equal(r.ok, true, r.error);
     assert.ok(r.lockers.some(l => l.pid === process.pid), JSON.stringify(r.lockers));
   } finally {
     fs.closeSync(fd);
   }
-  const after = await G.findLockers([file]);
+  const after = await OCC.findLockers([file]);
   assert.equal(after.ok, true);
   assert.ok(!after.lockers.some(l => l.pid === process.pid));
 });
@@ -779,19 +781,19 @@ test('guard.findLockers：Restart Manager 能发现测试进程自己打开的�
 test('guard.pickLockSample：超过 500 个文件时按 .exe/.dll/.node/.pdb 优先抽样', () => {
   const files = Array.from({ length: 700 }, (_, i) => `C:\\x\\f${i}.txt`);
   files.push('C:\\x\\a.exe', 'C:\\x\\b.dll', 'C:\\x\\c.node', 'C:\\x\\d.pdb');
-  const r = G.pickLockSample(files);
+  const r = OCC.pickLockSample(files);
   assert.equal(r.sampled, true);
-  assert.equal(r.files.length, G.MAX_LOCK_FILES);
+  assert.equal(r.files.length, OCC.MAX_LOCK_FILES);
   assert.equal(r.total, 704);
   assert.deepEqual(r.files.slice(0, 4), ['C:\\x\\a.exe', 'C:\\x\\b.dll', 'C:\\x\\c.node', 'C:\\x\\d.pdb']);
 });
 
 test('guard.managerBusy：只返回 pid 与进程名，不带命令行', async () => {
-  const r = await G.managerBusy('npm');
+  const r = await MGR.managerBusy('npm');
   assert.equal(r.error, null);
   assert.equal(typeof r.busy, 'boolean');
   for (const p of r.procs) assert.deepEqual(Object.keys(p).sort(), ['name', 'pid']);
-  await assert.rejects(G.managerBusy('rm-rf'), /未知的包管理器类型/);
+  await assert.rejects(MGR.managerBusy('rm-rf'), /未知的包管理器类型/);
 });
 
 test('参数校验：未知动作、非法参数与不在白名单的 URL 被拒', async () => {

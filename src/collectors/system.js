@@ -2,95 +2,12 @@
 // 系统与磁盘：一次 pwsh 调用取 OS / 注册表版本 / CPU / 内存条 / PowerShell / 管理员 / 卷 / 分区 / 物理盘 / 在场只读事实。
 // 不用 Win32_Processor.CurrentClockSpeed（本机恒等于 MaxClockSpeed，是假值，见 MACHINE.md §4）。
 
+const { ps } = require('../core/ps');
 const U = require('../util');
 const H = require('./_sys-helpers');
 const PRESENCE = require('../rules/presence');
 
-const PS_SYSTEM = H.PS_STEP_FRAME + String.raw`
-Step 'os' 'Get-CimInstance Win32_OperatingSystem' {
-  $o = Get-CimInstance -ClassName Win32_OperatingSystem -Property Caption,Version,InstallDate,LastBootUpTime,FreePhysicalMemory,TotalVisibleMemorySize
-  $out.os = [ordered]@{
-    caption = $o.Caption; version = $o.Version
-    installDate = Iso $o.InstallDate; lastBootTime = Iso $o.LastBootUpTime
-    freeKB = [long]$o.FreePhysicalMemory; totalKB = [long]$o.TotalVisibleMemorySize
-  }
-}
-Step 'registry' 'Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"' {
-  $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-  $out.reg = [ordered]@{ displayVersion = $cv.DisplayVersion; currentBuild = [string]$cv.CurrentBuild; ubr = $cv.UBR; editionId = $cv.EditionID }
-}
-Step 'cpu' 'Get-CimInstance Win32_Processor' {
-  $out.cpu = @(Get-CimInstance -ClassName Win32_Processor -Property Name,NumberOfCores,NumberOfLogicalProcessors | ForEach-Object {
-    [ordered]@{ name = "$($_.Name)".Trim(); cores = [int]$_.NumberOfCores; logical = [int]$_.NumberOfLogicalProcessors }
-  })
-}
-Step 'memory' 'Get-CimInstance Win32_PhysicalMemory' {
-  $out.modules = @(Get-CimInstance -ClassName Win32_PhysicalMemory -Property Capacity,Speed,ConfiguredClockSpeed | ForEach-Object {
-    [ordered]@{ capacity = [long]$_.Capacity; speed = $_.Speed; configured = $_.ConfiguredClockSpeed }
-  })
-}
-Step 'pwsh' '$PSVersionTable; WindowsPrincipal.IsInRole(Administrator)' {
-  $out.pwsh = [ordered]@{ version = $PSVersionTable.PSVersion.ToString(); path = [Environment]::ProcessPath }
-  $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
-  $out.isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-}
-Step 'volumes' 'Get-Volume（DriveType=Fixed）' {
-  $out.volumes = @(Get-Volume | Where-Object { $_.DriveType -eq 'Fixed' -and ("$($_.DriveLetter)" -match '^[A-Za-z]$') } | ForEach-Object {
-    [ordered]@{ letter = "$($_.DriveLetter):"; label = $_.FileSystemLabel; fileSystem = $_.FileSystem; size = [long]$_.Size; free = [long]$_.SizeRemaining }
-  })
-}
-if (-not $out.Contains('volumes')) {
-  Step 'volumes-fallback' 'Get-CimInstance Win32_LogicalDisk -Filter DriveType=3' {
-    $out.volumes = @(Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {
-      [ordered]@{ letter = "$($_.DeviceID)"; label = $_.VolumeName; fileSystem = $_.FileSystem; size = [long]$_.Size; free = [long]$_.FreeSpace }
-    })
-  }
-}
-` + H.PS_PARTITIONS_STEP + String.raw`
-if (-not $out.Contains('partitions')) {
-  Step 'partitions-fallback' 'Get-CimInstance Win32_LogicalDiskToPartition' {
-    $out.partitions = @(Get-CimInstance -ClassName Win32_LogicalDiskToPartition | ForEach-Object {
-      $m = [regex]::Match("$($_.Antecedent.DeviceID)", 'Disk #(\d+)')
-      if ($m.Success) { [ordered]@{ letter = "$($_.Dependent.DeviceID)"; disk = [int]$m.Groups[1].Value } }
-    })
-  }
-}
-Step 'disks' 'Get-Disk' {
-  $out.disks = @(Get-Disk | ForEach-Object {
-    $model = $_.FriendlyName
-    if (-not $model) { $model = $_.Model }
-    [ordered]@{ number = [int]$_.Number; model = "$model".Trim(); busType = "$($_.BusType)"; size = [long]$_.Size }
-  })
-}
-if (-not $out.Contains('disks')) {
-  Step 'disks-fallback' 'Get-CimInstance Win32_DiskDrive' {
-    $out.disks = @(Get-CimInstance -ClassName Win32_DiskDrive -Property Index,Model,InterfaceType,Size | ForEach-Object {
-      [ordered]@{ number = [int]$_.Index; model = "$($_.Model)".Trim(); busType = "$($_.InterfaceType)"; size = [long]$_.Size }
-    })
-  }
-}
-Step 'physicalDisks' 'Get-PhysicalDisk 关联 Get-Disk（MediaType 按盘号配对）' {
-  $out.media = @(Get-PhysicalDisk | ForEach-Object {
-    $pd = $_
-    $nums = @()
-    try { $nums = @($pd | Get-Disk -ErrorAction Stop | ForEach-Object { [int]$_.Number }) } catch { $nums = @() }
-    [ordered]@{ deviceId = "$($pd.DeviceId)"; mediaType = "$($pd.MediaType)"; diskNumbers = $nums }
-  })
-}
-Step 'logonUi' 'Get-Process -Name LogonUI（只读：锁屏推断依据）' {
-  try {
-    $lu = @(Get-Process -Name LogonUI -ErrorAction Stop)
-    $out.logonUi = [ordered]@{ present = ($lu.Count -gt 0); count = $lu.Count }
-  } catch {
-    if ("$($_.FullyQualifiedErrorId)" -match '^NoProcessFoundForGivenName') { $out.logonUi = [ordered]@{ present = $false; count = 0 } } else { throw }
-  }
-}
-Step 'monitor' 'Get-CimInstance root\wmi WmiMonitorBasicDisplayParams（只读：显示器电源状态）' {
-  $mon = @(Get-CimInstance -Namespace 'root/wmi' -ClassName WmiMonitorBasicDisplayParams -ErrorAction Stop)
-  $out.monitor = [ordered]@{ count = $mon.Count; active = @($mon | ForEach-Object { [bool]$_.Active }) }
-}
-$out | ConvertTo-Json -Depth 6 -Compress
-`;
+const PS_SYSTEM = H.PS_STEP_FRAME + ps('collect-system') + H.PS_PARTITIONS_STEP + ps('collect-system-events');
 
 const COMMAND_SUMMARY = 'pwsh -NoProfile: Get-CimInstance Win32_OperatingSystem/Win32_Processor/Win32_PhysicalMemory; '
   + 'Get-ItemProperty HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion; Get-Volume; Get-Partition; Get-Disk; Get-PhysicalDisk; '

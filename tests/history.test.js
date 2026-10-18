@@ -7,6 +7,7 @@ const path = require('path');
 const U = require('../src/util');
 const A = require('../src/analysis');
 const H = require('../src/history');
+const T = require('../src/rules/trend');
 
 const config = U.loadConfig();
 const DIR = path.join(U.DIRS.tmp, 'test-history', `run-${process.pid}-${U.randomId(3)}`);
@@ -90,14 +91,14 @@ test('compare / previousOf / renderTrend：与上次相比的变化', () => {
     s.sections.system.data.volumes[0].freeBytes -= 5 * 2 ** 30;
     s.sections.health.data.events.warnings = 7;
   }));
-  const d = H.compare(a, b);
+  const d = T.compare(a, b);
   const dirty = d.find(x => x.key === 'dirtyRepos');
   assert.deepEqual([dirty.before, dirty.after, dirty.delta], [44, 40, -4]);
   assert.equal(d.find(x => x.key === 'health.diskEventWarnings').delta, 4);
   const vol = d.find(x => x.key === `volume.${b.volumes[0].letter}`);
   assert.equal(vol.delta, -5 * 2 ** 30);
-  assert.equal(H.previousOf([a, b], b.id).id, a.id);
-  assert.equal(H.previousOf([a, b], a.id), null);
+  assert.equal(T.previousOf([a, b], b.id).id, a.id);
+  assert.equal(T.previousOf([a, b], a.id), null);
   const text = H.renderTrend([a, b]);
   assert.match(text, /与上次（20261015-100000）相比/);
   assert.match(text, /有改动的仓库：44 → 40（-4）/);

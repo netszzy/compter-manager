@@ -1,7 +1,12 @@
 'use strict';
-// 共享的实际占用测量器（git 测 linked worktree、space 测缓存/构建目录共用）。
-// 口径：lstat(bigint).blocks*512；硬链接按 dev:ino 去重；不跟随 junction/symlink；
-// 有并发上限和时间预算，超时如实标记为下界（complete=false），不把未知记成 0。
+// 唯一的目录遍历器（Phase 2 合并 collectors/fsmeasure.measure 与 actions/_measure.walk）。
+// 口径只此一份：lstat(bigint).blocks*512；硬链接按 dev:ino 去重；不跟随 junction/symlink；
+// 有并发上限与时间预算，超时/拒绝访问如实标记 complete=false（结果是下界），不把未知记成 0。
+//
+// 两个入口，返回形状各自保持不变：
+//   measure(target, opts)  采集层与动作层共用的测量口径（topLevel/oldDays/hardlinkCheck）
+//   walk(root, opts)       动作层核验与隔离预检（samples/gitMarkers/statErrorCode）
+// 内部只有一次遍历实现（walk 是 measure 的 walkMode 适配）。
 
 const fsp = require('fs').promises;
 const fs = require('fs');
@@ -12,6 +17,7 @@ const VANISHED = new Set(['ENOENT', 'ENOTDIR']);   // 遍历期间被删掉的�
 const BATCH = 64;                                  // 一个工作项里串行 lstat 的文件数
 const MAX_DENIED_SAMPLES = 5;
 const DAY_MS = 86400000;
+const PRIORITY_EXT = new Set(['.exe', '.dll', '.node', '.pdb']);
 
 // 按 config 文件的 mtime 失效缓存：server 常驻时改了 spaceDefaults 会立刻生效，
 // 避免「configHash 取当前 config、而测量默认值取进程级永久缓存」两者漂移。
@@ -34,29 +40,22 @@ function defaults() {
 function newStats() {
   return {
     allocated: 0n, logical: 0n, old: 0n, external: 0n,
-    files: 0, dirs: 0, denied: 0, deniedSamples: [], reparseSkipped: 0,
+    files: 0, dirs: 0, dirsVisited: 0, denied: 0, deniedSamples: [], reparseSkipped: 0,
     pending: 0,     // 尚未完整处理的工作项数，用于判定一级子项是否测完
   };
 }
 
 /**
- * 测量目录（或单个文件）的实际占用。永不 reject。
- * @param {string} target
- * @param {object} [opts]
- * @param {number} [opts.concurrency]   同时进行的 fs 操作上限，默认 config.spaceDefaults.concurrency
- * @param {number} [opts.timeBudgetMs]  超时立即停止派发，结果为下界
- * @param {AbortSignal} [opts.signal]
- * @param {boolean} [opts.hardlinkCheck] 统计 nlink 大于本目标内出现次数的文件（目录外仍有引用）
- * @param {number} [opts.oldDays]       mtime 早于 N 天的文件实际占用计入 oldBytes
- * @param {boolean} [opts.topLevel]     同一次遍历按一级子项分别累计，返回 children
- * @param {number} [opts.now]           测试用：oldDays 的基准时间
- * @param {(p:{files:number, allocatedBytes:number})=>void} [opts.onProgress]
+ * 内部遍历：唯一的目录遍历实现。
+ * walkMode=true 时额外收集 samples/gitMarkers/statErrorCode/dirsVisited，并按 dev:ino 去重 files/logical
+ * （即 actions/_measure.walk 的语义）；默认 false 时保持 space/git 采集的 Measure 口径。
  */
-async function measure(target, opts = {}) {
+async function scanTree(target, opts = {}) {
+  const walkMode = opts.walkMode === true;
   const t0 = Date.now();
   const def = defaults();
-  const concurrency = Math.max(1, Math.floor(opts.concurrency || def.concurrency));
-  const budgetMs = opts.timeBudgetMs != null ? Math.max(0, opts.timeBudgetMs) : def.timeBudgetMs;
+  const concurrency = Math.max(1, Math.floor(opts.concurrency || (walkMode ? 32 : def.concurrency)));
+  const budgetMs = opts.timeBudgetMs != null ? Math.max(0, opts.timeBudgetMs) : (walkMode ? 20000 : def.timeBudgetMs);
   const deadline = t0 + budgetMs;
   const signal = opts.signal;
   const hardlinkCheck = !!opts.hardlinkCheck;
@@ -65,16 +64,23 @@ async function measure(target, opts = {}) {
   const topLevel = !!opts.topLevel;
   const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
   const progressEvery = opts.progressIntervalMs || 2000;
+  const sampleLimit = walkMode ? Math.max(0, Number(opts.sampleLimit) || 0) : 0;
   const root = path.resolve(String(target));
 
   const total = newStats();
   const children = [];
-  // 只有 nlink>1 的文件才可能在树里出现多次，只为它们记去重键，避免百万级文件撑爆内存。
+  // 非 walk 模式只为 nlink>1 的文件记去重键，避免百万级文件撑爆内存；
+  // walk 模式按 dev:ino 去重全部文件（与旧 walk 一致）。
   const multi = new Map();
+  const seen = walkMode ? new Set() : null;
   let exists = true;
   let rootComplete = true;
   let truncatedReason = null;
   let lastProgress = t0;
+  let isReparse = false;
+  let statErrorCode = null;
+  const gitMarkers = [];
+  const prio = [], other = [];
 
   const stopped = () => {
     if (truncatedReason) return true;
@@ -96,11 +102,16 @@ async function measure(target, opts = {}) {
 
   // files/logicalBytes 按目录项计（不去重，与资源管理器的「大小」一致）；
   // allocatedBytes/oldBytes 按 dev:ino 去重，同一份数据只算一次。
-  const addFile = (st, child) => {
+  const addFile = (st, child, p) => {
     const alloc = typeof st.blocks === 'bigint' ? st.blocks * 512n : BigInt(st.size);
     const nlink = Number(st.nlink);
     let first = true;
-    if (nlink > 1 && st.ino !== 0n) {
+    if (seen) {
+      const key = `${st.dev}:${st.ino}`;
+      if (seen.has(key)) first = false;
+      else seen.add(key);
+      if (nlink > 1 && st.ino !== 0n) multi.set(`${st.dev}:${st.ino}`, { nlink, occ: 1, alloc, child });
+    } else if (nlink > 1 && st.ino !== 0n) {
       const key = `${st.dev}:${st.ino}`;
       const rec = multi.get(key);
       if (rec) { rec.occ++; first = false; }
@@ -108,10 +119,13 @@ async function measure(target, opts = {}) {
     }
     const isOld = first && oldBefore != null && Number(st.mtimeMs) < oldBefore;
     for (const s of statsOf(child)) {
-      s.logical += st.size;
-      s.files++;
+      if (!seen || first) { s.logical += st.size; s.files++; }
       if (first) s.allocated += alloc;
       if (isOld) s.old += alloc;
+    }
+    if (sampleLimit > 0 && first && p) {
+      const bucket = PRIORITY_EXT.has(path.extname(p).toLowerCase()) ? prio : other;
+      if (bucket.length < sampleLimit) bucket.push(p);
     }
   };
 
@@ -133,16 +147,19 @@ async function measure(target, opts = {}) {
     try {
       entries = await fsp.readdir(item.path, { withFileTypes: true });
     } catch (e) {
-      if (!VANISHED.has(e.code)) {
+      // 被拒绝访问的部分计入下界并标记未完成；walk 模式不区分「遍历期间消失」，与旧实现一致。
+      if (walkMode || !VANISHED.has(e.code)) {
         deny(item.child, item.path);
         if (item.isRoot) rootComplete = false;
       }
       return true;
     }
+    for (const s of statsOf(item.child)) s.dirsVisited++;
     const files = new Map();   // child -> names（根目录下每个文件就是自己的一级子项）
     for (const ent of entries) {
       const child = item.child || (topLevel ? newChild(ent.name, ent.isDirectory()) : null);
       const p = path.join(item.path, ent.name);
+      if (walkMode && ent.name.toLowerCase() === '.git') gitMarkers.push(p);
       if (ent.isSymbolicLink()) { skipReparse(child); continue; }
       if (ent.isDirectory()) {
         countDir(child);
@@ -170,12 +187,12 @@ async function measure(target, opts = {}) {
       try {
         st = await fsp.lstat(p, { bigint: true });
       } catch (e) {
-        if (!VANISHED.has(e.code)) deny(item.child, p);
+        if (walkMode || !VANISHED.has(e.code)) deny(item.child, p);
         continue;
       }
       if (st.isSymbolicLink()) skipReparse(item.child);
       else if (st.isDirectory()) { countDir(item.child); push({ type: 'dir', path: p, child: item.child }); }
-      else addFile(st, item.child);
+      else addFile(st, item.child, p);
     }
     return true;
   }
@@ -201,6 +218,13 @@ async function measure(target, opts = {}) {
         };
       }).sort((a, b) => b.allocatedBytes - a.allocatedBytes);
     }
+    if (walkMode) {
+      out.isReparse = isReparse;
+      out.statErrorCode = statErrorCode;
+      out.dirsVisited = total.dirsVisited;
+      out.gitMarkers = gitMarkers;
+      out.samples = sampleLimit > 0 ? prio.concat(other).slice(0, sampleLimit) : [];
+    }
     return out;
   };
 
@@ -208,12 +232,16 @@ async function measure(target, opts = {}) {
   try {
     rootSt = await fsp.lstat(root, { bigint: true });
   } catch (e) {
+    statErrorCode = e.code || 'ERR';
     if (VANISHED.has(e.code)) exists = false;
     else { deny(null, root); rootComplete = false; }
     return result();
   }
-  if (rootSt.isSymbolicLink()) { skipReparse(null); return result(); }
-  if (!rootSt.isDirectory()) { addFile(rootSt, null); return result(); }
+  if (rootSt.isSymbolicLink()) { isReparse = true; skipReparse(null); return result(); }
+  if (!rootSt.isDirectory()) {
+    addFile(rootSt, null, root);
+    return result();
+  }
 
   push({ type: 'dir', path: root, child: null, isRoot: true });
   await new Promise(resolve => {
@@ -268,4 +296,42 @@ function emptyMeasure(extra = {}) {
   };
 }
 
-module.exports = { measure, emptyMeasure, finalize, BATCH };
+/**
+ * 测量目录（或单个文件）的实际占用。永不 reject。
+ * 返回字段固定为 Measure 形状：内部遍历的附加字段只在 walk() 里出现，避免采集产物多出字段。
+ */
+async function measure(target, opts = {}) {
+  return scanTree(target, { ...opts, walkMode: false });
+}
+
+/**
+ * 动作层的遍历口径：在 measure 之上保留 _measure.walk 的返回字段。
+ * complete 额外要求 denied === 0（旧 walk 把任何拒绝访问都视为未遍历完）。
+ */
+async function walk(root, opts = {}) {
+  const { budgetMs, concurrency = 32, sampleLimit = 0, signal } = opts;
+  const m = await scanTree(root, {
+    walkMode: true, concurrency, sampleLimit, signal,
+    timeBudgetMs: budgetMs != null ? budgetMs : 20000,
+  });
+  return {
+    path: root,
+    exists: m.exists,
+    isReparse: m.isReparse,
+    statErrorCode: m.statErrorCode,
+    allocatedBytes: m.allocatedBytes,
+    logicalBytes: m.logicalBytes,
+    files: m.files,
+    dirs: m.dirsVisited,
+    complete: m.complete && m.denied === 0,
+    truncatedReason: m.truncatedReason,
+    denied: m.denied,
+    deniedSamples: m.deniedSamples,
+    reparseSkipped: m.reparseSkipped,
+    gitMarkers: m.gitMarkers,
+    samples: m.samples,
+    ms: m.ms,
+  };
+}
+
+module.exports = { measure, walk, emptyMeasure, finalize, PRIORITY_EXT, BATCH };

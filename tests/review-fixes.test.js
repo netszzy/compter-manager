@@ -9,6 +9,7 @@ const U = require('../src/util');
 const R = require('../src/rules');
 const PG = require('../src/rules/pathguard');
 const guard = require('../src/actions/guard');
+const occupancy = require('../src/probes/occupancy');
 const catalog = require('../src/actions/catalog');
 const A = require('../src/autofix');
 
@@ -80,12 +81,12 @@ test('WSL 数据目录未能确认时，涉及 WSL 形态的路径一律拦下',
 test('占用与进程检查：看不见不等于没有（conclusive）', async () => {
   const many = Array.from({ length: 600 }, (_, i) => `E:\\cache\\f${i}.bin`);
   const stub = { pwshJson: async () => ({ ok: true, data: { lockers: [], checked: 500 }, error: null }) };
-  const r = await guard.findLockers(many, stub);
+  const r = await occupancy.findLockers(many, stub);
   assert.equal(r.sampled, true);
   assert.equal(r.conclusive, false, '抽样检查的结论对未检查部分不成立');
 
   const procStub = { pwshJson: async () => ({ ok: true, data: { processes: [{ pid: 1, name: 'svchost.exe', exe: null }], self: 2 } }) };
-  const p = await guard.processesUnder(['E:\\cache'], procStub);
+  const p = await occupancy.processesUnder(['E:\\cache'], procStub);
   assert.equal(p.ok, true);
   assert.equal(p.unknownExe, 1);
   assert.equal(p.conclusive, false, '提权进程的程序路径读不到时，应判为未定而不是「没有进程在运行」');

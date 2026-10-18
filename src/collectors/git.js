@@ -5,7 +5,7 @@
 const fsp = require('fs').promises;
 const path = require('path');
 const U = require('../util');
-const { measure } = require('./fsmeasure');
+const { measure } = require('../probes/fswalk');
 
 const GIT_CONCURRENCY = 6;
 const DISCOVERY_CONCURRENCY = 16;

@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const U = require('../src/util');
-const { measure } = require('../src/collectors/fsmeasure');
+const { measure } = require('../src/probes/fswalk');
 const git = require('../src/collectors/git');
 const space = require('../src/collectors/space');
 

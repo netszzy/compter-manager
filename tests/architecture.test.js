@@ -46,15 +46,8 @@ const FORBIDDEN_GROUPS = {
 // 规则 3：分析层不得直接或间接引入这些内置模块
 const IO_BUILTINS = new Set(['fs', 'fs/promises', 'child_process', 'net', 'http', 'https', 'dgram', 'worker_threads']);
 
-// 现存违规 → 消除它的阶段与做法。键形如「来源 -> 目标（规则）」，路径相对 src/。
-const KNOWN = new Map([
-  ['collectors/space.js -> actions/guard.js（规则 2）', 'Phase 2：占用查询迁到 probes/occupancy.js'],
-  ['collectors/space.js -> actions/_measure.js（规则 2）', 'Phase 2：遍历器合并为 probes/fswalk.js'],
-  ['analysis.js -> history.js（规则 3）', 'Phase 2：ROWS/compare 拆到纯模块 rules/trend.js'],
-  ['analysis.js -> util.js（规则 3）', 'Phase 2：分析层只引用 core/ 下的纯模块'],
-  ['analysis.js -> rules/knownItems.js（规则 3）', 'Phase 2：knownItems 只为 U.norm 引入整个 util，改用纯路径模块'],
-  ['actions/index.js -> scan.js（规则 1）', 'Phase 2：巡检存储迁到 src/runs.js（L1）'],
-]);
+// 现存违规 → 消除它的阶段与做法。Phase 2 已清空：新增违规没有豁免，必须当场改依赖方向。
+const KNOWN = new Map([]);
 
 /** 去掉注释后提取 require('x') 与 import ... from 'x' / import('x') 的字面量目标（含函数体内的懒加载）。 */
 function parseDeps(source) {

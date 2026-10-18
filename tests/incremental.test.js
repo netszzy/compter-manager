@@ -7,7 +7,7 @@ const path = require('path');
 const U = require('../src/util');
 const I = require('../src/incremental');
 const space = require('../src/collectors/space');
-const guard = require('../src/actions/guard');
+const occupancy = require('../src/probes/occupancy');
 
 const now = Date.parse('2026-10-18T04:00:00.000Z');
 const GiB = U.GiB;
@@ -208,17 +208,17 @@ test('guard 的占用查询支持 timeoutMs 注入，缺省值维持动作层契
       ? { ok: true, data: { hits: [{ pid: 42, name: 'node.exe' }] } }
       : { ok: true, data: { lockers: [{ pid: 43, name: 'pwsh.exe' }], checked: 1 } };
   };
-  const lock = await guard.findLockers(['C:\\sample.bin'], { pwshJson, timeoutMs: 12345 });
+  const lock = await occupancy.findLockers(['C:\\sample.bin'], { pwshJson, timeoutMs: 12345 });
   assert.equal(seen[0].opts.timeoutMs, 12345);
   assert.deepEqual(lock.lockers, [{ pid: 43, name: 'pwsh.exe' }]);
-  const refs = await guard.processesReferencing(['C:\\sample'], { pwshJson, timeoutMs: 23456 });
+  const refs = await occupancy.processesReferencing(['C:\\sample'], { pwshJson, timeoutMs: 23456 });
   assert.equal(seen[1].opts.timeoutMs, 23456);
   assert.deepEqual(refs.processes, [{ pid: 42, name: 'node.exe' }]);
   assert.equal(JSON.stringify(refs).includes('CommandLine'), false);
 
   seen.length = 0;
-  await guard.findLockers(['C:\\sample.bin'], { pwshJson });
-  await guard.processesReferencing(['C:\\sample'], { pwshJson });
+  await occupancy.findLockers(['C:\\sample.bin'], { pwshJson });
+  await occupancy.processesReferencing(['C:\\sample'], { pwshJson });
   assert.equal(seen[0].opts.timeoutMs, 120000);
   assert.equal(seen[1].opts.timeoutMs, 60000);
 });

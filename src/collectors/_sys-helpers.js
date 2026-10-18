@@ -1,6 +1,8 @@
 'use strict';
 // system / processes / devenv 三个采集器共用的私有小工具。
 
+const { ps } = require('../core/ps');
+
 const arr = v => (v == null ? [] : Array.isArray(v) ? v : [v]);
 
 const round = (n, d = 2) => (n == null || !Number.isFinite(Number(n)) ? null : Math.round(Number(n) * 10 ** d) / 10 ** d);
@@ -52,26 +54,10 @@ function redactSecrets(s) {
 
 // PowerShell 分步框架：每步独立 try/catch，结果进 $out.steps，JS 侧据此逐步记证据和覆盖限制，
 // 某一步失败不影响其余字段。
-const PS_STEP_FRAME = String.raw`
-$out = [ordered]@{ steps = [System.Collections.Generic.List[object]]::new() }
-function Step([string]$name, [string]$cmd, [scriptblock]$sb) {
-  $sw = [Diagnostics.Stopwatch]::StartNew()
-  $err = $null
-  try { & $sb } catch { $err = "$($_.Exception.Message)" }
-  $out.steps.Add([ordered]@{ name = $name; command = $cmd; ok = ($null -eq $err); ms = [long]$sw.ElapsedMilliseconds; error = $err })
-}
-function Iso($d) {
-  if ($null -eq $d) { return $null }
-  return ([datetime]$d).ToUniversalTime().ToString('o')
-}
-`;
+const PS_STEP_FRAME = ps('sys-step-frame');
 
 // 盘符 -> 物理盘号 的分区步骤：system.js 与 health.js 逐字复用，避免两处口径漂移。
-const PS_PARTITIONS_STEP = String.raw`Step 'partitions' 'Get-Partition（DriveLetter -> DiskNumber）' {
-  $out.partitions = @(Get-Partition | Where-Object { "$($_.DriveLetter)" -match '^[A-Za-z]$' } | ForEach-Object {
-    [ordered]@{ letter = "$($_.DriveLetter):"; disk = [int]$_.DiskNumber }
-  })
-}`;
+const PS_PARTITIONS_STEP = ps('sys-partitions-step');
 
 function stepMap(raw) {
   const m = new Map();

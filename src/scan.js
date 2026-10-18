@@ -4,6 +4,7 @@
 const path = require('path');
 const fsp = require('fs').promises;
 const U = require('./util');
+const runs = require('./runs');
 
 // 提权可靠性采集的逐字确认短语：唯一的真源在编排层，CLI 与服务端只是把它转交进来。
 const ELEVATED_CONFIRM = require('../web/shared/phrases.js').ELEVATED_RELIABILITY_CONFIRM;
@@ -12,28 +13,6 @@ const ELEVATED_CONFIRM = require('../web/shared/phrases.js').ELEVATED_RELIABILIT
 // 每个区块的采集器是 collectors/<id>.js。
 const PHASES = require('../web/shared/sections.js').SECTIONS
   .map(s => ({ id: s.id, title: s.title, module: `./collectors/${s.id}` }));
-
-async function listRuns() {
-  let names = [];
-  try { names = await fsp.readdir(U.DIRS.runs); } catch { return []; }
-  const runs = [];
-  for (const name of names.sort().reverse()) {
-    const meta = await U.readJson(path.join(U.DIRS.runs, name, 'summary.json'));
-    if (meta) runs.push(meta);
-  }
-  return runs;
-}
-
-async function loadScan(id) {
-  if (!/^\d{8}-\d{6}$/.test(id)) return null;
-  const scan = await U.readJson(path.join(U.DIRS.runs, id, 'scan.json'));
-  return scan ? require('./schema').migrateScan(scan) : null;
-}
-
-async function latestScan() {
-  const runs = await listRuns();
-  return runs.length ? loadScan(runs[0].id) : null;
-}
 
 function summarize(scan) {
   const a = scan.analysis || {};
@@ -51,61 +30,8 @@ function summarize(scan) {
   };
 }
 
-const RUN_ID_RE = /^\d{8}-\d{6}$/;
-
-/**
- * 收集「不许删」的 run id：历史行、执行记录、待执行计划、reports 里的导出凭证。
- * 这里只做只读扫描，不 require('./actions')：动作层会拉起目录/闸门等实现，轮换用不上它，
- * 直接按同一套文件命名规则读 id 更安全（读不到就当作没有引用，删除动作本身仍受 keepRuns 约束）。
- */
-async function referencedRunIds(history) {
-  const ids = new Set();
-  const add = v => { const s = String(v || ''); if (RUN_ID_RE.test(s)) ids.add(s); };
-  try {
-    for (const row of await history.read({ includeAborted: true })) add(row && row.id);
-  } catch { /* 历史读不出时只按其余凭证保护，不阻断轮换 */ }
-  for (const dir of [U.DIRS.actions, path.join(U.DIRS.actions, 'plans')]) {
-    let names = [];
-    try { names = await fsp.readdir(dir); } catch { continue; }
-    for (const n of names) {
-      if (!/\.json$/i.test(n)) continue;
-      const rec = await U.readJson(path.join(dir, n));
-      if (!rec || typeof rec !== 'object') continue;
-      add(rec.scanId);
-      add(rec.plan && rec.plan.scanId);
-      add(rec.params && rec.params.scanId);
-    }
-  }
-  let names = [];
-  try { names = await fsp.readdir(U.DIRS.reports); } catch { names = []; }
-  for (const n of names) {
-    const m = RUN_ID_RE.exec(n);
-    if (m) add(m[0]);                       // 导出文件名里就带巡检编号
-    if (!/\.json$/i.test(n)) continue;
-    const rec = await U.readJson(path.join(U.DIRS.reports, n));
-    if (!rec || typeof rec !== 'object') continue;
-    add(rec.beforeScanId);
-    add(rec.afterScanId);
-    for (const it of Array.isArray(rec.items) ? rec.items : []) add(it && it.rescan && it.rescan.scanId);
-  }
-  return ids;
-}
-
-async function pruneRuns(keep) {
-  let names = [];
-  try { names = (await fsp.readdir(U.DIRS.runs)).filter(n => RUN_ID_RE.test(n)).sort(); } catch { return { deleted: 0, held: 0 }; }
-  const excess = Math.max(0, names.length - keep);
-  if (excess <= 0) return { deleted: 0, held: 0 };
-  const held = await referencedRunIds(require('./history'));
-  let deleted = 0, keptByReference = 0;
-  for (const name of names.slice(0, excess)) {
-    // 被历史趋势或变更凭证引用的 run 不能删：删掉就没有人能对上那次结论与那次变更的来源。
-    if (held.has(name)) { keptByReference++; continue; }
-    await fsp.rm(path.join(U.DIRS.runs, name), { recursive: true, force: true });
-    deleted++;
-  }
-  return { deleted, held: keptByReference };
-}
+// 巡检存储（listRuns/loadScan/latestScan/pruneRuns/referencedRunIds）已迁到 src/runs.js；
+// 这里保留同名 re-export，调用方（cli/server/autofix/回放脚本）路径不变。
 
 /**
  * @param {object} o
@@ -123,7 +49,7 @@ async function runScan({ phases, onEvent = () => {}, signal, incremental = true,
     throw Object.assign(new Error(`提权可靠性采集必须由调用方给出确认短语「${ELEVATED_CONFIRM}」`), { code: 'CONFIRM_MISMATCH' });
   }
   const config = U.loadConfig();
-  const loadedPrevious = await latestScan();
+  const loadedPrevious = await runs.latestScan();
   const previous = loadedPrevious && !loadedPrevious.loadError ? loadedPrevious : null;
   // 阶段白名单在这里也要判一次：手误写成 sysem 时，旧实现会让每个区块都走「沿用上次」，
   // 产出一条全部 reused 的伪巡检还写进历史。宁可当场报错，不产出看起来像实测的东西。
@@ -218,7 +144,7 @@ async function runScan({ phases, onEvent = () => {}, signal, incremental = true,
       try { await require('./history').append(scan); } catch (e) { onEvent({ type: 'log', phase: 'history', message: `历史指标写入失败：${e.message}` }); }
     }
     try {
-      const pruned = await pruneRuns((config.app && config.app.keepRuns) || 20);
+      const pruned = await runs.pruneRuns((config.app && config.app.keepRuns) || 20);
       if (pruned && pruned.held) onEvent({ type: 'log', phase: 'runs', message: `轮换保留 ${pruned.held} 个被历史或变更凭证引用的旧巡检，未删除` });
     } catch (e) {
       onEvent({ type: 'log', phase: 'runs', message: `巡检轮换失败：${e.message}` });
@@ -228,4 +154,8 @@ async function runScan({ phases, onEvent = () => {}, signal, incremental = true,
   return scan;
 }
 
-module.exports = { PHASES, ELEVATED_CONFIRM, runScan, listRuns, loadScan, latestScan, summarize, pruneRuns, referencedRunIds };
+module.exports = {
+  PHASES, ELEVATED_CONFIRM, runScan, summarize,
+  listRuns: runs.listRuns, loadScan: runs.loadScan, latestScan: runs.latestScan,
+  pruneRuns: runs.pruneRuns, referencedRunIds: runs.referencedRunIds,
+};

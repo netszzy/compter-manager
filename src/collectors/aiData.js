@@ -7,7 +7,7 @@ const fsp = require('fs').promises;
 const path = require('path');
 const U = require('../util');
 const AI = require('../rules/aiData');
-const { measure } = require('./fsmeasure');
+const { measure } = require('../probes/fswalk');
 
 const DEFAULT_BUDGET_MS = 25000;
 const VERSION_MEASURE_MS = 6000;

@@ -1,0 +1,87 @@
+'use strict';
+// 巡检存储（自 scan.js 拆出，Phase 2）：列出、读取、轮换 runs/<id>/。
+// 放在 L1 是为了让动作层读取最新巡检时不再向上依赖编排层 scan.js。
+
+const path = require('path');
+const fsp = require('fs').promises;
+const U = require('./util');
+
+const RUN_ID_RE = /^\d{8}-\d{6}$/;
+
+async function listRuns() {
+  let names = [];
+  try { names = await fsp.readdir(U.DIRS.runs); } catch { return []; }
+  const runs = [];
+  for (const name of names.sort().reverse()) {
+    const meta = await U.readJson(path.join(U.DIRS.runs, name, 'summary.json'));
+    if (meta) runs.push(meta);
+  }
+  return runs;
+}
+
+async function loadScan(id) {
+  if (!RUN_ID_RE.test(id)) return null;
+  const scan = await U.readJson(path.join(U.DIRS.runs, id, 'scan.json'));
+  return scan ? require('./schema').migrateScan(scan) : null;
+}
+
+async function latestScan() {
+  const runs = await listRuns();
+  return runs.length ? loadScan(runs[0].id) : null;
+}
+
+/**
+ * 收集「不许删」的 run id：历史行、执行记录、待执行计划、reports 里的导出凭证。
+ * 这里只做只读扫描，不 require('./actions')：动作层会拉起目录/闸门等实现，轮换用不上它，
+ * 直接按同一套文件命名规则读 id 更安全（读不到就当作没有引用，删除动作本身仍受 keepRuns 约束）。
+ */
+async function referencedRunIds(history) {
+  const ids = new Set();
+  const add = v => { const s = String(v || ''); if (RUN_ID_RE.test(s)) ids.add(s); };
+  try {
+    for (const row of await history.read({ includeAborted: true })) add(row && row.id);
+  } catch { /* 历史读不出时只按其余凭证保护，不阻断轮换 */ }
+  for (const dir of [U.DIRS.actions, path.join(U.DIRS.actions, 'plans')]) {
+    let names = [];
+    try { names = await fsp.readdir(dir); } catch { continue; }
+    for (const n of names) {
+      if (!/\.json$/i.test(n)) continue;
+      const rec = await U.readJson(path.join(dir, n));
+      if (!rec || typeof rec !== 'object') continue;
+      add(rec.scanId);
+      add(rec.plan && rec.plan.scanId);
+      add(rec.params && rec.params.scanId);
+    }
+  }
+  let names = [];
+  try { names = await fsp.readdir(U.DIRS.reports); } catch { names = []; }
+  for (const n of names) {
+    const m = RUN_ID_RE.exec(n);
+    if (m) add(m[0]);                       // 导出文件名里就带巡检编号
+    if (!/\.json$/i.test(n)) continue;
+    const rec = await U.readJson(path.join(U.DIRS.reports, n));
+    if (!rec || typeof rec !== 'object') continue;
+    add(rec.beforeScanId);
+    add(rec.afterScanId);
+    for (const it of Array.isArray(rec.items) ? rec.items : []) add(it && it.rescan && it.rescan.scanId);
+  }
+  return ids;
+}
+
+async function pruneRuns(keep) {
+  let names = [];
+  try { names = (await fsp.readdir(U.DIRS.runs)).filter(n => RUN_ID_RE.test(n)).sort(); } catch { return { deleted: 0, held: 0 }; }
+  const excess = Math.max(0, names.length - keep);
+  if (excess <= 0) return { deleted: 0, held: 0 };
+  const held = await referencedRunIds(require('./history'));
+  let deleted = 0, keptByReference = 0;
+  for (const name of names.slice(0, excess)) {
+    // 被历史趋势或变更凭证引用的 run 不能删：删掉就没有人能对上那次结论与那次变更的来源。
+    if (held.has(name)) { keptByReference++; continue; }
+    await fsp.rm(path.join(U.DIRS.runs, name), { recursive: true, force: true });
+    deleted++;
+  }
+  return { deleted, held: keptByReference };
+}
+
+module.exports = { RUN_ID_RE, listRuns, loadScan, latestScan, referencedRunIds, pruneRuns };

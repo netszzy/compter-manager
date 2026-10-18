@@ -2,7 +2,14 @@
 // 分析层：把巡检各区块归纳为发现、清理分级、勿动清单与下一步建议。
 // 纯函数、同步、不访问磁盘；任一区块缺失或出错只降级并写进 coverage，不抛异常。
 
-const U = require('./util');
+// 分析层只引用纯模块（core/* 的纯函数与 rules/* 的纯数据/判断），不得经任何路径触到 fs / child_process。
+// 这条约束由 tests/architecture.test.js 静态强制。
+const U = {
+  ...require('./core/units'),
+  ...require('./core/paths'),
+  ...require('./core/time'),
+  ...require('./core/ids'),
+};
 const DP = require('./rules/diskPolicy');
 const KI = require('./rules/knownItems');
 const BAT = require('./rules/battery');
@@ -1732,8 +1739,7 @@ function buildBackupIdentity(health) {
 }
 
 function trendFindings(scan, facts, thresholds, historyTail) {
-  const history = require('./history');
-  const previous = history.previousOf(Array.isArray(historyTail) ? historyTail : [], scan && scan.id);
+  const previous = require('./rules/trend').previousOf(Array.isArray(historyTail) ? historyTail : [], scan && scan.id);
   if (!previous) return [];
   const sec = id => scan && scan.sections && scan.sections[id];
   const currentReuse = id => {

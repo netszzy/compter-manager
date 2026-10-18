@@ -2,7 +2,7 @@
 
 - 日期：2026-10-18
 - 基线：提交 `ef5a203`（3.4.0），叠加工作区里**尚未提交**的 3.5.0 前端重设计（`web/*`、`README.md`、`CHANGELOG.md`、`src/analysis.js` 两处文案、`src/util.js` 版本号）
-- 状态：D1–D6 已确认（见第 9 节）；Phase 0、Phase 1 已完成，进度见第 10 节
+- 状态：D1–D6 已确认（见第 9 节）；Phase 0、Phase 1、Phase 2 已完成，进度见第 10 节
 - 范围：后端（`src/`）、前端（`web/`）、接口、测试与文档。采集口径、动作安全链、`scan.json` schema 2 不在重写之列
 - 文中 `文件:行号` 均以 2026-10-18 当前工作区（含未提交的 3.5 改动）为准
 
@@ -488,7 +488,25 @@ Phase 5 依赖 Phase 1 的 `web/shared` 与 API 新字段；之后它只改 `web
 
 过程记录：这个 shell 环境里 heredoc 会吞掉反斜杠，`sed -i` 会把 CRLF 文件改成 LF，`grep -c $'\r$'` 统计行尾不可靠。含反斜杠的修改改用编辑工具或写成脚本文件；行尾核对用逐字节计数。仓库 `core.autocrlf=true`，提交内容不受工作区行尾影响；逐字节核对，本阶段改动与新增的文件里没有混合换行（被 `sed -i` 改成 LF 的 `web/app.js` 与出现混合的 `tests/autofix.test.js` 已统一回 CRLF，其余文件保持各自原有行尾）。
 
-下一步：Phase 2 后端分层（清空架构棘轮的 6 条已知违规）。
+### Phase 2 后端分层（2026-10-19 完成）
+
+| 项 | 结果 |
+|---|---|
+| `util.js` | 拆成 `src/core/{config,proc,pwsh,git,fs,ps,paths,units,text,ids,time,context}.js`；`util.js` 只剩 re-export（Phase 6 删除）。`DIRS` 支持 `CM_DATA_DIR` 覆盖 `runs/logs/reports/.tmp`（实测生效） |
+| 趋势与存储 | `rules/trend.js` 承接指标表与 `compare/previousOf`；`runs.js` 承接巡检存储，`scan.js` re-export；`actions/index.js` 改依赖 `runs.js` |
+| 探针 | 新增 `probes/fswalk.js`（合并两个遍历器）、`probes/occupancy.js`、`probes/managers.js`；`actions/guard.js` 只剩闸门；删除 `collectors/fsmeasure.js` 与 `actions/_measure.js` |
+| 分析层纯度 | `analysis.js` 只引用 `core/{units,paths,time,ids}` 与 `rules/trend`；`rules/knownItems.js` 改引用 `core/paths` |
+| PowerShell | 20 段抽到 `src/ps/*.ps1`，`core/ps.js` 读取（带缓存）；4 段带参脚本用 `{{NAME}}` 占位符，替换后正文与拆分前逐字符一致（归一换行后核对）；另 2 条单行动态命令保留在 JS |
+| 架构棘轮 | 6 条已知违规全部消除，`KNOWN` 清空；`ps/` 无 `.js`，无需新增分层登记 |
+| 测试 | 306 → 309：新增 `tests/ps-scripts.test.js`（3 例）。全量 309/309 通过 |
+| 黄金回放 | `npm run golden -- check`：37 个文件与 Phase 1 基线逐字节一致 |
+| 等价性对照 | 新旧遍历器：`measure` 5 组选项 × 3 类目标、`walk` 2 组选项 × 3 类目标逐字段一致（忽略 `ms`）；`samples` 集合相同、顺序随遍历顺序；`walk` 的 0ms 预算从「同毫秒竞态」变为确定性下界 |
+| 真实采集冒烟 | `node src/dev/run-collector.js system`（2.6s，0 错误，CPU 型号正确）、`processes`（6.7s，0 错误，277 进程 / 25 计划任务） |
+
+过程记录：抽取 PowerShell 时踩到两类坑——（1）模板字面量里 PowerShell 用反引号转义，按「反引号 + 分号」找结尾会截断正文；（2）`String.raw` 后的 `${...}` 内可能再嵌模板。最终改用能识别 `\` 转义与 `${}` 嵌套的扫描器，并把 `.ps1` 与 `HEAD` 原文归一换行后逐字符核对。两次误改的源文件已用 `git checkout -- <file>` 回滚，只涉及本阶段自己引入的改动。
+
+下一步：Phase 3 拆分巨石（`actions/catalog.js`、`analysis.js`、`report.js`、`collectors/processes.js`），纯移动、不改语义，黄金回放必须零差异。
+
 
 ## 附录 A：问题 → 阶段对照
 

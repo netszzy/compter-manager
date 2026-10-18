@@ -6,11 +6,12 @@ const fsp = require('fs').promises;
 const path = require('path');
 const os = require('os');
 const net = require('net');
+const { ps } = require('../core/ps');
 const U = require('../util');
 const H = require('./_util');
 const Q = require('./quarantine');
 const R = require('./_render');
-const { walk } = require('./_measure');
+const { walk } = require('../probes/fswalk');
 const guard = require('./guard');
 const P = require('./process');
 const AI = require('../rules/aiData');
@@ -405,33 +406,7 @@ async function liveGitFacts(env, repo, dir) {
 // ---------- 引用检查（快捷方式 / 计划任务），只读 ----------
 
 // WScript.Shell 只用 CreateShortcut 读取属性，绝不调用 Save()；只返回命中的快捷方式/任务路径。
-const REFS_SCRIPT = String.raw`
-$needles = @($env:CM_NEEDLES | ConvertFrom-Json)
-$hit = { param($text) foreach ($n in $needles) { if ($text -and $text.IndexOf($n, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true } }; return $false }
-$dirs = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'),
-          [Environment]::GetFolderPath('StartMenu'), [Environment]::GetFolderPath('CommonStartMenu')) |
-        Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
-$sh = New-Object -ComObject WScript.Shell
-$hits = [System.Collections.Generic.List[object]]::new()
-$lnkCount = 0
-foreach ($d in $dirs) {
-  foreach ($f in @(Get-ChildItem -LiteralPath $d -Filter *.lnk -Recurse -File -ErrorAction SilentlyContinue)) {
-    $lnkCount++
-    try { $s = $sh.CreateShortcut($f.FullName); $text = "$($s.TargetPath) $($s.Arguments) $($s.WorkingDirectory)" } catch { continue }
-    if (& $hit $text) { $hits.Add([pscustomobject]@{ kind = 'shortcut'; path = $f.FullName }) }
-  }
-}
-$taskCount = 0; $taskError = $null
-try {
-  foreach ($t in @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -notlike '\Microsoft\*' })) {
-    $taskCount++
-    foreach ($a in @($t.Actions)) {
-      if (& $hit "$($a.Execute) $($a.Arguments) $($a.WorkingDirectory)") { $hits.Add([pscustomobject]@{ kind = 'task'; path = "$($t.TaskPath)$($t.TaskName)" }); break }
-    }
-  }
-} catch { $taskError = $_.Exception.Message }
-[pscustomobject]@{ hits = @($hits); shortcuts = $lnkCount; tasks = $taskCount; taskError = $taskError } | ConvertTo-Json -Depth 4 -Compress
-`;
+const REFS_SCRIPT = ps('action-refs');
 
 function needleVariants(paths) {
   const out = new Set();
@@ -470,10 +445,7 @@ async function referenceChecks(env, paths) {
   return pre;
 }
 
-const RESOLVE_SCRIPT = String.raw`
-$r = @(Get-Command -Name $env:CM_CMD -All -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
-[pscustomobject]@{ paths = $r } | ConvertTo-Json -Compress
-`;
+const RESOLVE_SCRIPT = ps('action-resolve');
 async function resolveCommand(env, command) {
   const r = await env.pwshJson(RESOLVE_SCRIPT, { timeoutMs: 30000, env: { ...process.env, CM_CMD: command } });
   return r.ok && r.data ? { ok: true, paths: H.arr(r.data.paths) } : { ok: false, paths: [], error: r.error };
@@ -1859,37 +1831,9 @@ def({
 
 // 用户级 PATH（HKCU\Environment\Path）里的失效与重复条目。只动用户级，先导出备份到 reports/，回滚写回原值。
 // 修改注册表永远不进自动批次（autofix 里登记为 manual）。
-const USER_PATH_READ = String.raw`
-$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $false)
-$raw = $null; $kind = $null
-if ($k) { $raw = $k.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); if ($null -ne $raw) { $kind = $k.GetValueKind('Path').ToString() } }
-[ordered]@{ raw = $raw; kind = $kind; machine = [Environment]::GetEnvironmentVariable('Path', 'Machine') } | ConvertTo-Json -Compress
-`;
+const USER_PATH_READ = ps('user-path-read');
 // 写入前在同一进程里再读一次，与计划时的原值不符就不写；写完广播 WM_SETTINGCHANGE 让新开的程序拿到新值。
-const USER_PATH_WRITE = String.raw`
-$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
-$cur = $k.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-if ("$cur" -cne $env:CM_EXPECT) { [ordered]@{ ok = $false; reason = 'changed' } | ConvertTo-Json -Compress; return }
-$kind = [Microsoft.Win32.RegistryValueKind]$env:CM_KIND
-$k.SetValue('Path', $env:CM_VALUE, $kind)
-$k.Close()
-# 广播只是让已打开的会话尽快看到新值：它失败不能把"已经写成的新值"报成失败，否则记录与现场不一致。
-$broadcast = $true
-try {
-if (-not ('CmEnvBroadcast' -as [type])) {
-Add-Type -TypeDefinition @'
-using System; using System.Runtime.InteropServices;
-public static class CmEnvBroadcast {
-  [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-  public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
-}
-'@
-}
-$r = [UIntPtr]::Zero
-[void][CmEnvBroadcast]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$r)
-} catch { $broadcast = $false }
-[ordered]@{ ok = $true; broadcast = $broadcast } | ConvertTo-Json -Compress
-`;
+const USER_PATH_WRITE = ps('user-path-write');
 
 const pathKey = s => String(s || '').trim().replace(/[\\/]+$/, '').toLowerCase();
 function expandVars(s, envMap) {

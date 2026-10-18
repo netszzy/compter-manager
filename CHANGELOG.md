@@ -27,6 +27,18 @@
   - 执行后的「重新巡检」提示显示区块中文名；隔离无效 `.git` 标记后提示重新巡检 Git，清理用户级 PATH 后提示重新巡检 Agent 入口（此前没有提示）。
 - `node --test` 293 → 306；黄金回放与 Phase 0 基线的差异全部属于上述登记类别，分析层输出逐字节不变。
 
+**Phase 2 后端分层**（行为不变）
+
+- `util.js` 拆成 `src/core/*`：`config`（含 `DIRS`、`CONFIG_PATH`、版本）、`proc`、`pwsh`、`git`、`fs`、`ps`、`paths`、`units`、`text`、`ids`、`time`、`context`。`util.js` 只剩聚合 re-export（Phase 6 删除），所有调用方路径不变。数据目录（`runs/logs/reports/.tmp`）支持用环境变量 `CM_DATA_DIR` 整体改道，配置与前端资源仍在仓库内。
+- 趋势指标表与 `compare/previousOf` 从 `history.js` 拆到纯模块 `src/rules/trend.js`；`history.js` 只保留 `history.jsonl` 读写与渲染。
+- 新增 `src/probes/`（L1 只读探针）：`fswalk.js` 把采集层的 `fsmeasure.measure` 与动作层的 `_measure.walk` 合并为同一套目录遍历实现，两个入口保留原有选项与返回字段（`measure` 仍是 Measure 形状，`walk` 仍是动作层形状）；`occupancy.js` 收 Restart Manager 占用、目录内进程、命令行引用；`managers.js` 收包管理器忙碌判定。`actions/guard.js` 只剩保护闸门，`collectors/space.js` 不再依赖变更层。
+- 巡检存储（`listRuns/loadScan/latestScan/pruneRuns/referencedRunIds`）从 `scan.js` 迁到 `src/runs.js`，`scan.js` 过渡期 re-export；动作层改依赖 `runs.js`，不再向上引用编排层。
+- 20 段内嵌 PowerShell 抽到 `src/ps/*.ps1`，经 `src/core/ps.js` 读取后仍由 `core/pwsh` 以原方式执行。带运行期参数的 4 段用 `{{NAME}}` 占位符替换（替换后正文与拆分前一致）。另有 2 条只含一行、带运行期变量的命令保留在 JS 中。
+- 新增 `tests/ps-scripts.test.js`（3 例）：一次 `pwsh` 调用 `Parser::ParseFile` 校验全部脚本语法；统计代码里引用的脚本名必须存在；`psFill` 漏传占位符时原样保留。
+- `tests/architecture.test.js` 的已知违规清单清空（6 条全部消除），棘轮改为零豁免。
+- 验证：`node --test` 306 → 309 全过；`npm run golden -- check` 与 Phase 1 基线 37 个文件逐字节一致；`system`、`processes` 采集器真实运行 0 错误；`CM_DATA_DIR` 覆盖生效。
+- 等价性与两处偏差（已核对，均不影响结论）：新旧遍历器在 5 组 `measure` 选项 × 3 类目标与 2 组 `walk` 选项 × 3 类目标上逐字段一致（忽略 `ms`）；`samples` 集合相同、顺序随遍历顺序（消费方本就按扩展名重排后再取样）；`walk` 在 0ms 预算下此前依赖「同一毫秒内跑完」的竞态，现在确定性返回下界（`complete=false`、`truncatedReason=time-budget`）。抽取的脚本与拆分前逐字符一致（仅换行随工作区统一为 CRLF）。
+
 ## 3.5.0（2026-10-18）
 
 **前端重设计：机检工作台**

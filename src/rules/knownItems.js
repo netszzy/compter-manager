@@ -3,7 +3,7 @@
 // 本层只回答"这是什么"，不回答"能不能清"：可清性归属仍是 spaceTargets/tier 与 assessDeletion，
 // 这里不参与任何放行或否决，避免与既有归类形成双头判定。
 
-const U = require('../util');
+const U = require('../core/paths');
 
 const KIND = {
   WslDisk: 0,

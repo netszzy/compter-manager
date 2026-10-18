@@ -5,11 +5,10 @@
 const fsp = require('fs').promises;
 const path = require('path');
 const U = require('../util');
-const { measure, emptyMeasure } = require('./fsmeasure');
+const { measure, emptyMeasure, PRIORITY_EXT } = require('../probes/fswalk');
 const I = require('../incremental');
-const guard = require('../actions/guard');
-// 只借用动作层的抽样优先级；占用取样本身改用本文件的取样器，不再把整棵树重走一遍。
-const { PRIORITY_EXT } = require('../actions/_measure');
+// 占用与进程查询是只读探针（L1），采集层与动作层共用；不再依赖变更层。
+const occupancy = require('../probes/occupancy');
 
 const BUILD_DISCOVERY_CONCURRENCY = 16;
 const BUILD_MEASURE_PARALLEL = 3;
@@ -575,7 +574,7 @@ function stepSignal(ctx, timeoutMs) {
 // 预算耗尽时的占位结果（两处赋值语义相同，只差是否已经拿到 walk 计数）。
 const budgetOccupancy = (extra = {}) => ({ ok: false, lockers: [], processes: [], error: 'occupancy-budget', ...extra });
 
-async function collectOccupancy(objects, ctx, { walkFn = sampleFiles, guardApi = guard, now = Date.now } = {}) {
+async function collectOccupancy(objects, ctx, { walkFn = sampleFiles, guardApi = occupancy, now = Date.now } = {}) {
   const occupancyStarted = now();
   const remaining = () => Math.max(0, OCCUPANCY_BUDGET_MS - (now() - occupancyStarted));
   for (const obj of objects) {

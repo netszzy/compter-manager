@@ -7,6 +7,7 @@
 //   - 进程结束不可回滚，不写 undo。
 
 const path = require('path');
+const { psFill } = require('../core/ps');
 const U = require('../util');
 const H = require('./_util');
 
@@ -107,16 +108,7 @@ function confirm({ name, pid, force }) {
   return `${force ? '强制结束进程' : '结束进程'} ${String(name || '未知进程')} (${Number(pid)})`;
 }
 
-const inspectScript = pid => String.raw`$ErrorActionPreference = 'Stop'
-try {
-  $p = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=${Number(pid)}" -Property ProcessId,ParentProcessId,Name,ExecutablePath,CreationDate -ErrorAction Stop
-  if (-not $p) { [ordered]@{ found = $false } | ConvertTo-Json -Compress; exit 0 }
-  $created = $null
-  if ($p.CreationDate) { $created = [long](($p.CreationDate.ToUniversalTime() - [datetime]::UnixEpoch).TotalMilliseconds) }
-  [ordered]@{ found = $true; pid = [int]$p.ProcessId; ppid = [int]$p.ParentProcessId; name = "$($p.Name)"; exe = "$($p.ExecutablePath)"; created = $created } | ConvertTo-Json -Compress
-} catch {
-  [ordered]@{ found = $null; error = "$($_.Exception.Message)" } | ConvertTo-Json -Compress
-}`;
+const inspectScript = pid => psFill('action-process-inspect', { PID: Number(pid) });
 
 /** 只读查询一个进程的当前身份；用于计划/执行前核对 PID 复用。 */
 async function inspect(env, pid) {
@@ -128,28 +120,7 @@ async function inspect(env, pid) {
   return { ok: true, found: true, error: null, data: r.data };
 }
 
-const endScript = ({ pid, createdAt, force }) => String.raw`$ErrorActionPreference = 'Stop'
-try {
-  $p = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=${Number(pid)}" -Property ProcessId,Name,ExecutablePath,CreationDate -ErrorAction Stop
-  if (-not $p) { throw '进程不存在' }
-  $created = $null
-  if ($p.CreationDate) { $created = [long](($p.CreationDate.ToUniversalTime() - [datetime]::UnixEpoch).TotalMilliseconds) }
-  if ($null -eq $created -or [math]::Abs($created - ${Number(createdAt)}) -gt 2000) { throw 'PID 已被复用，拒绝结束' }
-  $proc = Get-Process -Id ${Number(pid)} -ErrorAction Stop
-  $start = [long](($proc.StartTime.ToUniversalTime() - [datetime]::UnixEpoch).TotalMilliseconds)
-  if ([math]::Abs($start - ${Number(createdAt)}) -gt 2000) { throw 'PID 已被复用，拒绝结束' }
-  $force = ${force ? '$true' : '$false'}
-  if ($force) {
-    $proc.Kill()
-    if (-not $proc.WaitForExit(5000)) { throw '强制结束后仍在运行' }
-  } else {
-    if (-not $proc.CloseMainWindow()) { throw '没有可关闭的主窗口；请重新生成「强制结束」计划' }
-    if (-not $proc.WaitForExit(5000)) { throw '等待温和退出超时；请重新生成「强制结束」计划' }
-  }
-  [ordered]@{ ok = $true; pid = [int]$p.ProcessId; name = "$($p.Name)"; force = $force; exited = $proc.HasExited } | ConvertTo-Json -Compress
-} catch {
-  [ordered]@{ ok = $false; error = "$($_.Exception.Message)" } | ConvertTo-Json -Compress
-}`;
+const endScript = ({ pid, createdAt, force }) => psFill('action-process-end', { PID: Number(pid), CREATED_AT: Number(createdAt), FORCE: force ? '$true' : '$false' });
 
 /** 结束一个已确认身份的进程；温和模式没有主窗口会失败并要求改用强制。 */
 async function end(env, { pid, createdAt, force }) {
