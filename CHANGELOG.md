@@ -39,6 +39,15 @@
 - 验证：`node --test` 306 → 309 全过；`npm run golden -- check` 与 Phase 1 基线 37 个文件逐字节一致；`system`、`processes` 采集器真实运行 0 错误；`CM_DATA_DIR` 覆盖生效。
 - 等价性与两处偏差（已核对，均不影响结论）：新旧遍历器在 5 组 `measure` 选项 × 3 类目标与 2 组 `walk` 选项 × 3 类目标上逐字段一致（忽略 `ms`）；`samples` 集合相同、顺序随遍历顺序（消费方本就按扩展名重排后再取样）；`walk` 在 0ms 预算下此前依赖「同一毫秒内跑完」的竞态，现在确定性返回下界（`complete=false`、`truncatedReason=time-budget`）。抽取的脚本与拆分前逐字符一致（仅换行随工作区统一为 CRLF）。
 
+**Phase 3 拆分巨石（进行中）**
+
+- `src/report.js`（1202 行）→ `src/report/{index,util,handoff}.js` + `chapters/` 9 个章节文件。
+- `src/analysis.js`（1897 行）→ `src/analysis/{index,constants,lib,facts,cleanup,suggestions,summary,trend,pure}.js` + `findings/` 4 个分组文件。
+- `knownFolders` 从 `rules/pathguard.js`（带 I/O）抽到纯模块 `rules/knownFolders.js`，分析层引用它不再触到 `util.js`。
+- `src/collectors/processes.js`（614 行）→ `src/collectors/processes/{index,constants,redact,startup-meta,sampling,startup}.js`。
+- 全部为纯移动：`node --test` 309/309，`npm run golden -- check` 37 个文件与 Phase 2 基线逐字节一致。
+- 尚未拆分：`src/actions/catalog.js`（2056 行）。28 个动作定义与共享辅助函数交错，直接搬会形成 catalog↔defs 的循环依赖；需先把注册表与辅助函数抽成注入上下文，再按族迁移。
+
 ## 3.5.0（2026-10-18）
 
 **前端重设计：机检工作台**

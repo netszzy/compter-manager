@@ -507,6 +507,20 @@ Phase 5 依赖 Phase 1 的 `web/shared` 与 API 新字段；之后它只改 `web
 
 下一步：Phase 3 拆分巨石（`actions/catalog.js`、`analysis.js`、`report.js`、`collectors/processes.js`），纯移动、不改语义，黄金回放必须零差异。
 
+### Phase 3 拆分巨石（进行中，2026-10-19）
+
+| 项 | 结果 |
+|---|---|
+| `report.js` | 1202 行 → `report/{index,util,handoff}.js` + `chapters/` 9 章；`require('./report')` 仍解析到目录 index |
+| `analysis.js` | 1897 行 → `analysis/{index,constants,lib,facts,cleanup,suggestions,summary,trend,pure}.js` + `findings/` 4 组；新增 `pure.js` 统一提供纯函数（拆分后各子模块曾缺 `U`，已由全量测试暴露并修复） |
+| `knownFolders` | 从 `pathguard`（带 I/O）抽到 `rules/knownFolders.js`，分析层引用它不再被判为规则 3 违规 |
+| `collectors/processes.js` | 614 行 → `processes/{index,constants,redact,startup-meta,sampling,startup}.js` |
+| `actions/catalog.js` | **未拆**（2056 行）：28 个 def 与共享辅助函数交错，直接按族搬会形成 catalog↔defs 循环依赖；需要先把 `def()` 注册表与辅助函数抽成注入上下文（`defs/*.js` 导出 `R => {…}`，catalog 末尾按原顺序调用），才能保证 `DEFS` 顺序与 `/api/actions` 输出不变 |
+| 验证 | 每拆分一处都跑：`node --test` 309/309、`npm run golden -- check` 37 文件逐字节一致；三次提交分别为 `247f2a1`、`b559d63` |
+
+拆分方法（可复用）：按行范围切分 + 自动推导跨模块引用；切片工具只在本机 `.tmp/` 里，产物进仓库。两处踩坑记录：（1）子模块缺 `U` 时 `node --test` 与 `node -e` 表现不同（前者 21 条发现、后者 26 条），根因是异常被分析层按区块吞掉——**不要只用手工脚本验证分析层**；（2）`const { a } = AN` 这类解构声明也算模块提供的名字，切分工具必须识别，否则被搬走的章节会拿到 undefined。
+
+
 
 ## 附录 A：问题 → 阶段对照
 
