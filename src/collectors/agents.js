@@ -612,7 +612,7 @@ async function collect(d) {
   const managementTools = await Promise.all(tools.map(t => toolEntry(t, look, { port: vcPort, portSource: vcPortSource }, ctx)));
   ctx.addLimit('安装来源按本机安装布局、包元数据或 Windows 登记判断，不代表已验证下载来源和签名');
 
-  ctx.progress(100, '完成');
+  ctx.progress(92, '安装与入口盘点完成，开始 AI 数据治理');
   return {
     cli, extraCommands, codexBackends, desktop, managementTools,
     pathDirs: pathDirs.map(p => ({ index: p.index, dir: p.dir, scope: p.scope, exists: !!p.exists })),
@@ -840,7 +840,7 @@ async function toolEntry(t, look, vcInfo, ctx) {
 
 async function run(ctx) {
   const childEnv = { ...process.env };
-  return collect({
+  const data = await collect({
     ctx, config: ctx.config, bases: defaultBases(process.env), env: process.env,
     // --version 子进程用注册表的新 PATH（与新开终端一致），并去掉大小写不同的重复 Path 键
     readEnv: async () => {
@@ -854,6 +854,18 @@ async function run(ctx) {
     inventory: req => realInventory(req, ctx),
     runVersion: makeRunVersion(ctx, childEnv),
   });
+  // AI 数据治理与安装入口同属 Agent 区块：只读元数据（版本根/旧版本/会话年龄），失败不影响已采到的入口结果。
+  try {
+    const aiCtx = Object.create(ctx);
+    aiCtx.progress = (pct, message) => ctx.progress(92 + Math.round((Number(pct) || 0) * 0.08), message);
+    data.ai = await require('./aiData').collect(aiCtx, { config: ctx.config });
+  } catch (e) {
+    ctx.addError('ai-data', e);
+    ctx.addLimit('AI 数据治理采集失败：本节没有数据，不代表本机没有 AI 旧版本或超龄会话');
+    data.ai = null;
+  }
+  ctx.progress(100, '完成');
+  return data;
 }
 
 module.exports = { id: 'agents', run, _collect: collect, _defaultBases: defaultBases, _readRegistryEnv: readRegistryEnv, _realInventory: realInventory };

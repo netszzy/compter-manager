@@ -181,9 +181,40 @@ CliAgent = {
              source: 'exe'|'appx'|'registry'|null, publisher: string|null, installLocation: string|null }[],
   managementTools: { id, name, installed: boolean, path: string|null, version: string|null,
                      extra: object }[],    // version-center 的 extra: { shortcut, shortcutTarget, port, listening }
-  pathDirs: { index: number, dir: string, scope: 'machine'|'user', exists: boolean }[]
+  pathDirs: { index: number, dir: string, scope: 'machine'|'user', exists: boolean }[],
+  ai: AiData|null               // 3.3 只读 AI 数据治理；采集失败为 null（旧巡检缺字段）
+}
+
+AiData = {
+  scannedAt: string, budgetMs: number, complete: boolean,   // complete=false 表示时间预算耗尽
+  tools: { id, tool, path, role: 'session'|'runtime'|'app'|'models'|'package',
+           measured: boolean, exists: boolean|null, error: string|null, isLink: boolean,
+           lastWrite: string|null, entries: number|null,
+           spaceTargetId: string|null, spaceCoverage: 'full'|'partial'|null }[],   // exists=null 表示无法确认
+  versions: {
+    roots: { id, tool, root, pinKind: 'current-link'|'launcher-identity'|'launcher-script'|null,
+             pinPath: string|null, exists: boolean|null, current: string|null,
+             currentSource: 'current-link'|'launcher-script'|'running-process'|null,
+             pinVerified: boolean, pinReason: string|null, keepCount: number,
+             versions: { name, path, allocatedBytes: number|null, complete: boolean, measured: boolean,
+                         isCurrent: boolean, keep: boolean, running: boolean, truncatedReason: string|null }[],
+             oldCount: number, oldBytes: number|null, oldLowerBound: boolean, oldUnknown: number }[],
+    oldCount: number, oldBytes: number|null, oldLowerBound: boolean, oldUnknown: number,
+    pinUnknown: { id, tool, root, reason }[]      // 只含非空版本根；未确认时不判定旧版本
+  },
+  sessions: {
+    claude: { root, exists: boolean, files: number, bytes: number, staleFiles: number, staleBytes: number,
+              dirs: number, denied: number, rejected: number, truncated: boolean, reason: string|null,
+              retentionDays: number } | null,
+    codex: { root, archivedRoot, files, bytes, staleFiles, staleBytes, retentionDays,
+             active: object, archived: object, complete: boolean, truncatedReason: string|null, denied: number } | null,
+    opencode: { root, exists: boolean, dbBytes: number|null, walBytes: number|null, shmBytes: number|null,
+                error: string|null } | null
+  }
 }
 ```
+
+3.3 的 AI 数据**只读元数据**：`readdir`/`lstat`/读启动脚本（≤64KB），不解析 JSONL、不打开 SQLite。`current` 未确认时 `oldCount=0`，运行中版本即使目录名旧也 `keep=true`。旧版本/超龄会话只进 `findings` 与界面，**不进入** `cleanup` 分级，也没有动作。
 
 ### 2.5 git → GitData
 
@@ -258,7 +289,7 @@ Measure = {
 
 ### 2.7 health → HealthData（2.0/3.0，只读）
 
-普通采集：`Get-PhysicalDisk`、`Get-Partition`（盘符映射）、`Get-WinEvent` System 日志近 **7 天**（固定常量 `EVENT_DAYS`，`collectors/health.js`；配置里没有 `events.days` 这个键）、提供程序为 disk / Ntfs / Microsoft-Windows-Ntfs / stornvme / storahci、`nvidia-smi --query-gpu=...`（找不到就跳过）。可靠性计数只由仓库内 `src/collectors/reliability.ps1` 单独通过 `-File <script> -OutFile <tmp-json>` 读取；已是管理员时直接进程内运行，不弹 UAC。非管理员只有在新巡检明确提供确认短语 `采集磁盘可靠性计数` 时才经一次性 `Start-Process -Verb RunAs` 运行该只读脚本；该短语由 `scan.ELEVATED_CONFIRM` 单一定义，并由 `runScan()` 自己复核（不只靠调用方）。UAC 不会改变 `isAdmin`。未运行可靠性步骤前，`buildHealthData` 不写失败；最终仍无计数时记 `reliability: null` + `reliabilityError`，绝不记成 0。
+普通采集：`Get-PhysicalDisk`、`Get-Partition`（盘符映射）、`Get-WinEvent` System 日志近 **7 天**（固定常量 `EVENT_DAYS`，`collectors/health.js`；配置里没有 `events.days` 这个键）、提供程序为 disk / Ntfs / Microsoft-Windows-Ntfs / stornvme / storahci、`nvidia-smi --query-gpu=...`（找不到就跳过）、`Get-CimInstance Win32_Battery` + `root\wmi` 的 `BatteryFullChargedCapacity`/`BatteryCycleCount`/`BatteryStatus`（3.3，只读，无电池时 `present=false`）。可靠性计数只由仓库内 `src/collectors/reliability.ps1` 单独通过 `-File <script> -OutFile <tmp-json>` 读取；已是管理员时直接进程内运行，不弹 UAC。非管理员只有在新巡检明确提供确认短语 `采集磁盘可靠性计数` 时才经一次性 `Start-Process -Verb RunAs` 运行该只读脚本；该短语由 `scan.ELEVATED_CONFIRM` 单一定义，并由 `runScan()` 自己复核（不只靠调用方）。UAC 不会改变 `isAdmin`。未运行可靠性步骤前，`buildHealthData` 不写失败；最终仍无计数时记 `reliability: null` + `reliabilityError`，绝不记成 0。
 
 ```ts
 {
@@ -273,11 +304,23 @@ Measure = {
             groups: { provider: string, id: number, level: 'error'|'warning', count: number, last: string }[],
             latest: { provider, id, level, time, message }[] } | null,     // 查询失败为 null（并记 error + limit）
   gpus: { name, driver, temperatureC, utilizationPct, memoryUsedMiB, memoryTotalMiB, powerW, fanPct }[],   // 数字字段 number|null
-  gpuTool: string|null                   // nvidia-smi 路径；null 表示未找到
+  gpuTool: string|null,                  // nvidia-smi 路径；null 表示未找到
+  battery: {                             // 3.3 只读电池信息；旧巡检无该字段（undefined）
+    present: true, count: number, name: string, status: number|null, statusLabel: string,
+    percent: number|null, estimatedRunTimeSec: number|null,
+    designCapacityMilliwattHours: number|null, fullChargeCapacityMilliwattHours: number|null,
+    cycleCount: number|null, voltageMillivolts: number|null,
+    onAc: boolean|null, charging: boolean|null,
+    powerFlow: 'charging'|'idle'|'discharging'|'unknown',
+    activelyCharging: boolean, charged: boolean,
+    capacityHealthPct: number|null, healthPct: number|null, powerWatts: number|null
+  } | { present: false } | { present: null, error: string } | null
 }
 ```
 
 阈值（`config.thresholds`）：`hddPowerOnWarnHours`（默认 20000）、`hddTempWarnC`（55）、`ssdTempWarnC`（70）、`gpuTempWarnC`（85）。
+
+电池（3.3）：`src/rules/battery.js` 只做派生，不采样；`buildBattery` 把 WMI 原始值映射为上述结构。`present=false` 是「本机没有电池」的事实，不是错误；`present=null` 才是查询失败（同时进 `problems` 与 `limits`）。`EstimatedRunTime=71582788`、UInt32 最大值与 `0 mW` 不当作真实读数。分析只在健康度 <80%、循环 ≥1000 或未接电且 ≤20% 时给发现；无电池不产生发现。
 
 - 磁盘低容量迟滞（3.1）：`diskFacts` 用 `src/rules/diskPolicy.js` 判定，语义取自 Mole 的 `DiskSpaceAlertPolicy`（它有预警线与恢复线两条）。告警线沿用 `thresholds.diskFreeWarnPct` / `diskFreeWarnGiB`（任一不达标即告警，与 3.0 一致）；恢复线 = 两条线同乘 `diskFreeRecoverFactor`（缺省 1.5），**上一次已告警时必须越过恢复线才解除**，防止容量在临界值来回抖动导致提示反复出现/消失。"上一次是否告警"由 `analyze(scan, config, historyTail)` 传入的历史趋势行按同一阈值重算得到，不新增任何落盘状态；该盘符不在历史里时按未知处理（等同一次性判定），绝不当成"上次没告警"。每个 volume 事实带 `low / held / recovered / prevAlerted / recoverPctGiB`；`held` 为真时 `disk-low-*` 的 detail 会说明"已回到告警线之上但未到恢复线"。`diskFreeRecoverFactor = 1` 即退回 3.0 的一次性语义。
 
@@ -289,7 +332,8 @@ Measure = {
 Analysis = {
   generatedAt: string,
   headline: string,                     // 一句话核心建议
-  counts: { findingsHigh, findingsMedium, dirtyRepos, brokenEntries, tierABytes, tierBBytes, tierALowerBound, tierBLowerBound },
+  counts: { findingsHigh, findingsMedium, dirtyRepos, brokenEntries, tierABytes, tierBBytes, tierALowerBound, tierBLowerBound,
+            aiOldVersions?: number, aiOldBytes?: number|null, aiStaleFiles?: number },   // 3.3 仅当 agents.ai 存在时出现
   conclusions: string[],                // 「一、结论先看」的 3-6 条
   findings: { id: string, severity: 'high'|'medium'|'low'|'info',
               category: 'data-risk'|'entry'|'space'|'process'|'tooling'|'environment'|'coverage'|'hardware',
@@ -318,6 +362,8 @@ Suggestion = {
 ```
 
 2.0/3.0 新增发现：`disk-unhealthy-<n>`（high）、`disk-old-hdd-<n>`（medium）、`disk-hot-<n>`（medium）、`disk-reliability-unknown`（info；非管理员提示硬件健康页或显式 `--elevated-reliability --confirm 采集磁盘可靠性计数`；UAC 取消/失败会单独说明）、`disk-event-errors`（high）/ `disk-event-warnings`（low，仅在没有错误时出现）、`gpu-hot-<i>`（medium）、`user-path-stale`（low）、`user-path-drive-root`（info）、`occupancy-locked-*` / `occupancy-unknown-*`（info，仅反映本 tick 实测对象）、`trend-*`（历史变化达到阈值）。
+
+3.3 新增发现：`ai-old-versions`（按旧版本总量给 low/medium，≥1 GiB 为 medium）、`ai-pin-unknown`（info；当前版本未确认，未判定旧版本）、`ai-stale-sessions`（low/info；只按 mtime）、`ai-sessions-partial`（info；会话统计下界）、`ai-versions-partial`（info；版本根未检查，不能据此说没有旧版本）、`battery-health`（健康度 <60 high、<80 medium；循环 ≥1000 low）、`battery-low`（未接电且 ≤20% 给 low/medium）、`battery-unknown`（info；电池查询失败）。
 
 ## 4. 报告 `src/report.js`
 
@@ -458,6 +504,20 @@ await R.assess(rule, { folders, now, isAdmin, processNames, fsx })
 - 采集：`system` 区块增加两个只读查询——`Get-Process -Name LogonUI`（锁屏推断依据）与 `root\wmi` 的 `WmiMonitorBasicDisplayParams.Active`（显示器电源状态）。两步各自独立成败，失败写 `errors`+`limits`。
 - 语义：`sessionLocked`/`displayOn`/`away` 全为三值。查询失败或来源没上报一律 `null`，**未知不等于未锁屏、也不等于熄屏**；"来源没上报"的 limit 只由本模块写，查询失败的说法由采集步骤写，同一件事不写两遍。
 - 权限边界：本模块不导出严重度、暂停或动作决策；巡检由任务计划程序在进程外触发，服务内只有窗口空闲退出计时器，没有可暂停的采样循环，所以**在场与否不参与任何暂停或降级**。将来接消息源时用 `applyMessage(state, msg)` 这个纯 reducer，不改判定口径；它只认 `GUID_MONITOR_POWER_ON`，其他电源设置变更（合盖、电源方案等）不驱动亮屏与否。
+
+### 6.6 AI 数据治理规则 `src/rules/aiData.js` 与采集 `src/collectors/aiData.js`（3.3）
+
+语义取自 Mole 0.14.0 的 `AIPathPolicy`/`AIOldVersions`/`AIRetention`/`AIPresence`（findings 06 与 04 §9），只做只读元数据。
+
+- 纯函数：`TOOL_ROOTS`（21 个工具根）、`VERSION_ROOTS`（5 个版本根）、`shapeOf`（路径形状）、`isDenied`/`accepts`（拒绝表与判定顺序）、`isVersionCandidate`/`isVersionPayloadName`/`compareVersionNames`/`planKeep`（版本治理）、`parseLauncherScript`（只读文本）、`retentionFor`/`ageDays`/`isStale`（留存）。
+- 判定顺序对齐 `AIPathPolicy.Accepts`：规范化 → cache-rule（`PathGuard.validateCachePath`）→ 拒绝表 → 形状 → `redirected` → `not a local fixed drive` → `cloud sync root` → `cloud placeholder` → allow。`driveKind`/`syncRoots`/`cloudPlaceholder` 由调用方注入；未知（null/undefined）不拒绝，也不当作已验证。云占位采用显式 `cloudPlaceholder=true` 表示确认是占位（Mole 的三态辅助在逆向记录里语义易读反，本实现取不歧义的一侧）。
+- 采集预算：`config.ai.scanBudgetSec`（默认 25 秒）；版本目录每个最多 6 秒，超时 `complete=false`、`allocatedBytes` 保留已知下界或 null；会话最多 `sessionMaxFiles`/`sessionMaxDirs`（默认 2000/800），超限 `truncated=true`。
+- `current` 判定：`current-link` 读链接；`launcher-script` 读 `.ps1` 里的 `versions[\\/]+<name>`；`running-process` 由本轮 `processes.data.procs[].exePath` 落在版本目录得出。`launcher-identity` 不读 PE 版本，因此 `pinVerified=false`，该根的旧版本不判定。
+- 安全：`current` 未确认或版本目录为空时不产旧版本；运行中版本强制 `keep`；旧版本/超龄会话只进 `findings`（`section:'agents'`）与界面，不进入 `cleanup`，不产生动作；不读 JSONL、不打开 SQLite、不执行工具。
+
+### 6.7 电池派生 `src/rules/battery.js`（3.3）
+
+纯函数：`capacityHealth`、`healthPercent`、`powerFlow`、`isActivelyCharging`、`isCharged`、`powerWatts`、`batteryTime`、`statusLabel`/`statusCharging`、`severity`。输入 `number|null`，非法/缺失返回 `null` 或 `'unknown'`，不猜 0。采集侧的 `buildBattery` 见 §2.7；本模块不采样、不提权、不改电源设置。
 
 ## 7. 服务与界面
 

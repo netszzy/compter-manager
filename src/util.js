@@ -22,7 +22,7 @@ const DIRS = {
 };
 const CONFIG_PATH = path.join(DIRS.config, 'audit.config.json');
 const PWSH = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe';
-const TOOL_VERSION = '3.2.0';
+const TOOL_VERSION = '3.3.0';
 
 // ---------- 子进程 ----------
 
@@ -317,10 +317,11 @@ function pLimit(n) {
  * onEvent({type:'log'|'progress', phase, message, pct})
  */
 function createContext({ config, phase, onEvent = () => {}, signal, previousScan = null,
-  incremental = false, currentVolumes = null, systemMeasuredThisTick = false, elevatedReliability = false, scanId = null }) {
+  incremental = false, currentVolumes = null, systemMeasuredThisTick = false, elevatedReliability = false, scanId = null,
+  sections = null }) {
   const ctx = {
     config, phase, signal, previousScan, incremental: !!incremental, currentVolumes, systemMeasuredThisTick: !!systemMeasuredThisTick,
-    elevatedReliability: !!elevatedReliability, scanId,
+    elevatedReliability: !!elevatedReliability, scanId, sections,
     evidence: [], limits: [], errors: [],
     aborted: () => !!(signal && signal.aborted),
     log: message => onEvent({ type: 'log', phase, message: String(message) }),

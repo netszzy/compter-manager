@@ -5,6 +5,7 @@
 const U = require('./util');
 const DP = require('./rules/diskPolicy');
 const KI = require('./rules/knownItems');
+const BAT = require('./rules/battery');
 
 const SECTION_IDS = ['system', 'processes', 'devenv', 'agents', 'git', 'space', 'health'];
 const SECTION_TITLES = {
@@ -266,6 +267,34 @@ function spaceFacts(space) {
       const known = st.filter(x => x.known);
       return { lowerBound: known.length > 0 && (known.length < st.length || known.some(x => x.lowerBound)), unknown: st.length > 0 && !known.length };
     })(),
+  };
+}
+
+/** AI 数据治理事实（agents.ai，见 src/collectors/aiData.js）。缺失时返回 null，不把未采集当成 0。 */
+function aiFacts(ai) {
+  if (!ai || typeof ai !== 'object') return null;
+  const tools = objs(ai.tools);
+  const roots = objs(ai.versions && ai.versions.roots);
+  const oldRoots = roots.filter(r => r && r.exists === true && r.pinVerified === true && isNum(r.oldCount) && r.oldCount > 0);
+  const oldCount = isNum(ai.versions && ai.versions.oldCount) ? ai.versions.oldCount
+    : oldRoots.reduce((s, r) => s + (isNum(r.oldCount) ? r.oldCount : 0), 0);
+  const oldBytes = isNum(ai.versions && ai.versions.oldBytes) ? ai.versions.oldBytes : null;
+  const pinUnknown = objs(ai.versions && ai.versions.pinUnknown);
+  const claude = ai.sessions && ai.sessions.claude && typeof ai.sessions.claude === 'object' ? ai.sessions.claude : null;
+  const codex = ai.sessions && ai.sessions.codex && typeof ai.sessions.codex === 'object' ? ai.sessions.codex : null;
+  const opencode = ai.sessions && ai.sessions.opencode && typeof ai.sessions.opencode === 'object' ? ai.sessions.opencode : null;
+  const staleFiles = (claude && isNum(claude.staleFiles) ? claude.staleFiles : 0)
+    + (codex && isNum(codex.staleFiles) ? codex.staleFiles : 0);
+  const staleBytes = (claude && isNum(claude.staleBytes) ? claude.staleBytes : 0)
+    + (codex && isNum(codex.staleBytes) ? codex.staleBytes : 0);
+  const sessionsComplete = !(claude && claude.truncated) && !(codex && codex.complete === false);
+  const uncheckedRoots = roots.filter(r => r && r.exists === null);
+  return {
+    raw: ai, tools, roots, oldRoots, oldCount, oldBytes,
+    oldLowerBound: !!(ai.versions && ai.versions.oldLowerBound), oldUnknown: isNum(ai.versions && ai.versions.oldUnknown) ? ai.versions.oldUnknown : 0,
+    pinUnknown, claude, codex, opencode, staleFiles, staleBytes, sessionsComplete,
+    uncheckedRoots, versionsComplete: ai.complete !== false && uncheckedRoots.length === 0,
+    toolsFound: tools.filter(t => t && t.exists === true).length,
   };
 }
 
@@ -721,7 +750,8 @@ function healthFacts(h, th) {
       hot: r && isNum(r.temperatureC) && r.temperatureC >= (hdd ? th.hddTempWarnC : th.ssdTempWarnC),
     };
   });
-  return { raw: h, disks, events: h.events || null, gpus: objs(h.gpus), isAdmin: h.isAdmin, elevatedReliability: h.elevatedReliability || null };
+  return { raw: h, disks, events: h.events || null, gpus: objs(h.gpus), isAdmin: h.isAdmin, elevatedReliability: h.elevatedReliability || null,
+    battery: h.battery && typeof h.battery === 'object' ? h.battery : null };
 }
 
 function healthFindings(hf, th, add) {
@@ -798,6 +828,40 @@ function healthFindings(hf, th, add) {
       paths: [],
     });
   }
+  const bat = hf.battery;
+  if (bat && bat.present === true) {
+    const sev = BAT.severity(bat.healthPct, bat.cycleCount);
+    if (sev) {
+      const bits = [];
+      if (isNum(bat.healthPct)) bits.push(`健康度约 ${fmtInt(bat.healthPct)}%`);
+      if (isNum(bat.designCapacityMilliwattHours) && isNum(bat.fullChargeCapacityMilliwattHours)) {
+        bits.push(`设计 ${fmtNum(bat.designCapacityMilliwattHours / 1000, 1)} Wh，满充 ${fmtNum(bat.fullChargeCapacityMilliwattHours / 1000, 1)} Wh`);
+      }
+      if (isNum(bat.cycleCount)) bits.push(`循环 ${fmtInt(bat.cycleCount)} 次`);
+      add({
+        id: 'battery-health', severity: sev, category: 'hardware', section: 'health',
+        title: `${bat.name || '电池'}${bits.length ? ` ${bits.join('，')}` : ''}`,
+        detail: `容量健康按满充/设计容量计算；${isNum(bat.cycleCount) && bat.cycleCount >= 1000 ? '循环次数较高；' : ''}电池衰减是化学老化，软件优化不能恢复容量。经常移动使用可考虑更换；长期接电使用影响较小，不必仅为数字更换。`,
+        paths: [],
+      });
+    }
+    if (isNum(bat.percent) && bat.percent <= 20 && bat.onAc === false) {
+      add({
+        id: 'battery-low', severity: bat.percent <= 10 ? 'medium' : 'low', category: 'hardware', section: 'health',
+        title: `电池电量 ${fmtInt(bat.percent)}%，当前未接交流电`,
+        detail: '这是巡检时刻的单次读数，不是耗电趋势；先接上电源或保存工作，再判断电池是否需要校准或更换。',
+        paths: [],
+      });
+    }
+  } else if (bat && bat.present === null) {
+    add({
+      id: 'battery-unknown', severity: 'info', category: 'coverage', section: 'health',
+      title: '电池信息读取失败，健康度与充放电状态未知',
+      detail: `${bat.error || 'WMI 查询失败'}。未知不等于没有电池或电池健康；需要时可用厂商工具或 Windows 电池报告核对。`,
+      paths: [],
+    });
+  }
+
   for (const [i, g] of hf.gpus.entries()) {
     if (isNum(g.temperatureC) && g.temperatureC >= th.gpuTempWarnC) {
       add({
@@ -1042,6 +1106,59 @@ function spaceFindings(sp, cleanup, add) {
         detail: '构建目录扫描达到时间预算，未覆盖的目录不计入。', paths: [],
       });
     }
+  }
+}
+
+function aiFindings(ai, add) {
+  if (!ai) return;
+  const size = b => (b == null ? '大小未知' : b < U.GiB ? fmtMiB(b) : fmtGiB(b));
+  if (ai.oldCount > 0) {
+    const total = ai.oldBytes == null ? '大小未知' : `${ai.oldLowerBound ? '至少 ' : '约 '}${size(ai.oldBytes)}`;
+    const per = ai.oldRoots.map(r => `${r.tool} ${fmtInt(r.oldCount)} 个（${size(r.oldBytes)}）`).join('；');
+    add({
+      id: 'ai-old-versions', severity: ai.oldBytes != null && ai.oldBytes >= U.GiB ? 'medium' : 'low',
+      category: 'space', section: 'agents',
+      title: `AI 工具旧版本 ${fmtInt(ai.oldCount)} 个，${total}`,
+      detail: `${per}。当前版本已由 current 链接、启动脚本或运行进程确认；本工具只读，不批量删除。处理前还要确认 current 不指向这些目录、没有进程从这些目录运行，并逐个核对工具的版本回退方式。${ai.oldLowerBound ? '部分版本目录未测完，合计是下界。' : ''}`,
+      paths: ai.oldRoots.map(r => r.root).filter(Boolean),
+    });
+  }
+  if (ai.pinUnknown.length) {
+    add({
+      id: 'ai-pin-unknown', severity: 'info', category: 'coverage', section: 'agents',
+      title: `${fmtInt(ai.pinUnknown.length)} 个 AI 版本根的当前版本未确认，未判定旧版本`,
+      detail: `${ai.pinUnknown.map(r => `${r.tool}（${r.reason || '缺少 pin'}）`).join('；')}。不把「看起来旧」的目录当作可清理项，避免误伤在用版本。`,
+      paths: ai.pinUnknown.map(r => r.root).filter(Boolean),
+    });
+  }
+  if (!ai.versionsComplete) {
+    add({
+      id: 'ai-versions-partial', severity: 'info', category: 'coverage', section: 'agents',
+      title: 'AI 版本根检查未完成，不能据此说没有旧版本',
+      detail: ai.uncheckedRoots.length
+        ? `${ai.uncheckedRoots.map(r => `${r.tool}（${r.pinReason || '未检查'}）`).join('；')}。这些根没有完成检查，旧版本数量是未知，不是 0。`
+        : '时间预算耗尽或采集被取消，部分版本根没有检查；已检查的结果仍有效，但不能当作完整盘点。',
+      paths: ai.uncheckedRoots.map(r => r.root).filter(Boolean),
+    });
+  }
+  if (ai.staleFiles > 0) {
+    const parts = [];
+    if (ai.claude && isNum(ai.claude.staleFiles)) parts.push(`Claude ${fmtInt(ai.claude.staleFiles)} 个（保留 ${fmtInt(ai.claude.retentionDays)} 天）`);
+    if (ai.codex && isNum(ai.codex.staleFiles)) parts.push(`Codex ${fmtInt(ai.codex.staleFiles)} 个（保留 ${fmtInt(ai.codex.retentionDays)} 天）`);
+    add({
+      id: 'ai-stale-sessions', severity: ai.staleBytes >= 2 * U.GiB ? 'low' : 'info', category: 'space', section: 'agents',
+      title: `AI 会话文件超龄 ${fmtInt(ai.staleFiles)} 个，${size(ai.staleBytes)}`,
+      detail: `${parts.join('；')}。只按文件 mtime 与大小统计，未读 JSONL/SQLite 正文；超龄不等于可删，会话可能仍被工具引用或用于恢复。`,
+      paths: [ai.claude && ai.claude.root, ai.codex && ai.codex.root].filter(Boolean),
+    });
+  }
+  if (!ai.sessionsComplete) {
+    add({
+      id: 'ai-sessions-partial', severity: 'info', category: 'coverage', section: 'agents',
+      title: 'AI 会话统计未完成，文件数与大小只是下界',
+      detail: '会话目录达到条目/目录上限或时间预算，未覆盖的项没有计入；不能把当前数字当成完整总量。',
+      paths: [],
+    });
   }
 }
 
@@ -1474,6 +1591,11 @@ function buildConclusions(facts, cleanup, S) {
     const total = aTotalText(sp, A);
     out.push(`最明确的第一轮清理候选${total.startsWith('合计') ? `（${total}）` : total}：${A.items.map(i => aItemText(sp, i)).join('，')}。它们仍需批准、占用检查和恢复条件确认，不能直接视为已可回收空间。`);
   }
+  const ai = facts.ai;
+  if (ai && ai.oldCount > 0) {
+    const bytes = ai.oldBytes == null ? '大小未知' : `${ai.oldLowerBound ? '至少 ' : '约 '}${ai.oldBytes < U.GiB ? fmtMiB(ai.oldBytes) : fmtGiB(ai.oldBytes)}`;
+    out.push(`AI 工具另有 ${fmtInt(ai.oldCount)} 个旧版本（${bytes}，仅已检查且当前版本已确认的版本根），本工具只读，不批量删除，动手前还需核对 current/pin 与占用。`);
+  }
   if (e) {
     const bits = [];
     for (const b of e.broken) bits.push(`${b.agent.name} 的命令包装器仍在，但目标程序已不存在`);
@@ -1537,6 +1659,19 @@ function buildKeep(facts, cfg) {
     const extra = prot.session.filter(p => !listed.some(x => samePath(x, p)));
     const items = [...sessions, ...extra];
     if (items.length) keep.push({ title: 'Agent 会话、认证与配置', items });
+  }
+  {
+    const ai = facts.ai;
+    const roots = ai ? ai.roots.filter(r => r && r.exists === true) : [];
+    if (roots.length) {
+      keep.push({
+        title: 'AI 工具版本根与当前版本',
+        items: [
+          ...roots.map(r => `${r.tool}：${r.root}（current=${r.current || '未确认'}）`),
+          '旧版本只能在确认 current/pin 与没有进程从这些目录运行后逐个处理，不能按目录名整批删除',
+        ],
+      });
+    }
   }
   {
     const hits = facts.proc ? facts.proc.hits : [];
@@ -1680,6 +1815,7 @@ function analyze(scan, config, historyTail = null) {
     disk: safe('磁盘', () => diskFacts(S.system.data, th, historyTail), null),
     git: safe('Git', () => gitFacts(S.git.data), null),
     entry: safe('入口', () => entryFacts(S.agents.data, cfg), null),
+    ai: safe('AI 数据', () => aiFacts(S.agents.data && S.agents.data.ai), null),
     space: safe('空间', () => spaceFacts(S.space.data), null),
     proc: safe('进程', () => procFacts(S.processes.data, th), null),
     dev: safe('开发环境', () => devFacts(S.devenv.data), null),
@@ -1697,6 +1833,7 @@ function analyze(scan, config, historyTail = null) {
   safe('磁盘发现', () => diskFindings(facts.disk, th, add));
   safe('数据风险发现', () => gitFindings(facts.git, add));
   safe('入口发现', () => entryFindings(facts.entry, add));
+  safe('AI 数据发现', () => aiFindings(facts.ai, add));
   safe('空间发现', () => spaceFindings(facts.space, cleanup, add));
   safe('进程发现', () => procFindings(facts.proc, th, add));
   safe('工具发现', () => toolFindings(facts.entry, add));
@@ -1721,19 +1858,27 @@ function analyze(scan, config, historyTail = null) {
     coverage.push('partitions-fallback：本次未能确认盘符到物理盘的映射；请勿假设不同盘符就是不同物理盘。');
   }
 
+  const counts = {
+    findingsHigh: findings.filter(f => f.severity === 'high').length,
+    findingsMedium: findings.filter(f => f.severity === 'medium').length,
+    dirtyRepos: facts.git ? facts.git.dirty : null,
+    brokenEntries: facts.entry ? facts.entry.broken.length : null,
+    tierABytes: facts.space ? A.totalBytes : null,
+    tierBBytes: facts.space ? B.totalBytes : null,
+    tierALowerBound: !!(facts.space && A.lowerBound),
+    tierBLowerBound: !!(facts.space && B.lowerBound),
+  };
+  // 旧巡检没有 AI 数据时不要新增 null 键：既有的 counts 契约保持原样，消费方按缺键处理。
+  if (facts.ai) {
+    counts.aiOldVersions = facts.ai.oldCount;
+    counts.aiOldBytes = facts.ai.oldBytes;
+    counts.aiStaleFiles = facts.ai.staleFiles;
+  }
+
   return {
     generatedAt: U.nowIso(),
     headline,
-    counts: {
-      findingsHigh: findings.filter(f => f.severity === 'high').length,
-      findingsMedium: findings.filter(f => f.severity === 'medium').length,
-      dirtyRepos: facts.git ? facts.git.dirty : null,
-      brokenEntries: facts.entry ? facts.entry.broken.length : null,
-      tierABytes: facts.space ? A.totalBytes : null,
-      tierBBytes: facts.space ? B.totalBytes : null,
-      tierALowerBound: !!(facts.space && A.lowerBound),
-      tierBLowerBound: !!(facts.space && B.lowerBound),
-    },
+    counts,
     conclusions,
     findings,
     cleanup,

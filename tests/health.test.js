@@ -46,6 +46,53 @@ test('health.parseGpuCsv：[N/A]、[Not Supported] 记 null，列数不足的行
   assert.equal(g[0].fanPct, null);
 });
 
+test('health.buildBattery：容量健康、功率流向、充电/充满判定与哨兵未知', () => {
+  const b = health.buildBattery({
+    present: true, count: 1, name: 'Test Battery', status: 2, percent: 100, estimatedRunTime: 71582788,
+    designCapacity: 60000, fullChargeCapacity: 50000, cycleCount: 320, voltage: 12000,
+    powerOnline: true, charging: false, chargeRate: 0, dischargeRate: 0,
+  });
+  assert.equal(b.present, true);
+  assert.equal(b.statusLabel, '接交流电');
+  assert.equal(b.capacityHealthPct, 83);
+  assert.equal(b.healthPct, 83);
+  assert.equal(b.powerFlow, 'idle');
+  assert.equal(b.activelyCharging, false);
+  assert.equal(b.charged, true);
+  assert.equal(b.estimatedRunTimeSec, null, '71582788 是未知哨兵');
+  assert.equal(b.powerWatts, null, '0 mW 不当作有功率读数');
+  assert.equal(b.cycleCount, 320);
+
+  const dis = health.buildBattery({ present: true, status: 1, percent: 55, powerOnline: false, charging: false, dischargeRate: 18000 });
+  assert.equal(dis.powerFlow, 'discharging');
+  assert.equal(dis.powerWatts, 18);
+  assert.equal(dis.charged, false);
+
+  const unknown = health.buildBattery({ present: true, status: 1, percent: 55, powerOnline: false, charging: false, dischargeRate: 4294967295 });
+  assert.equal(unknown.powerFlow, 'unknown', 'UInt32 最大值是哨兵，不是 4294967 W');
+  assert.equal(unknown.powerWatts, null);
+
+  assert.equal(health.buildBattery({ present: false }).present, false);
+  assert.equal(health.buildBattery({ present: null, error: 'WMI 失败' }).present, null);
+  assert.equal(health.buildBattery(null), null, '旧巡检没有该字段时保持 null，不伪装成未检测到电池');
+
+  const withBat = RAW();
+  withBat.battery = { present: true, status: 2, percent: 100, designCapacity: 60000, fullChargeCapacity: 48000, cycleCount: 900 };
+  const { data, problems } = health.buildHealthData(withBat);
+  assert.equal(data.battery.present, true);
+  assert.equal(data.battery.capacityHealthPct, 80);
+  assert.deepEqual(problems, []);
+  const noBat = RAW();
+  noBat.battery = { present: false };
+  assert.equal(health.buildHealthData(noBat).data.battery.present, false);
+  const badBat = RAW();
+  badBat.battery = { present: null, error: 'WMI 失败' };
+  const bad = health.buildHealthData(badBat);
+  assert.equal(bad.data.battery.present, null);
+  assert.equal(bad.problems.length, 1);
+  assert.equal(bad.problems[0].step, 'battery');
+});
+
 test('health.run：非管理员不自动调用可靠性脚本；确认短语提示一次性只读 UAC；没有 GPU 只跳过', async t => {
   const raw = RAW();
   raw.isAdmin = false;

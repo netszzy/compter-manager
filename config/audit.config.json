@@ -551,6 +551,18 @@
     "root": "%USERPROFILE%\\.codex\\packages\\standalone",
     "keep": 2
   },
+  "ai": {
+    "scanBudgetSec": 25,
+    "versionKeep": 2,
+    "retentionDays": {
+      "codex": 120,
+      "claude": 90,
+      "opencode": 90,
+      "default": 90
+    },
+    "sessionMaxFiles": 2000,
+    "sessionMaxDirs": 800
+  },
   "buildScan": {
     "roots": [
       "E:\\cc",

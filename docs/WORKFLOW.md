@@ -27,10 +27,10 @@
 | 1 系统与磁盘 | `system` | Windows 版本/Build、CPU、内存、卷、物理盘映射 | 同一物理盘的多个分区互相复制不算备份 |
 | 2 进程与启动项 | `processes` | 按程序路径+父子链归组的进程资源、启动文件夹、Run、非 Microsoft 计划任务、服务 | 进程数不等于会话数；工作集含共享页；命令行不落盘；启动文件夹与 Run 按 StartupApproved 区分已禁用项（无记录视为启用）；计划任务 Disabled 译成已禁用，到点不会运行，不是删除许可 |
 | 3 开发环境 | `devenv` | Git/Node/Python/npm/pnpm/uv/Corepack/winget/Scoop/Choco/WSL/Docker | 不启动 WSL 发行版；「未发现 Windows 侧 Docker」不等于整机没有 |
-| 4 Agent 入口 | `agents` | 每个 CLI 的全部 PATH 命中、包装器目标、版本、各份安装；桌面应用；管理工具 | PATH 以注册表为准；版本优先实际 `--version`，失败退包元数据 |
+| 4 Agent 入口 | `agents` | 每个 CLI 的全部 PATH 命中、包装器目标、版本、各份安装；桌面应用；管理工具；3.3 追加 AI 数据治理（21 个工具数据根、5 个版本根、旧版本与会话文件年龄/大小，只读元数据） | PATH 以注册表为准；版本优先实际 `--version`，失败退包元数据；AI 数据不读 JSONL/SQLite、不执行工具，当前版本未确认时不判定旧版本 |
 | 5 项目与 Git | `git` | 有界发现仓库，status/worktree list，冲突、领先落后、stash | `--no-optional-locks`，关闭 fsmonitor/untrackedCache/自动维护；不 fetch；核对索引前后不变 |
 | 6 缓存与空间 | `space` | 缓存目标、构建目录、旧 Codex 版本、会话目录体积 | 实际分配口径、`dev:ino` 去重、外部硬链接单列、不跟随 junction、超时如实标下界 |
-| 7 硬件健康（3.0） | `health` | 物理盘健康、可选可靠性计数（通电时间、温度、读写错误）、近 7 天 System 日志磁盘类错误/警告、NVIDIA GPU | 健康状态/事件/GPU 不提权；非管理员只有新巡检逐字确认 `采集磁盘可靠性计数` 后，才对仓库只读脚本做一次 UAC。已是管理员时用 `-File/-OutFile` 进程内读取。UAC 失败不更改 `isAdmin`；未知不记 0 |
+| 7 硬件健康（3.0） | `health` | 物理盘健康、可选可靠性计数（通电时间、温度、读写错误）、近 7 天 System 日志磁盘类错误/警告、NVIDIA GPU、3.3 电池健康（容量/循环/功率） | 健康状态/事件/GPU/电池不提权；非管理员只有新巡检逐字确认 `采集磁盘可靠性计数` 后，才对仓库只读脚本做一次 UAC。已是管理员时用 `-File/-OutFile` 进程内读取。UAC 失败不更改 `isAdmin`；未知不记 0；无电池是事实而不是错误 |
 
 运行方式：窗口右上角「重新巡检」和 CLI `node src/cli.js scan` 默认增量；`node src/cli.js scan --full` 完整重测。E: 静默、C: 活动时沿用 E: 长尾、重测 C: 快目标与 Codex 根，常见整次约 1 分钟；E: 不静默仍可能约 9–10 分钟，另有最多 30 秒占用检查。`--phases space` 未实采 system 时不跳过。`pc-audit` 工作流使用 `scan --full --trigger pc-audit`。
 产物：`runs/<id>/scan.json` schema 2、`report.md`、`handoff.md`（保留最近 20 次）；旧 schema 1 只在读取时迁移到内存，不回写。每次巡检另向 `runs/history.jsonl` 追加 schema 2 指标行，`node src/cli.js trend` 查看历史差值；达到阈值的变化同时成为 `trend-*` 发现。
@@ -38,6 +38,7 @@
 ## 第二段：分析分级（`src/analysis.js`）
 
 - **发现**按 高/中/低/提示 排序：数据风险（有改动的仓库与附加 Worktree、冲突）> 入口问题（失效包装器、多份安装、`code` 指向其他 IDE）> 空间 > 工具与覆盖限制。有改动的仓库在明细里再分成「有已跟踪改动」和「只有未跟踪条目」；后者同样默认保护，不能据此清理。
+- 3.3 追加：AI 数据（`ai-old-versions`/`ai-pin-unknown`/`ai-stale-sessions`）与电池（`battery-health`/`battery-low`）只在发现层表达；旧版本与超龄会话**不进入** A/B/C 清理分级，也不产生动作。
 - **清理分级**：
   - A 级（可先申请批准）：npm 内容缓存 `_cacache`、pip 缓存。
   - B 级（项目级确认）：构建目录、旧 Codex 独立版、uv/pnpm 未引用缓存。

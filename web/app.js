@@ -1168,6 +1168,28 @@
       { key: 'cycles', label: '启停 / 磁头停靠', num: true, render: r => r.reliability ? `${n(rel(r).startStopCycles)} / ${n(rel(r).loadUnloadCycles)}` : '' },
       { key: 'err', label: '说明', render: r => r.reliabilityError ? h('span', { class: 'small sub' }, r.reliabilityError) : '' },
     ], d.disks || [], { id: 'health-disks' })));
+    const bat = d.battery;
+    if (bat && bat.present === true) {
+      const wh = v => (v == null ? '未知' : `${fmtNum(v / 1000, 1)} Wh`);
+      const flow = bat.powerFlow === 'charging' ? `充电 ${bat.powerWatts == null ? '（功率未知）' : `${fmtNum(bat.powerWatts, 1)} W`}`
+        : bat.powerFlow === 'discharging' ? `放电 ${bat.powerWatts == null ? '（功率未知）' : `${fmtNum(bat.powerWatts, 1)} W`}`
+          : bat.powerFlow === 'idle' ? '空闲（接电）' : '功率未知';
+      root.append(h('div', { class: 'section' }, sectionHead('电池', bat.name || ''),
+        h('div', { class: 'panel panel-pad' }, kv([
+          ['电量', bat.percent == null ? '未知' : `${fmtNum(bat.percent)}%`],
+          ['状态', bat.statusLabel || '未知'],
+          ['健康度', bat.healthPct == null ? '未知（缺设计/满充容量）' : `${fmtNum(bat.healthPct)}%`],
+          ['设计 / 满充', `${wh(bat.designCapacityMilliwattHours)} / ${wh(bat.fullChargeCapacityMilliwattHours)}`],
+          ['循环次数', bat.cycleCount == null ? '未知' : fmtNum(bat.cycleCount)],
+          ['功率', flow],
+          ['预计剩余', bat.estimatedRunTimeSec == null ? '未知' : `${fmtNum(Math.floor(bat.estimatedRunTimeSec / 60))} 分钟`],
+        ]))));
+    } else if (bat && bat.present === null) {
+      root.append(h('div', { class: 'section' }, sectionHead('电池', '本次未能读取'),
+        h('p', { class: 'small muted' }, `电池状态未知：${bat.error || 'WMI 查询失败'}；未知不等于没有电池或电池健康。`)));
+    } else if (bat) {
+      root.append(h('p', { class: 'small muted' }, '未检测到电池（台式机常见）。'));
+    }
     const ev = d.events;
     root.append(h('div', { class: 'section' }, sectionHead('System 日志（磁盘与文件系统）', ev ? `近 ${ev.days} 天：错误 ${ev.errors}，警告 ${ev.warnings}` : '未能读取'),
       ev ? table([
@@ -1494,6 +1516,63 @@
         return bits.length ? h('span', { class: 'small sub' }, bits.join('；')) : '';
       } },
     ], d.managementTools || [])));
+    if (d.ai === undefined) {
+      root.append(h('div', { class: 'section' }, sectionHead('AI 数据治理（只读）', '旧巡检没有该字段'),
+        h('p', { class: 'small muted' }, '旧巡检记录没有 AI 数据治理数据；重新巡检后可见版本根、旧版本与会话文件的只读统计。')));
+    } else if (d.ai === null) {
+      root.append(h('div', { class: 'section' }, sectionHead('AI 数据治理（只读）', '本次采集失败'),
+        h('p', { class: 'small muted' }, 'AI 数据治理采集失败；缺项不代表本机没有旧版本或超龄会话。')));
+    } else {
+      const ai = d.ai;
+      const allRoots = (ai.versions && ai.versions.roots) || [];
+      const vs = allRoots.filter(r => r && r.exists === true);
+      const missingRoots = allRoots.length - vs.length;
+      const incompleteRoots = allRoots.filter(r => r && r.exists === null).length;
+      const toolRows = (ai.tools || []).filter(t => t.exists === true);
+      const sess = ai.sessions || {};
+      root.append(h('div', { class: 'section' }, sectionHead('AI 数据治理（只读）',
+        `工具根 ${toolRows.length} 个 · 旧版本 ${ai.versions && ai.versions.oldCount != null ? fmtNum(ai.versions.oldCount) : '未判定'}${incompleteRoots ? '（部分版本根未检查）' : ''}`),
+        h('p', { class: 'small sub' }, '只统计数据根存在性、版本目录与会话文件的时间/大小；不读 JSONL/SQLite 正文，不执行工具。旧版本与超龄会话都不是删除授权。')));
+      if (toolRows.length) {
+        root.append(h('details', { class: 'section' }, h('summary', { class: 'small muted' }, `工具数据根（${toolRows.length} 个，点击展开）`), table([
+          { key: 'tool', label: '工具', render: r => h('div', null, r.tool, h('div', { class: 'small muted' }, r.id)) },
+          { key: 'path', label: '路径', render: r => pathText(r.path) },
+          { key: 'entries', label: '顶层条目', num: true, render: r => r.entries == null ? '未读' : fmtNum(r.entries) },
+          { key: 'space', label: '大小', render: r => r.spaceTargetId ? `空间页${r.spaceCoverage === 'full' ? '完整' : '部分'}测量` : '本节不测' },
+        ], toolRows, { id: 'ai-tools' })));
+      }
+      if (vs.length) {
+        root.append(h('div', { class: 'section' }, sectionHead('版本根与旧版本', `${vs.length} 个版本根`), table([
+          { key: 'tool', label: '工具', render: r => r.tool || r.id },
+          { key: 'root', label: '版本根', render: r => pathText(r.root) },
+          { key: 'current', label: '当前版本', render: r => (r.versions || []).length === 0 ? '—' : r.pinVerified ? h('span', null, r.current || '未确认', r.currentSource === 'running-process' ? chip('按运行进程', 'accent') : null) : chip('未确认', 'outline') },
+          { key: 'versions', label: '目录数', num: true, render: r => fmtNum((r.versions || []).length) },
+          { key: 'old', label: '旧版本', num: true, render: r => (r.versions || []).length === 0 ? '—' : r.pinVerified ? fmtNum(r.oldCount || 0) : '未判定' },
+          { key: 'oldBytes', label: '旧版本大小', num: true, render: r => !r.pinVerified || !(r.oldCount > 0) ? '—' : r.oldBytes == null ? '未知' : fmtBytes(r.oldBytes, r.oldLowerBound) },
+          { key: 'note', label: '判定', render: r => (r.versions || []).length === 0 ? h('span', { class: 'small muted' }, '空版本根，无需判定') : r.pinVerified ? '' : h('span', { class: 'small muted' }, r.pinReason || '当前版本未确认，不判定旧版本') },
+        ], vs, { id: 'ai-versions' })));
+        if (missingRoots > 0) root.append(h('p', { class: 'small muted' }, `另有 ${missingRoots} 个版本根不存在或无法确认，未列出。`));
+      }
+      const sessRows = [];
+      if (sess.claude) sessRows.push({ tool: 'Claude Code', root: sess.claude.root, files: sess.claude.files, bytes: sess.claude.bytes, stale: sess.claude.staleFiles, staleBytes: sess.claude.staleBytes, days: sess.claude.retentionDays, complete: !sess.claude.truncated });
+      if (sess.codex) sessRows.push({ tool: 'Codex', root: sess.codex.root, files: sess.codex.files, bytes: sess.codex.bytes, stale: sess.codex.staleFiles, staleBytes: sess.codex.staleBytes, days: sess.codex.retentionDays, complete: sess.codex.complete !== false });
+      if (sessRows.length) {
+        root.append(h('div', { class: 'section' }, sectionHead('会话文件', '只按文件时间与大小统计'), table([
+          { key: 'tool', label: '工具' },
+          { key: 'root', label: '目录', render: r => pathText(r.root) },
+          { key: 'files', label: '文件数', num: true, render: r => fmtNum(r.files) },
+          { key: 'bytes', label: '合计大小', num: true, render: r => fmtBytes(r.bytes) },
+          { key: 'stale', label: '超龄', num: true, render: r => fmtNum(r.stale) },
+          { key: 'staleBytes', label: '超龄大小', num: true, render: r => fmtBytes(r.staleBytes) },
+          { key: 'days', label: '保留期', num: true, render: r => `${fmtNum(r.days)} 天` },
+          { key: 'complete', label: '统计', render: r => r.complete ? chip('完成', 'ok') : chip('未完成（下界）', 'medium') },
+        ], sessRows, { id: 'ai-sessions' })));
+      }
+      if (sess.opencode && sess.opencode.exists) {
+        root.append(h('p', { class: 'small muted' }, `opencode 会话数据库：${sess.opencode.root}，主库 ${fmtBytes(sess.opencode.dbBytes)}${sess.opencode.walBytes != null ? `，WAL ${fmtBytes(sess.opencode.walBytes)}` : ''}；不打开数据库。`));
+      }
+    }
+
     if ((d.pathDirs || []).length) {
       const seenPath = new Set();
       const dupIdx = new Set();

@@ -459,3 +459,85 @@ test('分级合计：下界与未知不能显示成精确值或 0', () => {
   assert.equal(c.cleanup.tiers[1].items.find(i => i.id === 'codex-old-versions').lowerBound, true);
   assert.match(R.renderMarkdown({ ...u, analysis: c }, config), /第二轮条件性候选：至少 /);
 });
+
+test('AI 数据：旧版本/未确认版本/超龄会话是只读发现，不进入 A/B 清理分级', () => {
+  const s = sample();
+  s.sections.agents.data.ai = {
+    tools: [
+      { id: 'codex-home', tool: 'Codex', path: 'C:\\Users\\netsz\\.codex', exists: true, entries: 9, spaceTargetId: 'codex-home', spaceCoverage: 'full' },
+      { id: 'claude-code-home', tool: 'Claude Code', path: 'C:\\Users\\netsz\\.claude', exists: true, entries: 2 },
+    ],
+    versions: {
+      roots: [
+        { id: 'codex-standalone', tool: 'Codex', root: 'C:\\Users\\netsz\\.codex\\packages\\standalone\\releases', exists: true,
+          pinVerified: true, current: '0.163.0-x', currentSource: 'current-link', oldCount: 3, oldBytes: 2 * U.GiB, oldLowerBound: false, oldUnknown: 0, versions: [] },
+        { id: 'claude-code', tool: 'Claude Code', root: 'C:\\Users\\netsz\\.local\\share\\claude\\versions', exists: true,
+          pinVerified: false, current: null, pinReason: 'launcher identity 未验证', oldCount: 0, oldBytes: null, versions: [] },
+      ],
+      oldCount: 3, oldBytes: 2 * U.GiB, oldLowerBound: false, oldUnknown: 0,
+      pinUnknown: [{ id: 'claude-code', tool: 'Claude Code', root: 'C:\\Users\\netsz\\.local\\share\\claude\\versions', reason: 'launcher identity 未验证' }],
+    },
+    sessions: {
+      claude: { root: 'C:\\Users\\netsz\\.claude\\projects', files: 20, bytes: 3 * U.GiB, staleFiles: 4, staleBytes: 2.5 * U.GiB, retentionDays: 90, truncated: false },
+      codex: { root: 'C:\\Users\\netsz\\.codex\\sessions', files: 12, bytes: 2 * U.GiB, staleFiles: 2, staleBytes: 1.5 * U.GiB, retentionDays: 120, complete: true },
+      opencode: { root: 'C:\\Users\\netsz\\.local\\share\\opencode', exists: true, dbBytes: 1000 },
+    },
+  };
+  const a = A.analyze(s, config);
+  const old = byId(a, 'ai-old-versions');
+  assert.equal(old.severity, 'medium');
+  assert.match(old.title, /3 个/);
+  assert.match(old.detail, /current/);
+  assert.match(old.detail, /不批量删除/);
+  const pin = byId(a, 'ai-pin-unknown');
+  assert.equal(pin.severity, 'info');
+  assert.match(pin.title, /1 个/);
+  const stale = byId(a, 'ai-stale-sessions');
+  assert.equal(stale.severity, 'low');
+  assert.match(stale.detail, /未读 JSONL\/SQLite 正文/);
+  assert.ok(a.keep.some(k => k.title === 'AI 工具版本根与当前版本'));
+  assert.equal(a.counts.aiOldVersions, 3);
+  assert.equal(a.counts.aiStaleFiles, 6);
+  // 只读观察不进入清理分级：B 级里不应出现这两个目录
+  assert.ok(!a.cleanup.tiers.some(t => t.items.some(i => /claude\\versions|standalone\\releases/.test(String(i.path || '')) && i.actionId)));
+
+  const t = sample();
+  const ai2 = JSON.parse(JSON.stringify(s.sections.agents.data.ai));
+  ai2.complete = false;
+  ai2.versions.roots.push({ id: 'unchecked', tool: 'Unchecked', root: 'C:\\Users\\netsz\\.unchecked', exists: null, pinReason: 'time-budget', pinVerified: false, versions: [], oldCount: 0, oldBytes: null });
+  t.sections.agents.data.ai = ai2;
+  const partial = A.analyze(t, config);
+  assert.equal(byId(partial, 'ai-versions-partial').severity, 'info');
+  assert.match(byId(partial, 'ai-versions-partial').detail, /未知，不是 0/);
+});
+
+test('电池：健康度/循环次数与低电量产生发现；未检测到电池不产生发现', () => {
+  const s = sample();
+  s.sections.health.data.battery = {
+    present: true, name: 'Test Battery', percent: 100, status: 2, statusLabel: '接交流电',
+    healthPct: 55, designCapacityMilliwattHours: 60000, fullChargeCapacityMilliwattHours: 33000,
+    cycleCount: 1200, onAc: true, powerFlow: 'idle', powerWatts: null,
+  };
+  const a = A.analyze(s, config);
+  const f = byId(a, 'battery-health');
+  assert.equal(f.severity, 'high');
+  assert.match(f.title, /55%/);
+  assert.match(f.title, /1,200 次/);
+
+  const t = sample();
+  t.sections.health.data.battery = { present: true, name: 'B', percent: 8, status: 1, statusLabel: '放电中', onAc: false, powerFlow: 'discharging', powerWatts: 12 };
+  const b = A.analyze(t, config);
+  assert.equal(byId(b, 'battery-low').severity, 'medium');
+
+  const no = sample();
+  no.sections.health.data.battery = { present: false };
+  const c = A.analyze(no, config);
+  assert.equal(byId(c, 'battery-health'), undefined);
+  assert.equal(byId(c, 'battery-low'), undefined);
+
+  const bad = sample();
+  bad.sections.health.data.battery = { present: null, error: 'WMI 失败' };
+  const d = A.analyze(bad, config);
+  assert.equal(byId(d, 'battery-unknown').severity, 'info');
+  assert.match(byId(d, 'battery-unknown').detail, /WMI 失败/);
+});

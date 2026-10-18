@@ -6,6 +6,7 @@ const path = require('path');
 const fsp = require('fs').promises;
 const U = require('../util');
 const H = require('./_sys-helpers');
+const B = require('../rules/battery');
 
 const EVENT_DAYS = 7;
 const EVENT_PROVIDERS = ['disk', 'Ntfs', 'Microsoft-Windows-Ntfs', 'stornvme', 'storahci'];
@@ -58,11 +59,43 @@ Step 'gpu' 'nvidia-smi --query-gpu=${GPU_FIELDS.join(',')} --format=csv,noheader
     $out.gpu = [ordered]@{ tool = $exe; lines = @($lines | ForEach-Object { "$_" }); code = $LASTEXITCODE }
   }
 }
+Step 'battery' 'Get-CimInstance Win32_Battery + root\wmi BatteryFullChargedCapacity/BatteryCycleCount/BatteryStatus' {
+  $out.battery = [ordered]@{ present = $false }
+  try {
+    $bat = @(Get-CimInstance -ClassName Win32_Battery -ErrorAction Stop)
+    if ($bat.Count -gt 0) {
+      $b = $bat[0]
+      $status = $null; if ($null -ne $b.BatteryStatus) { $status = [int]$b.BatteryStatus }
+      $percent = $null; if ($null -ne $b.EstimatedChargeRemaining) { $percent = [int]$b.EstimatedChargeRemaining }
+      $runTime = $null; if ($null -ne $b.EstimatedRunTime) { $runTime = [int]$b.EstimatedRunTime }
+      $design = $null; if ($null -ne $b.DesignCapacity) { $design = [int64]$b.DesignCapacity }
+      $voltage = $null; if ($null -ne $b.Voltage) { $voltage = [int]$b.Voltage }
+      $full = $null; $cycles = $null; $powerOnline = $null; $charging = $null; $chargeRate = $null; $dischargeRate = $null
+      try { $x = @(Get-CimInstance -Namespace 'root\wmi' -ClassName BatteryFullChargedCapacity -ErrorAction Stop); if ($x.Count) { $full = [int64]$x[0].FullChargedCapacity } } catch {}
+      try { $x = @(Get-CimInstance -Namespace 'root\wmi' -ClassName BatteryCycleCount -ErrorAction Stop); if ($x.Count) { $cycles = [int64]$x[0].CycleCount } } catch {}
+      try {
+        $x = @(Get-CimInstance -Namespace 'root\wmi' -ClassName BatteryStatus -ErrorAction Stop)
+        if ($x.Count) {
+          if ($null -ne $x[0].PowerOnline) { $powerOnline = [bool]$x[0].PowerOnline }
+          if ($null -ne $x[0].Charging) { $charging = [bool]$x[0].Charging }
+          if ($null -ne $x[0].ChargeRate) { $chargeRate = [int64]$x[0].ChargeRate }
+          if ($null -ne $x[0].DischargeRate) { $dischargeRate = [int64]$x[0].DischargeRate }
+        }
+      } catch {}
+      $out.battery = [ordered]@{
+        present = $true; count = [int]$bat.Count; name = "$($b.Name)".Trim(); status = $status; percent = $percent
+        estimatedRunTime = $runTime; designCapacity = $design; fullChargeCapacity = $full; cycleCount = $cycles
+        voltage = $voltage; powerOnline = $powerOnline; charging = $charging; chargeRate = $chargeRate; dischargeRate = $dischargeRate
+      }
+    }
+  } catch { $out.battery = [ordered]@{ present = $null; error = "$($_.Exception.Message)" } }
+}
 $out | ConvertTo-Json -Depth 6 -Compress
 `;
 
 const COMMAND_SUMMARY = 'pwsh -NoProfile: Get-PhysicalDisk; Get-Partition; '
-  + `Get-WinEvent System 近 ${EVENT_DAYS} 天（${EVENT_PROVIDERS.join('/')}，Level 1-3）; nvidia-smi --query-gpu`;
+  + `Get-WinEvent System 近 ${EVENT_DAYS} 天（${EVENT_PROVIDERS.join('/')}，Level 1-3）; nvidia-smi --query-gpu; `
+  + 'Get-CimInstance Win32_Battery + root\\wmi Battery*';
 
 const STEP_LIMITS = {
   admin: '管理员身份未能确认',
@@ -70,6 +103,7 @@ const STEP_LIMITS = {
   partitions: 'Get-Partition 查询失败：物理盘与盘符的对应未知',
   events: `System 日志查询失败：近 ${EVENT_DAYS} 天磁盘类错误计数未知`,
   gpu: 'nvidia-smi 查询失败：GPU 状态未知',
+  battery: '电池状态查询失败：电池健康与充放电状态未知',
 };
 
 const num = v => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
@@ -83,6 +117,46 @@ const numU16 = v => { const n = num(v); return n === null || n === SMART_U16_UNK
 const numU32 = v => { const n = num(v); return n === null || n === SMART_U32_UNKNOWN ? null : n; };
 const numWear = v => { const n = numU8(v); return n === SMART_U16_UNKNOWN ? null : n; };
 const LEVEL_NAME = { 1: 'critical', 2: 'error', 3: 'warning' };
+
+/**
+ * 电池原始读数 → 稳定结构。语义取自 findings/08 §7（容量健康、功率流向、充电判定）。
+ * 台式机没有电池时 present=false 是事实，不是错误；查询失败才 present=null。
+ */
+function buildBattery(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.present === false) return { present: false };
+  if (raw.present !== true) return { present: null, error: raw.error || '电池查询没有返回 present' };
+  const status = num(raw.status);
+  const rawPercent = num(raw.percent);
+  // 255/其它越界值在部分驱动上表示"未知"，不当作 255%。
+  const percent = rawPercent != null && rawPercent >= 0 && rawPercent <= 100 ? rawPercent : null;
+  const design = numU32(raw.designCapacity);
+  const full = numU32(raw.fullChargeCapacity);
+  const cycles = numU32(raw.cycleCount);
+  const onAc = raw.powerOnline === true ? true : raw.powerOnline === false ? false : (status === 2 || status === 3 ? true : null);
+  const charging = raw.charging === true ? true : raw.charging === false ? false : B.statusCharging(status);
+  const chargeRate = numU32(raw.chargeRate);
+  const dischargeRate = numU32(raw.dischargeRate);
+  // ChargeRate/DischargeRate 都以 mW 表示；有充电速率时取正，否则放电速率取负；两者都为 0 才是空闲。
+  const rate = chargeRate != null && chargeRate > 0 ? chargeRate
+    : dischargeRate != null && dischargeRate > 0 ? -dischargeRate
+      : chargeRate === 0 && dischargeRate === 0 ? 0 : null;
+  const flow = B.powerFlow(rate);
+  const runtime = num(raw.estimatedRunTime);
+  return {
+    present: true, count: num(raw.count) || 1, name: H.nonEmpty(raw.name) || '', status,
+    statusLabel: B.statusLabel(status), percent,
+    // Win32_Battery 的 71582788 秒是"未知"哨兵；超过 5 年的剩余时间也不当作有效读数。
+    estimatedRunTimeSec: runtime != null && runtime > 0 && runtime !== 71582788 && runtime < 5 * 365 * 24 * 3600 ? runtime : null,
+    designCapacityMilliwattHours: design, fullChargeCapacityMilliwattHours: full,
+    cycleCount: cycles, voltageMillivolts: numU16(raw.voltage),
+    onAc, charging, powerFlow: flow, activelyCharging: B.isActivelyCharging(flow, charging),
+    charged: B.isCharged(percent, onAc, charging),
+    capacityHealthPct: B.capacityHealth(full, design),
+    healthPct: B.healthPercent(null, full, design),
+    powerWatts: B.powerWatts(rate),
+  };
+}
 
 /** nvidia-smi CSV（noheader,nounits）→ GPU 列表；[N/A]、[Not Supported] 记 null。 */
 function parseGpuCsv(lines) {
@@ -153,7 +227,13 @@ function buildHealthData(raw) {
   const gpus = gpuTool && (g.code === 0 || g.code == null) ? parseGpuCsv(g.lines) : [];
   if (gpuTool && g.code != null && g.code !== 0) problems.push({ step: 'gpu', error: `nvidia-smi 退出码 ${g.code}`, limit: STEP_LIMITS.gpu });
 
-  return { data: { isAdmin, elevatedReliability: raw.elevatedReliability || null, disks, events, gpus, gpuTool }, problems, relFailed: [] };
+  const battery = buildBattery(raw.battery);
+  // 电池步骤整体失败已经由上面的 steps 循环记过；只有"步骤成功但 present 为空"才在这里补一条。
+  if (battery && battery.present === null && !(steps.get('battery') && !steps.get('battery').ok)) {
+    problems.push({ step: 'battery', error: battery.error || '电池状态未知', limit: STEP_LIMITS.battery });
+  }
+
+  return { data: { isAdmin, elevatedReliability: raw.elevatedReliability || null, disks, events, gpus, gpuTool, battery }, problems, relFailed: [] };
 }
 
 function applyReliability(disks, reliabilityArray) {
@@ -286,8 +366,11 @@ async function run(ctx) {
   }
   await fsp.unlink(absJson).catch(() => {});
   if (!data.gpuTool) ctx.addLimit('没有找到 nvidia-smi，跳过 GPU 状态（不是错误）');
-  ctx.progress(100, `物理盘 ${data.disks.length} 块，磁盘类事件 ${data.events ? data.events.errors + data.events.warnings : '未知'} 条，GPU ${data.gpus.length} 块`);
+  const batteryText = data.battery && data.battery.present === true
+    ? `电池 ${data.battery.percent == null ? '电量未知' : `${data.battery.percent}%`}`
+    : data.battery && data.battery.present === null ? '电池状态未知' : '未检测到电池';
+  ctx.progress(100, `物理盘 ${data.disks.length} 块，磁盘类事件 ${data.events ? data.events.errors + data.events.warnings : '未知'} 条，GPU ${data.gpus.length} 块，${batteryText}`);
   return data;
 }
 
-module.exports = { id: 'health', run, buildHealthData, applyReliability, readReliabilityFile, parseGpuCsv, PS_HEALTH, EVENT_PROVIDERS };
+module.exports = { id: 'health', run, buildHealthData, buildBattery, applyReliability, readReliabilityFile, parseGpuCsv, PS_HEALTH, EVENT_PROVIDERS };

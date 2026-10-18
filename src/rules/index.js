@@ -5,6 +5,8 @@
 const PG = require('./pathguard');
 const CR = require('./cleanRules');
 const AS = require('./assess');
+const AI = require('./aiData');
+const BAT = require('./battery');
 const U = require('../util');
 
 /** 通用否决项（与既有 staticCheck 的 hits 同形状）。只收录"任何机器上都不该整块搬走/删掉"的形态，
@@ -33,5 +35,6 @@ module.exports = {
   validateCatalog: CR.validate, byId: CR.byId,
   assess: AS.assess, assessAll: AS.assessAll,
   ruleVetoes,
+  AI, BAT,
 };
 

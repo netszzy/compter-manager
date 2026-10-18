@@ -151,6 +151,50 @@ test('缺失或失败的区块写「本次未采集」，不抛异常', () => {
   }
 });
 
+test('AI 数据治理小节与电池行：只读口径、旧版本/未确认版本/会话分开写', () => {
+  const s = sample();
+  s.sections.agents.data.ai = {
+    tools: [{ id: 'codex-home', tool: 'Codex', path: 'C:\\Users\\netsz\\.codex', exists: true, entries: 9, spaceTargetId: 'codex-home', spaceCoverage: 'full' }],
+    versions: {
+      roots: [
+        { id: 'codex-standalone', tool: 'Codex', root: 'C:\\Users\\netsz\\.codex\\packages\\standalone\\releases', exists: true,
+          pinVerified: true, current: '0.163.0-x', currentSource: 'current-link', oldCount: 3, oldBytes: 2 * U.GiB, oldLowerBound: false, oldUnknown: 0, versions: [{}, {}, {}] },
+        { id: 'claude-code', tool: 'Claude Code', root: 'C:\\Users\\netsz\\.local\\share\\claude\\versions', exists: true,
+          pinVerified: false, current: null, pinReason: 'launcher identity 未验证', oldCount: 0, oldBytes: null, versions: [{}] },
+      ],
+      oldCount: 3, oldBytes: 2 * U.GiB, oldLowerBound: false, oldUnknown: 0,
+      pinUnknown: [{ id: 'claude-code', tool: 'Claude Code', root: 'C:\\Users\\netsz\\.local\\share\\claude\\versions', reason: 'launcher identity 未验证' }],
+    },
+    sessions: {
+      claude: { root: 'C:\\Users\\netsz\\.claude\\projects', files: 20, bytes: 3 * U.GiB, staleFiles: 4, staleBytes: 2.5 * U.GiB, retentionDays: 90, truncated: false },
+      codex: { root: 'C:\\Users\\netsz\\.codex\\sessions', files: 12, bytes: 2 * U.GiB, staleFiles: 2, staleBytes: 1.5 * U.GiB, retentionDays: 120, complete: true },
+      opencode: { root: 'C:\\Users\\netsz\\.local\\share\\opencode', exists: true, dbBytes: 1000 },
+    },
+  };
+  s.sections.health.data.battery = {
+    present: true, name: 'Test Battery', percent: 100, statusLabel: '接交流电', healthPct: 83,
+    designCapacityMilliwattHours: 60000, fullChargeCapacityMilliwattHours: 50000, cycleCount: 320,
+    onAc: true, powerFlow: 'idle', powerWatts: null,
+  };
+  const md = R.renderMarkdown(s, config);
+  const ch3 = chapter(md, 2);
+  assert.match(ch3, /### 5\. AI 数据治理（只读）/);
+  assert.match(ch3, /旧版本合计 \*\*3\*\* 个/);
+  assert.match(ch3, /当前版本未确认，不判定旧版本/);
+  assert.match(ch3, /Claude Code \| .* \| 20 \| 3\.00 GiB \| 4 \| 2\.50 GiB \| 90 天 \| 完成/);
+  assert.match(ch3, /不读 JSONL\/SQLite 正文/);
+  const ch2 = chapter(md, 1);
+  assert.match(ch2, /\*\*电池：\*\* 电量 100%，接交流电，健康度约 83%/);
+  assert.match(ch2, /设计 60\.0 Wh／满充 50\.0 Wh/);
+
+  const t = JSON.parse(JSON.stringify(s));
+  t.sections.agents.data.ai.complete = false;
+  t.sections.agents.data.ai.versions.roots.push({ id: 'unchecked', tool: 'Unchecked', root: 'C:\\Users\\netsz\\.unchecked', exists: null, pinReason: 'time-budget', pinVerified: false, versions: [], oldCount: 0, oldBytes: null });
+  const md2 = R.renderMarkdown(t, config);
+  assert.match(chapter(md2, 2), /个版本根未完成检查/);
+  assert.match(chapter(md2, 2), /旧版本数量是未知，不是 0/);
+});
+
 test('交接说明：授权边界、本机基线、必须保留、空间候选与 A/B/C/D 下一步', () => {
   const s = sample();
   const h = R.renderHandoff(s, config);

@@ -1,5 +1,31 @@
 # 变更记录
 
+## 3.3.0（2026-10-18）
+
+对照 `E:\cc\Mole` 0.14.0 逆向成果包的 findings 04–14，把适用机制吸收进巡检台的只读边界。逐项取舍见 [docs/MOLE-3.3.md](docs/MOLE-3.3.md)。
+
+**AI 数据治理（只读，Agent 阶段新增子步骤）**
+
+- `src/rules/aiData.js`：21 个工具数据根（Codex / Claude Code / Claude / Cursor / ChatGPT / Gemini CLI / Antigravity / GitHub Copilot CLI / Ollama / opencode / Devin / LM Studio / Kimi / CodeBuddy / WorkBuddy）、5 个版本根（codex-standalone / codex-app-server / claude-code / devin / cursor-agent）、路径形状（Codex rollout/visualization、Claude transcript/companion、opencode 会话库、Agent worktree、Ollama manifest）、拒绝表（容器根、密钥存储、skills/dev/WindowsApps、`.claude.json`、`memory` 等）、`AIPathPolicy.Accepts` 顺序、版本比较/保留计划、启动脚本版本引用、留存口径（Codex 120 天，其他 90 天，可选 15/30/90/120）。
+- `src/collectors/aiData.js`：只读元数据采集。工具根只 `lstat`/`readdir`；版本根读 `current` 链接 / 启动脚本 / 运行进程，逐版本 `fsmeasure`；会话只统计文件数、大小、mtime，**不解析 JSONL、不打开 SQLite**。当前版本未确认（launcher identity 不读 PE 版本、启动脚本无版本引用、current 缺失）时 `oldCount=0` 并记 `ai-pin-unknown`；运行中版本强制保留；时间预算耗尽记下界/未知，不记 0。
+- 采集接线：`agents` 阶段在安装入口盘点后执行 AI 数据子步骤（进度 92→100）；`createContext` 新增 `sections`，AI 采集可读本轮 `processes.data.procs[].exePath` 判定运行中版本。`config.ai` 新增 `scanBudgetSec/versionKeep/retentionDays/sessionMaxFiles/sessionMaxDirs`。
+- 分析：`facts.ai`、`ai-old-versions`（旧版本，≥1 GiB 中风险）、`ai-pin-unknown`（当前版本未确认）、`ai-stale-sessions`（超龄会话，只读）、`ai-sessions-partial`（会话统计下界）、`ai-versions-partial`（版本根未检查，不能据此说没有旧版本）；`counts` 在 AI 数据存在时新增 `aiOldVersions/aiOldBytes/aiStaleFiles`；勿动清单新增「AI 工具版本根与当前版本」。旧版本与超龄会话**不进入** A/B/C 清理分级，也不产生动作。
+- 报告与界面：报告第三章新增「5. AI 数据治理（只读）」；Agent 页新增工具数据根、版本根/旧版本、会话文件三张表；旧巡检无该字段时显示「旧巡检没有该字段」。
+- 安全边界：README 明确 AI 数据只读元数据、不读会话正文、不执行工具；`tests/rules-ai-data.test.js` 6 例 + `tests/ai-data.test.js` 3 例钉住路径形状、拒绝表、版本比较/保留、运行中排除、未确认不判定与预算下界。
+
+**电池健康（只读）**
+
+- `src/rules/battery.js`：容量健康 `min(100, round(full*100/design))`、`HealthPercent = reported ?? capacityHealth`、功率流向（充电/空闲/放电/未知）、`IsActivelyCharging`/`IsCharged`、`powerWatts`、`batteryTime`、Win32_Battery 状态词、健康度/循环分级。
+- `health` 采集新增只读 PS 步骤：`Get-CimInstance Win32_Battery` + `root\wmi BatteryFullChargedCapacity/BatteryCycleCount/BatteryStatus`。`present=false` 是「没有电池」的事实；查询失败是 `present=null` + error/limit；`EstimatedRunTime=71582788`、UInt32 最大值与 `0 mW` 不当真实读数。
+- 分析：电池健康度 <60 高、<80 中；循环 ≥1000 低；未接电且 ≤20% 给低电量提示；电池信息读取失败记 info。无电池不产生发现。报告第二节与硬件健康页新增电池卡片/行。
+- `tests/rules-battery.test.js` 4 例 + `tests/health.test.js` 1 例（含哨兵与旧巡检无字段）。
+
+**文档与验证**
+
+- 新增 `docs/MOLE-3.3.md`（findings 04–14 逐项处置、未整合项与隐私边界）；`README.md`、`docs/CONTRACT.md`、`docs/WORKFLOW.md` 同步；版本 3.3.0。
+- `node --test "tests/*.test.js"`：285/285（3.2 的 267 + 新增 18），0 失败 0 跳过；全部 JS `node --check` 通过。
+- 真机端到端：`node src/cli.js scan --phases processes,agents` 在 `runs/20261018-214612` 生成 AI 数据（21 个工具根、17 个存在；Codex standalone 9 个版本、current 0.163.0、旧版本 7 个约 2.93 GiB；Claude 63 个会话文件、Codex 33 个 rollout，均无超龄；Cursor Agent 当前版本未确认，未判定旧版本）。
+
 ## 3.2.0（2026-10-18）
 
 按第一性原则做一次全量代码审阅（86 个受控文件、76 个代码文件送 `ocr delegate rule` 取规则组；工作区干净，`preview` 为空，故自建全量清单而非只看 diff），并落实其中确认的 48 项。审阅方法：`open-code-review` 委托模式，`ocr` 只做选文件与配规则，判断由 agent 完成；每条 critical/high 都用真实入口或生产数据复跑取证。四条怀疑经实测证伪，未改（见文末）。

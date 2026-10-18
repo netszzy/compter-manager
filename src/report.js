@@ -378,6 +378,24 @@ function healthPart(scan, a) {
       isNum(g.utilizationPct) ? String(g.utilizationPct) : '-', `${isNum(g.memoryUsedMiB) ? fmtInt(g.memoryUsedMiB) : '?'} / ${isNum(g.memoryTotalMiB) ? fmtInt(g.memoryTotalMiB) : '?'}`,
       isNum(g.powerW) ? fmtNum(g.powerW, 1) : '-'])), '');
   } else out.push(h.gpuTool ? 'GPU：nvidia-smi 没有返回数据。' : 'GPU：没有找到 nvidia-smi，已跳过。', '');
+  const bat = h.battery;
+  if (bat && bat.present === true) {
+    const bits = [];
+    if (isNum(bat.percent)) bits.push(`电量 ${fmtInt(bat.percent)}%`);
+    bits.push(bat.statusLabel || '状态未知');
+    if (isNum(bat.healthPct)) bits.push(`健康度约 ${fmtInt(bat.healthPct)}%`);
+    if (isNum(bat.designCapacityMilliwattHours) && isNum(bat.fullChargeCapacityMilliwattHours)) {
+      bits.push(`设计 ${fmtNum(bat.designCapacityMilliwattHours / 1000, 1)} Wh／满充 ${fmtNum(bat.fullChargeCapacityMilliwattHours / 1000, 1)} Wh`);
+    }
+    if (isNum(bat.cycleCount)) bits.push(`循环 ${fmtInt(bat.cycleCount)} 次`);
+    if (bat.powerFlow === 'charging' && isNum(bat.powerWatts)) bits.push(`充电 ${fmtNum(bat.powerWatts, 1)} W`);
+    else if (bat.powerFlow === 'discharging' && isNum(bat.powerWatts)) bits.push(`放电 ${fmtNum(bat.powerWatts, 1)} W`);
+    out.push(`**电池：** ${bits.join('，')}。`, '');
+  } else if (bat && bat.present === null) {
+    out.push(`**电池：** 本次未能读取（${esc(bat.error || '查询失败')}）；电池健康与充放电状态未知。`, '');
+  } else if (bat) {
+    out.push('**电池：** 未检测到电池（台式机常见）。', '');
+  }
   const fs = findingsOf(a, f => f.section === 'health' && f.severity !== 'info');
   if (fs.length) out.push(...fs.map(f => `- **${SEVERITY_LABEL[f.severity] || f.severity}**：${mdText(f.title)}。${mdText(f.detail)}`), '');
   for (const l of strs(S.sec && S.sec.limits)) out.push(`**边界：** ${mdText(l)}。`.replace(/。。$/, '。'));
@@ -386,6 +404,67 @@ function healthPart(scan, a) {
 }
 
 // ---------- 三、Agent 安装与实际入口 ----------
+
+const aiSize = b => (!isNum(b) ? '未知' : b < U.GiB ? `${fmtNum(U.toMiB(b))} MiB` : `${fmtNum(U.toGiB(b))} GiB`);
+
+function aiPart(ai) {
+  const out = ['### 5. AI 数据治理（只读）', ''];
+  if (!ai) {
+    out.push('本节未采集（旧巡检没有该字段，或 AI 数据采集失败）；缺项不代表没有 AI 旧版本或超龄会话。', '');
+    return out;
+  }
+  out.push('只统计工具数据根的存在性、版本目录与会话文件的时间/大小；不读 JSONL/SQLite 正文，不执行任何工具。版本根与旧版本语义取自 Mole 0.14.0 的 AIOldVersions/AIRetention 静态逆向。', '');
+  const tools = objs(ai.tools);
+  const found = tools.filter(t => t.exists === true);
+  out.push(`工具数据根：发现 **${fmtInt(found.length)}** / ${fmtInt(tools.length)} 个存在。`, '');
+  if (found.length) {
+    out.push(...table(['工具', '数据根', '顶层条目', '大小口径'], found.map(t => [
+      `${t.tool}${t.id ? `（${t.id}）` : ''}`, code(t.path),
+      isNum(t.entries) ? String(t.entries) : '未读',
+      t.spaceTargetId ? `空间页 ${t.spaceCoverage === 'full' ? '完整' : '部分'}测量（${t.spaceTargetId}）` : '本节不测大小',
+    ])), '');
+  }
+  const allRoots = objs(ai.versions && ai.versions.roots);
+  const roots = allRoots.filter(r => r.exists === true);
+  const incompleteRoots = allRoots.filter(r => r.exists === null);
+  if (roots.length) {
+    out.push('#### 版本根与旧版本', '');
+    out.push(...table(['工具', '版本根', '当前版本', '目录数', '旧版本', '旧版本大小', '判定'], roots.map(r => {
+      const verified = r.pinVerified === true;
+      const count = objs(r.versions).length;
+      return [
+        r.tool || r.id, code(r.root), count === 0 ? '—' : verified ? (r.current || '未确认') : '未确认',
+        String(count),
+        verified ? fmtInt(r.oldCount || 0) : '未判定',
+        verified ? (r.oldCount > 0 ? (r.oldBytes == null ? '未知' : `${r.oldLowerBound ? '至少 ' : '约 '}${aiSize(r.oldBytes)}`) : '—') : '—',
+        count === 0 ? '空版本根，无需判定' : verified ? (r.currentSource === 'running-process' ? '按运行进程判定' : 'current/pin 已确认') : '当前版本未确认，不判定旧版本',
+      ];
+    })), '');
+    if (objs(ai.versions && ai.versions.pinUnknown).length) {
+      out.push(`以下版本根的当前版本无法静态确认：${objs(ai.versions.pinUnknown).map(r => `${r.tool}（${r.reason || '缺少 pin'}）`).join('；')}。本工具不把它们的旧目录当成可清理项。`, '');
+    }
+  }
+  const s = ai.sessions || {};
+  const rows = [];
+  if (s.claude) rows.push(['Claude Code', code(s.claude.root), fmtInt(s.claude.files), aiSize(s.claude.bytes), fmtInt(s.claude.staleFiles), aiSize(s.claude.staleBytes), `${fmtInt(s.claude.retentionDays)} 天`, s.claude.truncated ? '未完成（下界）' : '完成']);
+  if (s.codex) rows.push(['Codex', code(s.codex.root), fmtInt(s.codex.files), aiSize(s.codex.bytes), fmtInt(s.codex.staleFiles), aiSize(s.codex.staleBytes), `${fmtInt(s.codex.retentionDays)} 天`, s.codex.complete === false ? '未完成（下界）' : '完成']);
+  if (rows.length) {
+    out.push('#### 会话文件（只读元数据）', '');
+    out.push(...table(['工具', '目录', '文件数', '合计大小', '超龄文件', '超龄大小', '保留期', '统计'], rows), '');
+  }
+  if (s.opencode && s.opencode.exists) {
+    out.push(`opencode 会话数据库：${code(s.opencode.root)}，主库 ${aiSize(s.opencode.dbBytes)}${isNum(s.opencode.walBytes) ? `，WAL ${aiSize(s.opencode.walBytes)}` : ''}；本工具不打开数据库。`, '');
+  }
+  const incompleteText = incompleteRoots.length
+    ? `另有 ${fmtInt(incompleteRoots.length)} 个版本根未完成检查（${incompleteRoots.map(r => `${r.tool}：${r.pinReason || '未检查'}`).join('；')}），这些根上的旧版本数量是未知，不是 0。`
+    : '';
+  out.push(ai.versions && ai.versions.oldCount > 0
+    ? `旧版本合计 **${fmtInt(ai.versions.oldCount)}** 个${ai.versions.oldBytes == null ? '，大小未知' : `，${ai.versions.oldLowerBound ? '至少 ' : '约 '}${aiSize(ai.versions.oldBytes)}`}。这是只读观察，不是删除授权；处理前还要确认 current/pin 与没有进程从这些目录运行。${incompleteText}`
+    : incompleteRoots.length
+      ? `在已检查的版本根里没有发现旧版本。${incompleteText}`
+      : '本次没有在已确认 current/pin 的版本根里发现旧版本。', '');
+  return out;
+}
 
 function cliRow(agent) {
   const res = objs(agent.resolutions);
@@ -476,6 +555,7 @@ function chAgents(scan, a) {
   const notFound = desk.filter(d => !d.found).map(d => d.name || d.id);
   if (notFound.length) out.push(`本次未发现：${notFound.join('、')}。`, '');
   out.push('部分产品通过启动器跳转到内部版本目录，**不应仅用启动器文件版本判断整个应用版本，也不应绕过原快捷方式启动内部程序**。', '');
+  out.push(...aiPart(ag.ai));
   return out;
 }
 

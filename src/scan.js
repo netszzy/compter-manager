@@ -174,7 +174,7 @@ async function runScan({ phases, onEvent = () => {}, signal, incremental = true,
     const systemMeasuredThisTick = !!(sys && !sys.reusedFrom && sys.status !== 'error' && sys.status !== 'skipped' && sys.data);
     const currentVolumes = systemMeasuredThisTick && Array.isArray(sys.data.volumes) ? sys.data.volumes : null;
     const ctx = U.createContext({ config, phase: p.id, onEvent, signal, previousScan: previous, incremental, currentVolumes,
-      systemMeasuredThisTick, elevatedReliability, scanId: scan.id });
+      systemMeasuredThisTick, elevatedReliability, scanId: scan.id, sections: scan.sections });
     const t0 = Date.now();
     let data = null, status = 'ok';
     try {

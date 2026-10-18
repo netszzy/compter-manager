@@ -4,7 +4,7 @@
 你在窗口里确认计划后才执行变更，并且隔离优先、可回滚、全程留痕。
 
 - 技术栈：Node 24 标准库 + PowerShell 7 + 系统自带 Edge（应用窗口模式）。零第三方依赖。
-- 版本 3.2.0（契约 schema 2；变更见 [CHANGELOG.md](CHANGELOG.md)）。
+- 版本 3.3.0（契约 schema 2；变更见 [CHANGELOG.md](CHANGELOG.md)）。3.3 新增只读 AI 数据治理（工具数据根、5 个版本根、旧版本与会话超龄元数据）与电池健康；语义与取舍见 [docs/MOLE-3.3.md](docs/MOLE-3.3.md)。
 - 流程说明：[docs/WORKFLOW.md](docs/WORKFLOW.md)；模块契约：[docs/CONTRACT.md](docs/CONTRACT.md)；源规格：[docs/source-report-2026-10-15.md](docs/source-report-2026-10-15.md)。
 
 ## 启动
@@ -73,6 +73,8 @@ node src/cli.js rules
 
 单个动作：`actions` 列出可用动作，`plan <动作> --params <JSON>` 只生成计划，`do <动作> --params <JSON> --confirm <短语>` 生成并执行，`history` 看执行记录，`rollback <执行ID> --confirm "回滚 <ID前6位>"` 回滚。
 
+AI 数据治理（3.3，只读，随 `agents` 阶段执行）：统计 21 个工具数据根、5 个版本根、旧版本与 Claude/Codex 会话文件的年龄和大小。只 `readdir`/`lstat`/读启动脚本，**不读 JSONL/SQLite 正文、不执行任何工具**。当前版本未确认（launcher identity 未读 PE 版本、启动脚本没有版本引用、current 链接缺失）时**不判定旧版本**；正在运行的版本即使目录看起来旧也保留。旧版本与超龄会话只作为只读发现，不提供批量删除入口。
+
 在本目录打开 Claude Code 时，还可以运行两个工作流：
 
 - `pc-audit`（`.claude/workflows/pc-audit.js`）：只读巡检，再从入口、数据风险、空间口径三个视角独立复核，最后交付中文报告与交接说明。
@@ -84,13 +86,16 @@ node src/cli.js rules
 |---|---|
 | 总览 | 一句话建议、关键指标、与上次相比的变化、先做的动作、高/中风险发现。低风险、提示和采集状态收在折叠里。完整结论仍在报告第一节 |
 | 下一步建议 | 先做的建议展开；暂缓项和勿动清单折叠。仅保留统一的一键修复入口 |
-| 系统与磁盘 … 硬件健康 | 页首是本节发现（高、中风险展开，其余折叠），下面才是明细、证据与覆盖限制 |
+| Agent 入口 | CLI 的全部 PATH 命中、包装器目标、版本与各份安装；桌面应用；管理工具；AI 数据治理（工具数据根、版本根/旧版本、会话文件超龄） |
+| 系统与磁盘 … 硬件健康 | 页首是本节发现（高、中风险展开，其余折叠），下面才是明细、证据与覆盖限制；硬件健康页在物理盘之后显示电池健康（有电池时） |
 | 执行记录 | 每次动作的计划快照、日志、核验结果，回滚与「观察后永久删除」入口 |
 | 报告与交接 | 中文巡检报告与可直接转交的交接说明，复制或导出到 `reports/` |
 
 ## 安全边界
 
 - 巡检严格只读：不安装、不删除、不改注册表/计划任务/服务/PATH、不改 Git 状态；Git 只允许白名单查询子命令并带 `--no-optional-locks`；不读凭据与会话数据库内容。进程枚举不请求 `Win32_Process.CommandLine`，因此**运行中进程的命令行不落盘**；但登录项、计划任务与快捷方式自身的命令（含参数）是巡检证据的一部分，会落 `runs/`，写入前按已知凭据形态脱敏——脱敏是黑名单式的，仍可能有残留，敏感启动项请自行核对。超时或取消时只强杀本工具自己派生的子进程树。可选可靠性计数必须通过新巡检的独立确认，使用仓库脚本和临时 JSON 文件。
+- AI 数据治理只读文件的**元数据**：`readdir`/`lstat`/读启动脚本（≤64KB），不解析 JSONL、不打开 SQLite、不执行 Agent 工具。旧版本与超龄会话只报告，不进入任何清理动作；当前版本无法静态确认时不判定旧版本。
+- 电池只读 `Win32_Battery` 与 `root\wmi` 的三个 `Battery*` 类；不退电、不改电源计划、不据此暂停任务。
 - 变更只能经「生成计划 → 逐字确认 → 服务端复核指纹 → 保护闸门 → 执行 → 核验」，文件与目录先同卷改名隔离，永久删除需单独确认。
 - 一键修复只批量执行可回滚的隔离与导出；卸载、安装、清理缓存、永久删除、改 PATH/注册表/服务在代码层固定为逐项确认，任何级别都不会自动执行。批量执行以「预演清单」为门票：命令行、窗口与 Claude 工作流都必须在执行前拿到 `--expect` 清单，缺省只能预演（`runFix` 单一收口，不在各入口重复判断）。
 - Claude 工作流 `pc-optimize` 默认只到预演为止；要真正执行，必须由你本人核对清单后把级别短语与该 `expect` 清单一起作为入参回传，工作流不再代填短语、也不再自行从预演拼清单。
@@ -100,10 +105,11 @@ node src/cli.js rules
 ## 目录
 
 ```
-config/audit.config.json   可调配置（Agent 列表、项目根、缓存目标、保护路径、阈值）
+config/audit.config.json   可调配置（Agent 列表、项目根、缓存目标、保护路径、阈值、AI 数据治理）
 src/schema.js              schema 1 内存迁移；不回写旧 runs
 src/incremental.js         卷静默 / TTL / configHash 复用谓词
-src/collectors/            七个只读采集器（含 health 硬件健康）+ fsmeasure（实际占用测量）
+src/collectors/            七个只读采集器（含 health 硬件健康与 AI 数据元数据 aiData）+ fsmeasure（实际占用测量）
+src/rules/                 只读规则层：pathguard/cleanRules/assess、diskPolicy、knownItems、presence、aiData、battery
 src/elevated.js            单一只读 UAC 路径（仅 reliability.ps1）
 src/analysis.js            发现、分级、下一步建议
 src/report.js              报告与交接说明
@@ -111,6 +117,7 @@ src/actions/               动作目录、计划/执行/回滚生命周期、保
 src/autofix.js             一键修复：级别、挑选、执行后复扫与自愈回滚、修复报告
 src/history.js             runs/history.jsonl 历史趋势
 src/server.js  web/        本地服务与窗口前端
+docs/MOLE-3.3.md           Mole 0.14.0 findings 04–14 的整合台账与取舍
 runs/  logs/  reports/     巡检产物、执行日志、导出（运行时生成）
 tests/                     node --test "tests/*.test.js"
 ```
