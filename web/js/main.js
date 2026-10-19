@@ -10,6 +10,7 @@ import {
 import { ELEVATED_RELIABILITY_CONFIRM, rollbackPhrase } from '../shared/phrases.js';
 import { TREND_METRICS } from '../shared/metrics.js';
 import { SECTION_TITLES } from '../shared/sections.js';
+import { executedSinceScan, actionKey } from '../shared/executions.js';
 import { createHealthView } from './views/health.js';
 import { createOverviewView } from './views/overview.js';
 import { createNextView } from './views/next.js';
@@ -140,6 +141,14 @@ import { createReportView } from './views/report.js';
   const dat = name => (sec(name) && sec(name).data) || null;
   const analysis = () => (S.scan && S.scan.analysis && !S.scan.analysis.error ? S.scan.analysis : null);
   const isLatest = () => S.viewingId && S.viewingId === S.latestId;
+  // 本巡检之后成功执行过的动作：用于在建议里标「已执行」，避免修完仍看起来像待办。
+  // 打开窗口/设置不是修复，不进摘要。
+  const executionsForScan = () => {
+    if (!isLatest()) return new Map();
+    const all = executedSinceScan(S.history, S.scan);
+    for (const [key, v] of all) if (/^(launch|open)\./.test(String((v.record && v.record.actionId) || ''))) all.delete(key);
+    return all;
+  };
 
   // ---------- 提示 ----------
 
@@ -1153,7 +1162,7 @@ import { createReportView } from './views/report.js';
   // 视图实例（Phase 5：web/js/views/*.js）
   const { viewHealth } = createHealthView({ chip, dat, drawerBusy, empty, fmtNum, fmtTime, h, isLatest, kv, render, requestElevatedReliability, sectionBrief, sectionHead, sectionMeta, table });
   const { viewOverview } = createOverviewView({ I, ROUTES, S, SEV_ORDER, analysis, callout, chip, dat, empty, fmtBytes, fmtDur, fmtNum, fmtPct, freshnessChip, h, icon, render, sec, sectionHead, sectionStatusChip, sevChip, table, totalText, trendPanel });
-  const { viewNext } = createNextView({ I, RISK_LABEL, S, actionButtonLabel, analysis, callout, chip, empty, fixPanel, h, isLatest, startAction });
+  const { viewNext } = createNextView({ I, RISK_LABEL, S, actionButtonLabel, analysis, callout, chip, empty, executionsForScan, executionKey: actionKey, fixPanel, fmtTime, h, isLatest, startAction });
   const { viewSystem } = createSystemView({ I, callout, dat, fmtBytes, fmtNum, fmtPct, fmtTime, h, kv, meter, render, sectionBrief, sectionHead, sectionMeta, table });
   const { viewDevenv } = createDevenvView({ callout, chip, dat, h, kv, pathText, render, sectionBrief, sectionHead, sectionMeta, table });
   const { viewAgents } = createAgentsView({ agentStatusChip, chip, dat, drawerBusy, fmtBytes, fmtNum, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table });

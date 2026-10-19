@@ -44,7 +44,8 @@
 - 数据完整性：schema 1 迁移的 skipped/error 区块标为 `unknown`；AI 超龄会话在统计缺失/有拒绝项时给下界或 `null`（新增 `counts.aiStaleLowerBound`），会话完整性计入 denied 与 opencode；Git status 失败的仓库单列 `summary.unchecked`，结论不再说“全部干净”；勿动名单按脱敏前的原始启动项文本匹配；报告 B 级合计与 AI 旧版本 `ai.quarantine-old` 对齐。
 - 未知值：system/health 的缺失或非法容量、可用空间、内存容量保留为 `null`，不再折成 0。
 - 计划与防护：变更型动作的空确认短语拒绝生成计划；计划以盘上文件为准，另一进程消费后内存缓存不得复活；`listRuns` 只认规范编号并核对 summary 自述 id，损坏的最新巡检回退到更早的有效巡检；缓存容器守卫拒绝四个缓存根本身，回收站只认卷根下四段式 `$R/$I<id>`；包装器只读前 64 KiB。
-- 验证：`node --test "tests/*.test.js"`（341 例）、`npm run golden -- check`（37/37，基线已按 schema 1 skipped 区块的 `unknown` 口径更新）、`npm run smoke`（空/带数据）、真实全量巡检 + 增量巡检（路径时间戳命中后部分目标复用，UV 等活跃目录按变化重测）。
+- 下一步建议：本巡检之后成功执行且未回滚的动作标为「已执行（执行 ID）」，页首给一条最近执行摘要（打开窗口/设置不算修复）；执行导出或隔离后不再看起来像完全没处理。冒烟 `--with-data` 同时复制执行记录，并断言「已执行」标记真实渲染。
+- 验证：`node --test "tests/*.test.js"`（344 例）、`npm run golden -- check`（37/37，基线已按 schema 1 skipped 区块的 `unknown` 口径更新）、`npm run smoke`（空/带数据）、真实全量巡检 + 增量巡检（路径时间戳命中后部分目标复用，UV 等活跃目录按变化重测）。
 
 **契约形状测试**
 

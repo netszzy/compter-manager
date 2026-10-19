@@ -9,6 +9,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const os = require('os');
 const path = require('path');
+const { executedSinceScan } = require('../web/shared/executions.js');
 
 const ROOT = path.resolve(__dirname, '..');
 const TMP = path.join(ROOT, '.tmp', 'smoke');
@@ -42,8 +43,9 @@ async function main() {
   const profile = path.join(TMP, `edge-${stamp}`);
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(profile, { recursive: true });
-  // --with-data：把最近一次真实巡检复制进临时数据目录，用来覆盖"有数据"的视图分支
-  // （空数据只验证空状态；带数据的渲染路径完全不同）。只读源目录，不改 runs/。
+  // --with-data：把最近一次真实巡检与执行记录复制进临时数据目录，用来覆盖"有数据"的视图分支
+  // （空数据只验证空状态；带数据的渲染路径完全不同）。只读源目录，不改 runs/logs。
+  let expectExecuted = false;
   if (process.argv.includes('--with-data')) {
     const srcRuns = path.join(ROOT, 'runs');
     const latest = fs.existsSync(srcRuns)
@@ -53,6 +55,26 @@ async function main() {
     fs.mkdirSync(path.join(dataDir, 'runs'), { recursive: true });
     fs.cpSync(path.join(srcRuns, latest), path.join(dataDir, 'runs', latest), { recursive: true });
     console.log(`已复制巡检 ${latest} 到临时数据目录`);
+    // 执行记录也复制：否则“已执行”标记与执行记录页只能用空数据验证。
+    const srcActions = path.join(ROOT, 'logs', 'actions');
+    const dstActions = path.join(dataDir, 'logs', 'actions');
+    const records = [];
+    if (fs.existsSync(srcActions)) {
+      fs.mkdirSync(dstActions, { recursive: true });
+      for (const n of fs.readdirSync(srcActions)) {
+        if (!/^[0-9a-f]{16}\.json$/.test(n)) continue;
+        const text = fs.readFileSync(path.join(srcActions, n), 'utf8');
+        try { records.push(JSON.parse(text)); } catch { continue; }
+        fs.writeFileSync(path.join(dstActions, n), text);
+      }
+    }
+    if (records.length) console.log(`已复制 ${records.length} 条执行记录到临时数据目录`);
+    try {
+      const scan = JSON.parse(fs.readFileSync(path.join(dataDir, 'runs', latest, 'scan.json'), 'utf8'));
+      // 与界面同口径：打开窗口/设置不算“已执行”的修复动作。
+      expectExecuted = [...executedSinceScan(records, scan).values()]
+        .some(x => !/^(launch|open)\./.test(String((x.record && x.record.actionId) || '')));
+    } catch { /* 巡检读不出时不做该断言 */ }
   }
 
   const server = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), '--port', String(PORT)], {
@@ -126,6 +148,7 @@ async function main() {
             danger: danger ? danger.textContent.slice(0, 160) : null,
             title: (document.querySelector('#viewTitle') || {}).textContent || null,
             bg: getComputedStyle(document.body).backgroundColor,
+            executed: view ? [...view.querySelectorAll('.chip.ok')].some(x => /^已执行/.test(x.textContent.trim())) : false,
           });
         })()`,
         returnByValue: true,
@@ -134,6 +157,7 @@ async function main() {
       results.push(info);
       if (info.danger) errors.push(`路由 ${route} 渲染出错：${info.danger}`);
       if (!(info.len > 4)) errors.push(`路由 ${route} 内容为空（${info.len} 字符）`);
+      if (route === 'next' && expectExecuted && !info.executed) errors.push('下一步建议没有标出本巡检之后已执行的动作');
       // @import 的样式表不出现在 document.styleSheets 里，用 body 背景色判断 CSS 是否真的生效
       if (!info.bg || /rgba\(0, 0, 0, 0\)|transparent/.test(info.bg)) errors.push(`样式未生效（body 背景 ${info.bg}）`);
     }
