@@ -15,6 +15,8 @@ function chGit(scan, a) {
   const n = (v, fb) => (isNum(v) ? v : fb);
   const total = n(sum.total, repos.length);
   const dirty = n(sum.dirty, repos.filter(r => r.dirty).length);
+  const unchecked = n(sum.unchecked, repos.filter(r => r.dirty == null).length);
+  const clean = n(sum.clean, Math.max(0, total - dirty - unchecked));
 
   out.push('### 1. 仓库情况', '');
   const roots = objs(g.roots);
@@ -33,7 +35,8 @@ function chGit(scan, a) {
     out.push(`- 明细中 ${bits.join('，') || '没有逐条列出的改动类型'}${hiddenDirty ? `；另有 ${fmtInt(hiddenDirty)} 个只在汇总里，类型未知` : ''}`);
   }
   if (shape.untrackedOnly.length) out.push('- 只有未跟踪条目的副本同样默认保护，不能据此清理');
-  out.push(`- **${fmtInt(n(sum.clean, total - dirty))} 个干净**`);
+  if (unchecked > 0) out.push(`- **${fmtInt(unchecked)} 个状态未知（git status 失败，既不算干净也不算有改动）**`);
+  out.push(`- **${fmtInt(clean)} 个干净**`);
   const conflicts = n(sum.conflicts, 0);
   out.push(conflicts > 0 ? `- **${fmtInt(conflicts)} 个存在未合并冲突**` : '- 未发现 Git 报告的未合并冲突条目');
   out.push('', '「未跟踪条目」采用 Git normal 模式，目录可能计为一个条目，**不是逐文件总数**。', '');

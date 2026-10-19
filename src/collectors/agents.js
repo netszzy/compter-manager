@@ -274,6 +274,17 @@ async function collect(d) {
   // 2. 每个 PATH 目录只列一次
   const listing = new Map();
   await Promise.all(pathDirs.map(pd => limitFs(async () => {
+    if (!/^[A-Za-z]:\\/.test(pd.dir)) {
+      pd.exists = false;
+      ctx.addLimit(`PATH 目录不是本地盘符路径，未访问：${pd.dir}`);
+      return;
+    }
+    const rp = await L.pathHasReparse(pd.dir);
+    if (rp.reparse) {
+      pd.exists = false;
+      ctx.addLimit(`PATH 目录是重解析点，未跟随：${pd.dir}（${rp.at}）`);
+      return;
+    }
     try { pd.exists = (await fsp.stat(pd.dir)).isDirectory(); } catch { pd.exists = false; }
     if (!pd.exists) return;
     try { listing.set(pd.index, await fsp.readdir(pd.dir)); } catch (e) {

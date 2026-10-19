@@ -1,6 +1,6 @@
 # 标准工作流程：Windows 多 Agent 本机巡检与安全治理
 
-本流程由 2026-10-15 的人工只读巡检（`docs/source-report-2026-10-15.md`）固化而来。
+本流程由 2026-10-15 的人工只读巡检（`docs/history/source-report-2026-10-15.md`）固化而来。
 工具（窗口 / CLI）把每一步都做成可复现的代码；人只在「确认计划」这一个闸门上做决定。
 
 **本质约束**：巡检零副作用；任何变更都必须经过「只读重查现场 → 列出确切对象与回滚 → 用户逐字确认 → 隔离优先 → 执行后核验」这条链，
@@ -35,7 +35,7 @@
 运行方式：窗口右上角「重新巡检」和 CLI `node src/cli.js scan` 默认增量；`node src/cli.js scan --full` 完整重测。E: 静默、C: 活动时沿用 E: 长尾、重测 C: 快目标与 Codex 根，常见整次约 1 分钟；E: 不静默仍可能约 9–10 分钟，另有最多 30 秒占用检查。`--phases space` 未实采 system 时不跳过。`pc-audit` 工作流使用 `scan --full --trigger pc-audit`。
 产物：`runs/<id>/scan.json` schema 2、`report.md`、`handoff.md`（保留最近 20 次）；旧 schema 1 只在读取时迁移到内存，不回写。每次巡检另向 `runs/history.jsonl` 追加 schema 2 指标行，`node src/cli.js trend` 查看历史差值；达到阈值的变化同时成为 `trend-*` 发现。
 
-## 第二段：分析分级（`src/analysis.js`）
+## 第二段：分析分级（`src/analysis/`）
 
 - **发现**按 高/中/低/提示 排序：数据风险（有改动的仓库与附加 Worktree、冲突）> 入口问题（失效包装器、多份安装、`code` 指向其他 IDE）> 空间 > 工具与覆盖限制。有改动的仓库在明细里再分成「有已跟踪改动」和「只有未跟踪条目」；后者同样默认保护，不能据此清理。
 - 3.3 追加：AI 数据（`ai-old-versions`/`ai-pin-unknown`/`ai-stale-sessions`）与电池（`battery-health`/`battery-low`）只在发现层表达；旧版本与超龄会话**不进入** A/B/C 清理分级，也不产生动作。
@@ -77,7 +77,7 @@
 
 ## 第五段：落地优化（分级一键修复）
 
-巡检之后要真正动手时，统一使用分级**一键修复**（`src/autofix.js`，级别表见 [PLAYBOOK.md](PLAYBOOK.md)）：
+巡检之后要真正动手时，统一使用分级**一键修复**（`src/autofix.js`，级别表见 [docs/CONTRACT.md](CONTRACT.md) 第 6.1 节；3.x 的历史说明见 [docs/history/PLAYBOOK-3.x.md](history/PLAYBOOK-3.x.md)）：
 
 1. `node src/cli.js fix --level safe --dry-run`（或 `--level standard`）只读预演：列出每项的级别、风险、对象和回滚方式。
 2. 窗口「下一步建议 → 一键修复」或命令行 `--confirm <级别短语> --expect '<预演清单>'` 执行；只执行预演里出现过的项目。窗口不再有独立优化预案面板。

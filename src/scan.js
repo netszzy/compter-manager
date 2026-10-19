@@ -30,6 +30,9 @@ function summarize(scan) {
   };
 }
 
+/** 只有成功读取且未被取消的巡检才能作为未选阶段的复用基线。 */
+const usablePrevious = scan => (scan && !scan.loadError && scan.aborted !== true ? scan : null);
+
 // 巡检存储（listRuns/loadScan/latestScan/pruneRuns/referencedRunIds）已迁到 src/runs.js；
 // 这里保留同名 re-export，调用方（cli/server/autofix/回放脚本）路径不变。
 
@@ -50,7 +53,7 @@ async function runScan({ phases, onEvent = () => {}, signal, incremental = true,
   }
   const config = U.loadConfig();
   const loadedPrevious = await runs.latestScan();
-  const previous = loadedPrevious && !loadedPrevious.loadError ? loadedPrevious : null;
+  const previous = usablePrevious(loadedPrevious);
   // 阶段白名单在这里也要判一次：手误写成 sysem 时，旧实现会让每个区块都走「沿用上次」，
   // 产出一条全部 reused 的伪巡检还写进历史。宁可当场报错，不产出看起来像实测的东西。
   const known = new Set(PHASES.map(p => p.id));
@@ -158,7 +161,7 @@ async function runScan({ phases, onEvent = () => {}, signal, incremental = true,
 }
 
 module.exports = {
-  PHASES, ELEVATED_CONFIRM, runScan, summarize,
+  PHASES, ELEVATED_CONFIRM, runScan, summarize, usablePrevious,
   listRuns: runs.listRuns, loadScan: runs.loadScan, latestScan: runs.latestScan,
   pruneRuns: runs.pruneRuns, referencedRunIds: runs.referencedRunIds,
 };

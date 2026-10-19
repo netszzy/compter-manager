@@ -219,8 +219,12 @@ async function handleApi(req, res, url) {
     const conflict = busyConflict(true);
     if (conflict) return fail(res, 409, conflict);
     const valid = new Set(scanner.PHASES.map(x => x.id));
-    const phases = Array.isArray(body.phases) ? body.phases.filter(x => valid.has(x)) : [];
-    if (elevatedReliability && Array.isArray(body.phases) && body.phases.length && !phases.includes('health')) {
+    if (body.phases != null && !Array.isArray(body.phases)) return fail(res, 400, 'phases 必须是阶段 id 数组');
+    const requested = Array.isArray(body.phases) ? [...new Set(body.phases)] : [];
+    const unknown = requested.filter(x => !valid.has(x));
+    if (unknown.length) return fail(res, 400, `不支持的巡检阶段：${unknown.join('、')}；可用：${[...valid].join(', ')}`);
+    const phases = requested;
+    if (elevatedReliability && requested.length && !phases.includes('health')) {
       return fail(res, 400, '一次性可靠性采集需要把 health 包含在本次巡检阶段中');
     }
     const job = createJob('scan', phases.length && phases.length < valid.size ? `局部巡检（${phases.length} 个阶段）` : '完整只读巡检');
@@ -259,6 +263,7 @@ async function handleApi(req, res, url) {
   if (req.method === 'POST' && (r = m(/^\/api\/jobs\/(\d+)\/cancel$/))) {
     const job = jobs.get(r[1]);
     if (!job) return fail(res, 404, '任务不存在');
+    if (job.status !== 'running') return fail(res, 400, '任务已结束，不能取消');
     if (job.kind !== 'scan') return fail(res, 400, '变更型动作开始后不支持中途取消，以免留下半完成状态');
     job.controller.abort();
     pushLine(job, '已请求取消，当前阶段结束后停止。');

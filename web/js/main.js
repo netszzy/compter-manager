@@ -104,7 +104,9 @@ import { createReportView } from './views/report.js';
       init.headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(opts.body || {});
     }
-    const res = await fetch(path, init);
+    const res = await fetch(path, init).catch(() => {
+      throw new Error('无法连接本地服务，请确认巡检台仍在运行。');
+    });
     const type = res.headers.get('content-type') || '';
     const data = type.includes('json') ? await res.json() : await res.text();
     if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
@@ -471,6 +473,7 @@ import { createReportView } from './views/report.js';
       const chips = [
         metaChip('巡检', S.scan.id),
         metaChip('时间', fmtTime(S.scan.startedAt)),
+        S.scan.aborted ? metaChip('状态', '已取消', 'danger') : null,
         metaChip('耗时', fmtDur(S.scan.durationMs)),
         metaChip('阶段', `${okCount}/${sections.length}`, okCount === sections.length ? 'ok' : 'warn'),
         reused ? metaChip('沿用', `${reused} 个阶段含旧数据`, 'warn') : null,
@@ -499,7 +502,8 @@ import { createReportView } from './views/report.js';
     const runs = (S.state && S.state.runs) || [];
     if (!runs.length) sel.append(h('option', { value: '' }, '暂无记录'));
     for (const r of runs) {
-      sel.append(h('option', { value: r.id, selected: r.id === S.viewingId }, `${r.id}${r.id === S.latestId ? '（最新）' : ''}`));
+      const marks = [r.id === S.latestId ? '最新' : null, r.aborted ? '已取消' : null].filter(Boolean).join('，');
+      sel.append(h('option', { value: r.id, selected: r.id === S.viewingId }, `${r.id}${marks ? `（${marks}）` : ''}`));
     }
   }
 
@@ -1156,7 +1160,7 @@ import { createReportView } from './views/report.js';
   const { viewProcesses } = createProcessesView({ I, S, TASK_STATE_LABEL, analysis, callout, chip, dat, drawerBusy, fmtBytes, fmtPct, fmtTime, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table });
   const { viewGit } = createGitView({ S, callout, chip, dat, fmtBytes, fmtNum, h, kv, pathText, render, sectionBrief, sectionHead, sectionMeta, table });
   const { viewSpace } = createSpaceView({ FRESHNESS_LABEL, analysis, callout, chip, completenessChip, dat, fmtBytes, fmtNum, fmtTime, freshnessChip, h, itemBytes, kv, measureView, pathText, render, safeHttpUrl, sectionBrief, sectionHead, sectionMeta, table, totalText });
-  const { viewHistory } = createHistoryView({ S, api, callout, checkList, chip, empty, fmtTime, h, kv, render, showRollback, startAction, statusChip, table });
+  const { viewHistory } = createHistoryView({ S, api, callout, checkList, chip, empty, fmtTime, h, isLatest, kv, render, showRollback, startAction, statusChip, table });
   const { viewReport } = createReportView({ I, S, api, callout, empty, h, icon, isLatest, render, renderMd, startAction, toast });
 
   const VIEWS = {

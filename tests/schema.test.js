@@ -32,8 +32,15 @@ test('schema 1 只读迁移到内存 schema 2，旧空间缺口阻止增量复�
   assert.equal(migrated.sections.system.freshness, 'measured');
   assert.equal(migrated.sections.git.freshness, 'user-reuse');
   assert.deepEqual(migrated.sections.health, {
-    status: 'skipped', data: null, evidence: [], errors: [], limits: ['schema 1 无 health'], freshness: 'measured',
+    status: 'skipped', data: null, evidence: [], errors: [], limits: ['schema 1 无 health'], freshness: 'unknown',
   });
+  // 迁移出来的 skipped/error 区块没有本次实测，不能标成 measured。
+  const withBad = JSON.parse(fs.readFileSync(fixture, 'utf8'));
+  withBad.sections.broken = { status: 'error', data: null, evidence: [], limits: [], errors: [] };
+  withBad.sections.omitted = { status: 'skipped', data: null, evidence: [], limits: [], errors: [] };
+  const m2 = S.migrateScan(withBad);
+  assert.equal(m2.sections.broken.freshness, 'unknown');
+  assert.equal(m2.sections.omitted.freshness, 'unknown');
   assert.equal(migrated.sections.space.data.configHash, null);
   assert.equal(migrated.sections.space.data.buildDiscovery, null);
   assert.equal(migrated.sections.space.data.targets[0].measuredAt, undefined);

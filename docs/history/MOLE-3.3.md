@@ -1,6 +1,6 @@
 # Mole 0.14.0 新成果整合台账（compter_manager 3.3）
 
-> 3.4 追加：旧版本已可由 `ai.quarantine-old` 逐根隔离，进程结束见 `docs/MOLE-3.4-repair.md`。本文保留 3.3 当时的「只读」取舍。
+> 3.4 追加：旧版本已可由 `ai.quarantine-old` 逐根隔离，进程结束见 `docs/history/MOLE-3.4-repair.md`。本文保留 3.3 当时的「只读」取舍。
 
 本文件记录 2026-10-18 对 `E:\cc\Mole` 成果包 **findings 04–14** 的逐项对照与取舍。
 目标不是把对方的界面或规则表搬过来，而是把**可复用的机制语义**落进本项目的只读边界里。

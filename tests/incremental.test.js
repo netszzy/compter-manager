@@ -12,10 +12,20 @@ const occupancy = require('../src/probes/occupancy');
 const now = Date.parse('2026-10-18T04:00:00.000Z');
 const GiB = U.GiB;
 const measuredAt = new Date(now - 60_000).toISOString();
+// 复用判定会 lstat 目标路径：夹具必须用真实目录，否则「路径不存在」会被正确判为不可复用。
+const LIVE = path.join(U.DIRS.tmp, `incremental-live-${process.pid}-${U.randomId(3)}`);
+const BUILD_ROOT = path.join(LIVE, 'build');
+fs.mkdirSync(BUILD_ROOT, { recursive: true });
+test.after(() => fs.rmSync(LIVE, { recursive: true, force: true }));
+const liveLetter = I.volumeLetterOf(LIVE) || 'C:';
+const systemLetter = (() => {
+  const m = /^([A-Za-z]):/.exec(process.env.SystemRoot || 'C:\\Windows');
+  return m ? `${m[1].toUpperCase()}:` : 'C:';
+})();
 const configFor = () => ({
-  spaceTargets: [{ id: 'store', name: 'Store', path: 'E:\\cache', timeBudgetSec: 300 }],
+  spaceTargets: [{ id: 'store', name: 'Store', path: LIVE, timeBudgetSec: 300 }],
   spaceDefaults: { concurrency: 4, timeBudgetSec: 30 },
-  buildScan: { roots: ['E:\\build'], depth: 5, timeBudgetSec: 240, kinds: [] },
+  buildScan: { roots: [BUILD_ROOT], depth: 5, timeBudgetSec: 240, kinds: [] },
   codexStandalone: null,
   discoverySkipDirs: ['node_modules'],
   thresholds: {
@@ -25,18 +35,19 @@ const configFor = () => ({
 });
 
 function scanFor(config, overrides = {}) {
+  const targetPath = config.spaceTargets[0].path;
+  const buildRoot = config.buildScan && (config.buildScan.roots || [])[0];
   const spaceData = {
     configHash: U.hash(U.stableStringify(I.spaceConfigSubset(config))),
-    targets: [{ id: 'store', path: 'E:\\cache', measuredAt, complete: true, denied: 0, allocatedBytes: 100, truncatedReason: null }],
+    targets: [{ id: 'store', path: targetPath, exists: true, measuredAt, complete: true, denied: 0, allocatedBytes: 100, truncatedReason: null }],
     buildDirs: [],
-    buildDiscovery: { roots: [{ configRoot: 'E:\\build', path: 'E:\\build', letter: 'E:', exists: true,
+    buildDiscovery: buildRoot ? { roots: [{ configRoot: buildRoot, path: buildRoot, letter: I.volumeLetterOf(buildRoot), exists: true,
       truncated: false, dirsVisited: 2, denied: 0, candidateCount: 1, measuredAt,
-      freshness: 'measured', candidates: [], summaries: [] }] },
+      freshness: 'measured', candidates: [], summaries: [] }] } : null,
   };
-  const volumes = [
-    { letter: 'E:', freeBytes: 100 * GiB, sizeBytes: 500 * GiB },
-    { letter: 'C:', freeBytes: 100 * GiB, sizeBytes: 250 * GiB },
-  ];
+  const volumes = [...new Set([liveLetter, systemLetter])].map(letter => ({
+    letter, freeBytes: 100 * GiB, sizeBytes: 500 * GiB,
+  }));
   return {
     id: '20261018-035900',
     sections: {
@@ -74,10 +85,10 @@ test('target 复用要求增量开关、当 tick 实测 system、有效 configHa
   assert.equal(I.shouldReuseSpaceTarget(config.spaceTargets[0], { ...opts, currentVolumes: null }).reason, 'system-not-measured');
   assert.equal(I.shouldReuseSpaceTarget(config.spaceTargets[0], { ...opts, previousScan: { sections: {} } }).reason, 'previous-space-unavailable');
   assert.equal(I.shouldReuseSpaceTarget(config.spaceTargets[0], { ...opts, previousScan: scanFor(config, { space: { configHash: null } }) }).reason, 'config-changed');
-  const e = opts.currentVolumes.find(v => v.letter === 'E:');
-  assert.equal(I.shouldReuseSpaceTarget(config.spaceTargets[0], { ...opts, currentVolumes: opts.currentVolumes.map(v => v.letter === 'E:' ? { ...e, freeBytes: e.freeBytes - 0.49 * GiB } : v) }).ok, true);
-  assert.equal(I.shouldReuseSpaceTarget(config.spaceTargets[0], { ...opts, currentVolumes: opts.currentVolumes.map(v => v.letter === 'E:' ? { ...e, freeBytes: e.freeBytes - 0.5 * GiB } : v) }).reason, 'volume-changed');
-  assert.equal(I.shouldReuseSpaceTarget(config.spaceTargets[0], { ...opts, currentVolumes: opts.currentVolumes.map(v => v.letter === 'E:' ? { ...e, freeBytes: null } : v) }).reason, 'unknown-free-bytes');
+  const e = opts.currentVolumes.find(v => v.letter === liveLetter);
+  assert.equal(I.shouldReuseSpaceTarget(config.spaceTargets[0], { ...opts, currentVolumes: opts.currentVolumes.map(v => v.letter === liveLetter ? { ...e, freeBytes: e.freeBytes - 0.49 * GiB } : v) }).ok, true);
+  assert.equal(I.shouldReuseSpaceTarget(config.spaceTargets[0], { ...opts, currentVolumes: opts.currentVolumes.map(v => v.letter === liveLetter ? { ...e, freeBytes: e.freeBytes - 0.5 * GiB } : v) }).reason, 'volume-changed');
+  assert.equal(I.shouldReuseSpaceTarget(config.spaceTargets[0], { ...opts, currentVolumes: opts.currentVolumes.map(v => v.letter === liveLetter ? { ...e, freeBytes: null } : v) }).reason, 'unknown-free-bytes');
 });
 
 test('完整测量与 time-budget 下界可复用；权限未知、deny、缺时戳和过期结果不可复用', () => {
@@ -85,7 +96,7 @@ test('完整测量与 time-budget 下界可复用；权限未知、deny、缺时
   const previous = scanFor(config);
   const opts = optionsFor(config, previous);
   const target = config.spaceTargets[0];
-  const lower = scanFor(config, { space: { targets: [{ id: 'store', path: target.path, measuredAt, complete: false,
+  const lower = scanFor(config, { space: { targets: [{ id: 'store', path: target.path, exists: true, measuredAt, complete: false,
     denied: 0, allocatedBytes: 22, truncatedReason: 'time-budget' }] } });
   assert.equal(I.shouldReuseSpaceTarget(target, optionsFor(config, lower)).lowerBound, true);
   for (const change of [
@@ -94,11 +105,59 @@ test('完整测量与 time-budget 下界可复用；权限未知、deny、缺时
     { complete: true, denied: 0, allocatedBytes: 1, measuredAt: undefined },
     { complete: true, denied: 0, allocatedBytes: 1, measuredAt: new Date(now - 7 * 3600e3).toISOString() },
   ]) {
-    const s = scanFor(config, { space: { targets: [{ id: 'store', path: target.path, measuredAt, complete: true, denied: 0,
+    const s = scanFor(config, { space: { targets: [{ id: 'store', path: target.path, exists: true, measuredAt, complete: true, denied: 0,
       allocatedBytes: 1, truncatedReason: null, ...change }] } });
     assert.equal(I.shouldReuseSpaceTarget(target, optionsFor(config, s)).ok, false);
   }
   assert.equal(I.shouldReuseSpaceTarget(target, { ...opts, config: { ...config, spaceTargets: [{ ...target, path: 'E:\\other' }] } }).reason, 'config-changed');
+});
+
+test('上次测量后目标消失、被替换成链接或记录为不存在时拒绝复用', async t => {
+  const config = configFor();
+  // 目标从未存在
+  const missing = path.join(LIVE, 'never-exists');
+  const cfgMissing = { ...config, spaceTargets: [{ ...config.spaceTargets[0], path: missing }] };
+  assert.equal(I.shouldReuseSpaceTarget(cfgMissing.spaceTargets[0], optionsFor(cfgMissing, scanFor(cfgMissing))).reason, 'target-missing');
+  // 上次记录存在、现在已删除
+  const dir = path.join(LIVE, `gone-${process.pid}-${U.randomId(3)}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const cfgGone = { ...config, spaceTargets: [{ ...config.spaceTargets[0], path: dir }] };
+  const prevGone = scanFor(cfgGone);
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.equal(I.shouldReuseSpaceTarget(cfgGone.spaceTargets[0], optionsFor(cfgGone, prevGone)).reason, 'target-missing');
+  // 上次就记录为不存在
+  const prevAbsent = scanFor(config, { space: { targets: [{ id: 'store', path: LIVE, exists: false, measuredAt,
+    complete: true, denied: 0, allocatedBytes: 0, truncatedReason: null }] } });
+  assert.equal(I.shouldReuseSpaceTarget(config.spaceTargets[0], optionsFor(config, prevAbsent)).reason, 'target-missing');
+  // 目标被替换成目录链接
+  const link = path.join(LIVE, `link-${process.pid}-${U.randomId(3)}`);
+  try { fs.symlinkSync(LIVE, link, 'junction'); } catch (e) { t.diagnostic(`无法创建 junction：${e.code}`); return; }
+  const cfgLink = { ...config, spaceTargets: [{ ...config.spaceTargets[0], path: link }] };
+  assert.equal(I.shouldReuseSpaceTarget(cfgLink.spaceTargets[0], optionsFor(cfgLink, scanFor(cfgLink))).reason, 'target-is-link');
+});
+
+test('路径时间戳基准命中变化时拒绝复用', () => {
+  const config = configFor();
+  const st = fs.lstatSync(LIVE);
+  const previous = scanFor(config, { space: { targets: [{ id: 'store', path: LIVE, exists: true, measuredAt,
+    complete: true, denied: 0, allocatedBytes: 1, truncatedReason: null,
+    pathMtimeMs: st.mtimeMs, pathBirthtimeMs: st.birthtimeMs }] } });
+  assert.equal(I.shouldReuseSpaceTarget(config.spaceTargets[0], optionsFor(config, previous)).ok, true);
+  const changed = scanFor(config, { space: { targets: [{ id: 'store', path: LIVE, exists: true, measuredAt,
+    complete: true, denied: 0, allocatedBytes: 1, truncatedReason: null,
+    pathMtimeMs: st.mtimeMs - 12345, pathBirthtimeMs: st.birthtimeMs }] } });
+  assert.equal(I.shouldReuseSpaceTarget(config.spaceTargets[0], optionsFor(config, changed)).reason, 'target-path-churned');
+});
+
+test('空间测量把目标与构建根的路径时间戳写进结果', async () => {
+  const dir = path.join(LIVE, `stamp-${process.pid}-${U.randomId(3)}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const ctx = U.createContext({ config: {}, phase: 'space' });
+  const out = await space.measureTarget({ id: 't', name: 't', path: dir, parts: [] }, ctx, { concurrency: 1, timeBudgetSec: 5 });
+  const st = fs.lstatSync(dir);
+  assert.equal(out.exists, true);
+  assert.equal(out.pathMtimeMs, st.mtimeMs);
+  assert.equal(out.pathBirthtimeMs, st.birthtimeMs);
 });
 
 test('build root 有缺失测量时间、发现截断或拒绝访问时都不能复用', () => {
@@ -111,26 +170,26 @@ test('build root 有缺失测量时间、发现截断或拒绝访问时都不能
     { denied: 1 },
   ]) {
     const prev = scanFor(config, { space: { buildDiscovery: { roots: [{
-      configRoot: 'E:\\build', path: 'E:\\build', letter: 'E:', exists: true, truncated: false,
+      configRoot: BUILD_ROOT, path: BUILD_ROOT, letter: liveLetter, exists: true, truncated: false,
       dirsVisited: 10, denied: 0, candidateCount: 1, measuredAt, freshness: 'measured', candidates: [], summaries: [], ...change,
     }] } } });
-    assert.equal(I.shouldReuseBuildRoot('E:\\build', optionsFor(config, prev)).ok, false);
+    assert.equal(I.shouldReuseBuildRoot(BUILD_ROOT, optionsFor(config, prev)).ok, false);
   }
-  assert.equal(I.shouldReuseBuildRoot('E:\\build', { ...opts, previousScan: target }).ok, true);
+  assert.equal(I.shouldReuseBuildRoot(BUILD_ROOT, { ...opts, previousScan: target }).ok, true);
 });
 
 test('所有 skip-eligible 单元沿用时 section freshness 为 volume-stable-reuse', async () => {
   const root = path.join(U.DIRS.tmp, `incremental-all-reuse-${process.pid}-${U.randomId(3)}`);
   fs.mkdirSync(root, { recursive: true });
   const config = {
-    spaceTargets: [{ id: 'small', name: 'small', path: 'E:\\cache', tier: 'C', category: 'temp' }],
+    spaceTargets: [{ id: 'small', name: 'small', path: root, tier: 'C', category: 'temp' }],
     spaceDefaults: { concurrency: 1, timeBudgetSec: 1 },
     codexStandalone: null,
     discoverySkipDirs: [],
     thresholds: { buildDirMinBytes: 1, incrementalVolumeQuietGiB: 0.5, incrementalSystemVolumeQuietGiB: 2, incrementalMaxAgeHours: 6 },
   };
   const previous = scanFor(config, { space: {
-    targets: [{ id: 'small', path: 'E:\\cache', measuredAt: new Date(Date.now() - 60000).toISOString(), complete: true, denied: 0, allocatedBytes: 77, tier: 'C', name: 'small', parts: [] }],
+    targets: [{ id: 'small', path: root, exists: true, measuredAt: new Date(Date.now() - 60000).toISOString(), complete: true, denied: 0, allocatedBytes: 77, tier: 'C', name: 'small', parts: [] }],
     buildDiscovery: null, buildDirs: [],
   } });
   const ctx = U.createContext({ config, phase: 'space', incremental: true, previousScan: previous,

@@ -44,7 +44,10 @@ function buildConclusions(facts, cleanup, S) {
     if (g.dirty > 0) {
       const linked = g.linkedDirtyCount > 0
         ? `其中 ${fmtInt(g.linkedDirtyCount)} 个附加 Worktree ${g.linkedCount > 0 && g.linkedDirtyCount >= g.linkedCount ? '全部' : ''}有改动。` : '';
-      out.push(`最需要防范的是误删工作成果。去重后检查到 ${fmtInt(g.total)} 个独立 Git 工作副本：${fmtInt(g.dirty)} 个有未提交修改或未跟踪条目，${fmtInt(g.clean)} 个干净。${linked}`);
+      const unchecked = g.unchecked > 0 ? `另有 ${fmtInt(g.unchecked)} 个状态未知（git status 失败），不能算作干净。` : '';
+      out.push(`最需要防范的是误删工作成果。去重后检查到 ${fmtInt(g.total)} 个独立 Git 工作副本：${fmtInt(g.dirty)} 个有未提交修改或未跟踪条目，${fmtInt(g.clean)} 个干净。${linked}${unchecked}`);
+    } else if (g.unchecked > 0) {
+      out.push(`检查到 ${fmtInt(g.total)} 个独立 Git 工作副本，其中 ${fmtInt(g.unchecked)} 个状态未知（git status 失败），不能据此说全部干净。`);
     } else {
       out.push(`检查到 ${fmtInt(g.total)} 个独立 Git 工作副本，均没有未提交修改或未跟踪条目。`);
     }

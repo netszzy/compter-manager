@@ -157,6 +157,22 @@ function worktreeTrust(p, roots) {
   return { ok: true, outsideRoots: !inside };
 }
 
+/** 逐段 lstat；遇到 junction/symlink 立即停止，不进入其目标。 */
+async function pathHasReparse(p) {
+  const abs = path.resolve(String(p || ''));
+  if (!/^[A-Za-z]:[\\/]/.test(abs)) return { reparse: false, missing: true, at: abs };
+  const root = path.parse(abs).root;
+  let cur = root;
+  const segs = abs.slice(root.length).split(/[\\/]+/).filter(Boolean);
+  for (const seg of segs) {
+    cur = path.join(cur, seg);
+    let st;
+    try { st = await fsp.lstat(cur); } catch { return { reparse: false, missing: true, at: cur }; }
+    if (st.isSymbolicLink()) return { reparse: true, missing: false, at: cur };
+  }
+  return { reparse: false, missing: false, at: abs };
+}
+
 /** 失败既要写进数据体（repo.errors），也要进采集缺口（ctx.errors -> section.errors -> 报告）。 */
 function noteRepoError(ctx, repo, msg) {
   repo.errors.push(msg);
@@ -359,7 +375,20 @@ async function run(ctx) {
           ctx.addLimit(`worktree 路径超出配置根目录，未跟随：${wt.path}（${trust.reason}，来自 ${repo.path} 的 git worktree list）`);
           continue;
         }
-        wt.exists = await U.exists(wt.path);
+        const rp = await pathHasReparse(wt.path);
+        if (rp.reparse) {
+          // 只 lstat 到重解析点本身，不进入目标：本地 junction 也可能指向 UNC。
+          repo.worktrees.push({ ...rest, followed: false });
+          ctx.addLimit(`worktree 路径是重解析点，未跟随：${wt.path}（${rp.at}，来自 ${repo.path} 的 git worktree list）`);
+          continue;
+        }
+        if (rp.missing) {
+          const entry = { ...rest, exists: false };
+          if (trust.outsideRoots) entry.outsideRoots = true;
+          repo.worktrees.push(entry);
+          continue;
+        }
+        wt.exists = true;
         // exists 必须在赋值之后再拷贝，否则落盘的 worktree 条目会丢掉这个字段（保护闸门与报告都用它）。
         const entry = { ...rest, exists: wt.exists };
         if (trust.outsideRoots) {
@@ -471,6 +500,8 @@ async function run(ctx) {
     total: out.length,
     dirty: okRepos.filter(r => r.dirty).length,
     clean: okRepos.filter(r => !r.dirty).length,
+    // status 失败的仓库既不算 dirty 也不算 clean，必须单列，否则 total = dirty + clean 会骗人。
+    unchecked: out.length - okRepos.length,
     linkedWorktrees: out.filter(r => r.isLinkedWorktree).length,
     linkedDirty: out.filter(r => r.isLinkedWorktree && r.dirty).length,
     conflicts: out.filter(r => r.conflicts > 0).length,
@@ -487,4 +518,4 @@ async function run(ctx) {
   };
 }
 
-module.exports = { id: 'git', run, discover, parseStatusV2, parseWorktreeList, stashCount, makeStats, worktreeTrust };
+module.exports = { id: 'git', run, discover, parseStatusV2, parseWorktreeList, stashCount, makeStats, worktreeTrust, pathHasReparse };

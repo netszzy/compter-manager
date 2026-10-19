@@ -74,6 +74,26 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
   assert.deepEqual(L.parseWrapperText('@echo off\r\n"E:\\cc\\bin\\real.cmd" %*', 'C:\\y\\fw.cmd', {}), { target: 'E:\\cc\\bin\\real.cmd', forward: true });
   // 包装器指向自身或只出现解释器时不算目标
   assert.equal(L.parseWrapperText('"%~dp0t.cmd" & "C:\\Windows\\System32\\cmd.exe"', 'C:\\y\\t.cmd', {}), null);
+  // UNC 目标不进入候选，避免后续 stat/读 package.json 触发 SMB
+  assert.equal(L.parseWrapperText(String.raw`"\\server\share\payload.js" %*`, 'C:\\y\\net.cmd', {}), null);
+  assert.equal(L.parseWrapperText(String.raw`"%~dp0\node_modules\@q\q\cli.js" --x="\\server\share\secret"`, 'C:\\y\\q.cmd', {}).target,
+    'C:\\y\\node_modules\\@q\\q\\cli.js', '参数里的 UNC 不影响本地目标');
+});
+
+test('pathHasReparse：遇到 junction 不进入目标，普通本地目录返回 false', async t => {
+  const base = W.join(U.DIRS.tmp, 'test-agents', `reparse-${process.pid}-${U.randomId(3)}`);
+  const target = W.join(base, 'target');
+  const link = W.join(base, 'link');
+  fs.mkdirSync(target, { recursive: true });
+  try { fs.symlinkSync(target, link, 'junction'); } catch (e) { t.skip(`无法创建 junction：${e.code}`); return; }
+  try {
+    assert.equal((await L.pathHasReparse(link)).reparse, true);
+    assert.equal((await L.pathHasReparse(target)).reparse, false);
+    assert.equal(await L.statExists(String.raw`\\server\share\package.json`), null, 'UNC 不做 stat');
+  } finally {
+    try { fs.rmSync(link, { recursive: true, force: true }); } catch { /* 不是目录 */ }
+    fs.rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test('pickExeVersion / extractVersion / parsePort / matchUninstall', () => {

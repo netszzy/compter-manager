@@ -85,6 +85,40 @@ test('第七节按管理工具实测情况生成不同步骤', () => {
   assert.match(chapter(md2, 7), /安装 Process Explorer/);
 });
 
+test('Git status 失败的仓库在报告里单列未知，不显示为干净', () => {
+  const s = sample();
+  const g = s.sections.git.data;
+  g.repos = (g.repos || []).map(r => ({ ...r, dirty: false }));
+  g.repos.push({ path: 'E:\\unknown-repo', dirty: null, isLinkedWorktree: false });
+  g.summary = { ...g.summary, total: g.repos.length, dirty: 0, clean: g.repos.length - 1 };
+  const md = R.renderMarkdown(s, config);
+  assert.match(chapter(md, 4), /1 个状态未知（git status 失败，既不算干净也不算有改动）/);
+  assert.match(chapter(md, 4), /14 个干净/);
+});
+
+test('B 级合计把 AI 旧版本计入，第六节括号与总数一致', () => {
+  const s = sample();
+  s.sections.agents.data.ai = {
+    tools: [],
+    versions: {
+      roots: [{ id: 'codex-app-server', tool: 'Codex', root: 'C:\\Users\\netsz\\.codex\\packages\\app-server-daemon\\releases',
+        exists: true, pinVerified: true, current: '0.163.0-x', currentSource: 'current-link',
+        oldCount: 2, oldBytes: U.GiB, oldLowerBound: false, oldUnknown: 0, versions: [] }],
+      oldCount: 2, oldBytes: U.GiB, oldLowerBound: false, oldUnknown: 0, pinUnknown: [],
+    },
+    sessions: {
+      claude: { files: 0, bytes: 0, staleFiles: 0, staleBytes: 0, retentionDays: 90, truncated: false },
+      codex: { files: 0, bytes: 0, staleFiles: 0, staleBytes: 0, retentionDays: 120, complete: true },
+    },
+  };
+  const a = A.analyze(s, config);
+  const ai = a.cleanup.tiers[1].items.find(i => i.id === 'ai-old:codex-app-server');
+  assert.equal(ai.bytes, U.GiB);
+  const md = R.renderMarkdown({ ...s, analysis: a }, config);
+  assert.match(chapter(md, 5), /Codex 旧版本（2 个） 1\.00/);
+  assert.match(chapter(md, 7), /\*\*B 级：需项目级确认后处理\*\*（计入合计约 21\.02 GiB）/);
+});
+
 test('第八节分级来自 analysis.cleanup，第九节列出证据与覆盖限制', () => {
   const s = sample();
   const md = R.renderMarkdown(s, config);

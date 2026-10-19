@@ -79,6 +79,14 @@ function dirtySplitText(g) {
 
 function gitFindings(g, add) {
   if (!g) return;
+  if (g.unchecked > 0) {
+    add({
+      id: 'git-status-unknown', severity: 'info', category: 'coverage', section: 'git',
+      title: `${fmtInt(g.unchecked)} 个工作副本的 Git 状态未知`,
+      detail: 'git status 查询失败，这些仓库既不能算有改动，也不能算干净；在补查前不要据此得出「全部干净」的结论，也不要删除它们的任何文件。',
+      paths: g.repos.filter(r => r.dirty == null).map(r => r.path).slice(0, 20),
+    });
+  }
   if (g.dirty > 0) {
     const examples = g.dirtyRepos.filter(r => !r.isLinkedWorktree)
       .slice().sort(byTrackedDesc)

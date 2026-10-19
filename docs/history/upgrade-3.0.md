@@ -598,7 +598,7 @@ pbm.runPlaybook(pb.id, { dryRun, confirmText: String(body.confirmText || ''), ..
   risks:['none','low'], kinds:['quarantine','export'] }
 ```
 
-`risks`/`kinds` 仅展示；挑选以 `F.select('safe')` 为准。`docs/PLAYBOOK.md`「改 risks/kinds 与 POLICY」改为「改 POLICY / `levelOf` / `itemOverride`」。
+`risks`/`kinds` 仅展示；挑选以 `F.select('safe')` 为准。`docs/history/PLAYBOOK-3.x.md`「改 risks/kinds 与 POLICY」改为「改 POLICY / `levelOf` / `itemOverride`」。
 
 playbook API 3.0 **仍允许无 expect**；fix API 继续强制 expect。CLI `playbook` 无 `--expect` 仍执行全部 picks。
 
@@ -873,7 +873,7 @@ node --test "tests/*.test.js"
 
 - `E:\cc\compter_manager\README.md`、`CHANGELOG.md`
 - `docs/CONTRACT.md`、`WORKFLOW.md`、`PLAYBOOK.md`
-- `docs/source-report-2026-10-15.md` 第九节
+- `docs/history/source-report-2026-10-15.md` 第九节
 - `src/scan.js` 69、86–89、106–109 行；`util.js` `createContext` / `killTree` / `expandPath` / `hash`；`cli.js` 15、110–116 行；`server.js` 312/375–428 行
 - `src/autofix.js` 19、65–76、121、200 行；`src/playbook.js` 22、87–88 行
 - `src/history.js` `metricsOf`；`src/analysis.js` 687–697、1433、1457 行；`src/report.js` 87–89 行
@@ -931,7 +931,7 @@ PR2/PR7 必须带本修订后的按根谓词与 UAC/进程内契约才算可实�
 ### PR6 — playbook 适配器
 
 - **标题：** `refactor(playbook): safe 作为 runFix('safe') 的别名`
-- **影响：** `playbook.js` 导出 `ACCEPT` / `confirmAccepted`；`server.js` 用同一函数；`cli.js` JSON；`web/app.js` 删面板；`docs/PLAYBOOK.md`；`tests/playbook.test.js`（两句 confirm + pane 谓词）；`tests/server.test.js`。
+- **影响：** `playbook.js` 导出 `ACCEPT` / `confirmAccepted`；`server.js` 用同一函数；`cli.js` JSON；`web/app.js` 删面板；`docs/history/PLAYBOOK-3.x.md`；`tests/playbook.test.js`（两句 confirm + pane 谓词）；`tests/server.test.js`。
 - **依赖：** 建议 PR1 之后
 - **测试：** 全量。不断言 `optimize-safe` 文件名。
 

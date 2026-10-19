@@ -1,7 +1,7 @@
 // 视图：执行记录（Phase 5 自 app.js 迁出，正文未改）。
 // 所有依赖经 ctx 注入：视图之间不互相调用，只读共享状态对象。
 export function createHistoryView(ctx) {
-  const { S, api, callout, checkList, chip, empty, fmtTime, h, kv, render, showRollback, startAction, statusChip, table } = ctx;
+  const { S, api, callout, checkList, chip, empty, fmtTime, h, isLatest, kv, render, showRollback, startAction, statusChip, table } = ctx;
 
   function viewHistory() {
     const root = h('div');
@@ -27,7 +27,7 @@ export function createHistoryView(ctx) {
           box.append(b);
         }
         if (canPurge(r.actionId) && r.status === 'succeeded' && !done && !r.purged) {
-          const b = h('button', { class: 'btn danger small' }, '永久删除隔离目录');
+          const b = h('button', { class: 'btn danger small', disabled: !isLatest(), title: isLatest() ? '永久删除隔离目录' : '切换回最新巡检后可执行' }, '永久删除隔离目录');
           b.addEventListener('click', () => startAction('quarantine.purge', { execId: r.id || r.execId }, '永久删除隔离目录'));
           box.append(b);
         }

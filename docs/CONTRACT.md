@@ -54,7 +54,7 @@ Section<T> = {
   limits: string[],          // 覆盖限制/未验证项（中文）
   errors: { step: string, message: string }[],
   reusedFrom?: string,       // 用户未选阶段时沿用的旧巡检 id
-  freshness?: 'measured'|'user-reuse'|'volume-stable-reuse'|'mixed'
+  freshness?: 'measured'|'user-reuse'|'volume-stable-reuse'|'mixed'|'unknown'
 }
 ```
 
@@ -77,7 +77,7 @@ Scan = {
 
 `loadScan` 只在内存中把 schema 1（或能识别的无 schema 旧 scan）迁移为 schema 2，永不回写旧 `runs/<id>/scan.json`。迁移结果标 `schemaMigratedFrom: 1`、`options.incremental: false`；旧空间数据的 `configHash` / `buildDiscovery` 为 `null`，且不补 `measuredAt`，所以不能增量复用。缺失的 health 标为 skipped 并说明 `schema 1 无 health`。schema 2 原样读取；不得根据 `toolVersion` 推断契约。未知 schema 返回 `loadError`，不得填造 freshness 或指标。
 
-每个 Section 可带 `freshness: 'measured'|'user-reuse'|'volume-stable-reuse'|'mixed'`。未选阶段整体沿用旧结果时为 `user-reuse` 并保留 `reusedFrom`；卷静默复用不设置 `reusedFrom`。schema 2 读取不为缺少 freshness 的旧区块补造状态。
+每个 Section 可带 `freshness: 'measured'|'user-reuse'|'volume-stable-reuse'|'mixed'|'unknown'`。未选阶段整体沿用旧结果时为 `user-reuse` 并保留 `reusedFrom`；卷静默复用不设置 `reusedFrom`；skipped/error 区块为 `unknown`。schema 2 读取不为缺少 freshness 的旧区块补造状态。
 
 ### 2.1 system → SystemData
 
@@ -86,14 +86,14 @@ Scan = {
   os: { caption: 'Microsoft Windows 11 Pro', edition: string, displayVersion: '26H2', version: '10.0.26300',
         build: '26300.9711', installDate: string|null, lastBootTime: string, uptimeHours: number },
   cpu: { name: string, cores: number, logicalProcessors: number },
-  memory: { totalBytes: number, freeBytes: number,
-            modules: { capacityBytes: number, speedMHz: number|null, configuredSpeedMHz: number|null }[] },
+  memory: { totalBytes: number|null, freeBytes: number|null,
+            modules: { capacityBytes: number|null, speedMHz: number|null, configuredSpeedMHz: number|null }[] },
   pwsh: { version: string, path: string },
   isAdmin: boolean,
-  volumes: { letter: 'C:', label: string|null, fileSystem: string|null, sizeBytes: number, freeBytes: number,
-             freePct: number, diskNumber: number|null }[],
+  volumes: { letter: 'C:', label: string|null, fileSystem: string|null, sizeBytes: number|null, freeBytes: number|null,
+             freePct: number|null, diskNumber: number|null }[],
   physicalDisks: { number: number, model: string, busType: string|null, mediaType: string|null,
-                   sizeBytes: number, letters: string[] }[],
+                   sizeBytes: number|null, letters: string[] }[],
   sharedDiskGroups: string[][],    // 同一物理盘上的多个盘符，如 [["E:","F:"],["D:","K:"]]
   presence: { sessionLocked: boolean|null, displayOn: boolean|null, away: boolean|null, limits: string[] } | null
   // null=本次没跑过这两步（未采集）；字段为 null=跑了但来源没上报（未知，不等于相反状态）。
@@ -241,7 +241,7 @@ Repo = {
   branch: string|null, head: string|null, detached: boolean,
   upstream: string|null, ahead: number|null, behind: number|null,   // 相对本地缓存的上游引用，未 fetch
   trackedChanges: number, untrackedEntries: number, conflicts: number, stashCount: number|null,
-  dirty: boolean,
+  dirty: boolean|null,           // null = git status 失败，状态未知（不算干净也不算有改动）
   worktrees: { path: string, head: string|null, branch: string|null, detached: boolean, locked: boolean,
                prunable: boolean, exists: boolean }[],              // 仅主 worktree 填写；有 linked worktree 时按 git worktree list 原样列出（第一项是主 worktree 自己），否则为 []
   allocatedBytes: number|null,     // 仅 linked worktree 测量（通常很小）
@@ -253,7 +253,8 @@ Repo = {
   discovery: { dirsVisited: number, ms: number, truncated: boolean, denied: number },
   repos: Repo[],
   invalidMarkers: { path: string, reason: string }[],   // 有 .git 但 Git 不认
-  summary: { total, dirty, clean, linkedWorktrees, linkedDirty, conflicts, aheadOfUpstream }
+  summary: { total, dirty, clean, unchecked, linkedWorktrees, linkedDirty, conflicts, aheadOfUpstream }
+                                                   // unchecked = status 失败数；total = dirty + clean + unchecked
 }
 ```
 
@@ -298,7 +299,7 @@ Measure = {
 
 3.0 space 增量复用只可由 `src/incremental.js` 的纯谓词决定。公共前置：`options.incremental === true`、本 tick system 实测且 `currentVolumes` 是数组、上次 space 有效、该单元 `measuredAt` 在 `incrementalMaxAgeHours` 内、上次 `configHash` 与本次 `SHA-256(stableStringify(spaceConfigSubset(config)))` 相同、该单元所在卷前后 `freeBytes` 都为有限数字且差值严格小于阈值。系统卷阈值默认 2 GiB，其他卷默认 0.5 GiB；TTL 默认 6 小时。`spaceConfigSubset` 包含 `spaceTargets`、`spaceDefaults`、`buildScan`、`codexStandalone`、`discoverySkipDirs` 与 `buildDirMinBytes`/三个 `incremental*` 阈值。
 
-完整目标（`complete===true && denied===0`）可复用；`truncatedReason==='time-budget' && denied===0 && allocatedBytes` 有限时可复用其下界，但必须保留 `complete:false` 并说明 `--full`；权限未知、aborted、deny、缺 `measuredAt`、路径变化或无效 hash 均重测。buildScan 按 `configRoot` 独立处理：缺记录、根不存在、TTL 过期、发现截断或有拒绝访问的根都重做 BFS 与候选测量；沿用根保留 candidates/summaries/measuredAt，并把该根内的 `buildDirs` freshness 设为 `volume-stable-reuse`。`codexStandalone` 不跳过，Git status 与 linked-worktree 测量也不跳过。未选 space 整段沿用仍用 `reusedFrom`/`user-reuse`，不能伪装为卷稳定复用。
+完整目标（`complete===true && denied===0`）可复用；`truncatedReason==='time-budget' && denied===0 && allocatedBytes` 有限时可复用其下界，但必须保留 `complete:false` 并说明 `--full`；权限未知、aborted、deny、缺 `measuredAt`、路径变化或无效 hash 均重测。目标此刻不存在、上次记录 `exists!==true`、或路径 mtime/birthtime 与上次记录不一致时同样重测（上次测量会写入 `pathMtimeMs/pathBirthtimeMs`）。buildScan 按 `configRoot` 独立处理：缺记录、根不存在、TTL 过期、发现截断或有拒绝访问的根都重做 BFS 与候选测量；沿用根保留 candidates/summaries/measuredAt，并把该根内的 `buildDirs` freshness 设为 `volume-stable-reuse`。`codexStandalone` 不跳过，Git status 与 linked-worktree 测量也不跳过。未选 space 整段沿用仍用 `reusedFrom`/`user-reuse`，不能伪装为卷稳定复用。
 
 占用查询只针对本 tick 重测的 A/B target 与达阈值 buildDirs。`walk` 上限 15 秒、样本最多 500；walk 与 Restart Manager / `.next` 引用进程查询共用 30 秒墙钟预算，`guard.findLockers` / `processesReferencing` 可接收 `opts.timeoutMs`（不传仍为 120/60 秒）。只保存 PID 与进程名，不保存 CommandLine；沿用对象上的占用快照不生成 `occupancy-locked-*`。
 
@@ -339,7 +340,7 @@ Measure = {
 
 - 磁盘低容量迟滞（3.1）：`diskFacts` 用 `src/rules/diskPolicy.js` 判定，语义取自 Mole 的 `DiskSpaceAlertPolicy`（它有预警线与恢复线两条）。告警线沿用 `thresholds.diskFreeWarnPct` / `diskFreeWarnGiB`（任一不达标即告警，与 3.0 一致）；恢复线 = 两条线同乘 `diskFreeRecoverFactor`（缺省 1.5），**上一次已告警时必须越过恢复线才解除**，防止容量在临界值来回抖动导致提示反复出现/消失。"上一次是否告警"由 `analyze(scan, config, historyTail)` 传入的历史趋势行按同一阈值重算得到，不新增任何落盘状态；该盘符不在历史里时按未知处理（等同一次性判定），绝不当成"上次没告警"。每个 volume 事实带 `low / held / recovered / prevAlerted / recoverPctGiB`；`held` 为真时 `disk-low-*` 的 detail 会说明"已回到告警线之上但未到恢复线"。`diskFreeRecoverFactor = 1` 即退回 3.0 的一次性语义。
 
-## 3. 分析层 `src/analysis.js`
+## 3. 分析层 `src/analysis/`
 
 `analyze(scan, config, historyTail?) → Analysis`，纯函数、同步、不访问磁盘（便于测试）。必须容忍任一 Section 为 error/skipped/data=null。分析增加 `backupIdentity` 与 `trend`；趋势发现并入 `findings`，历史计数不得把 `trend-*` 算作当前态高/中/低风险。
 
@@ -348,7 +349,8 @@ Analysis = {
   generatedAt: string,
   headline: string,                     // 一句话核心建议
   counts: { findingsHigh, findingsMedium, dirtyRepos, brokenEntries, tierABytes, tierBBytes, tierALowerBound, tierBLowerBound,
-            aiOldVersions?: number, aiOldBytes?: number|null, aiStaleFiles?: number },   // 3.3 仅当 agents.ai 存在时出现
+            aiOldVersions?: number, aiOldBytes?: number|null, aiStaleFiles?: number|null,
+            aiStaleLowerBound?: boolean },   // 3.3 仅当 agents.ai 存在时出现；会话统计缺失/有拒绝项时超龄数是下界（全未知为 null）
   conclusions: string[],                // 「一、结论先看」的 3-6 条
   findings: { id: string, severity: 'high'|'medium'|'low'|'info',
               category: 'data-risk'|'entry'|'space'|'process'|'tooling'|'environment'|'coverage'|'hardware',
@@ -380,7 +382,7 @@ Suggestion = {
 
 3.3 新增发现：`ai-old-versions`（按旧版本总量给 low/medium，≥1 GiB 为 medium）、`ai-pin-unknown`（info；当前版本未确认，未判定旧版本）、`ai-stale-sessions`（low/info；只按 mtime）、`ai-sessions-partial`（info；会话统计下界）、`ai-versions-partial`（info；版本根未检查，不能据此说没有旧版本）、`battery-health`（健康度 <60 high、<80 medium；循环 ≥1000 low）、`battery-low`（未接电且 ≤20% 给 low/medium）、`battery-unknown`（info；电池查询失败）。
 
-## 4. 报告 `src/report.js`
+## 4. 报告 `src/report/`
 
 - `renderMarkdown(scan, config?) → string`（config 省略时读工具配置）：中文报告，结构对齐人工巡检报告：一、结论先看；二、系统、磁盘与运行环境；三、Agent 安装与实际入口；四、进程、父子关系与启动项；五、项目、Git 与 Worktree；六、缓存、日志及可释放空间；七、图形化管理方案；八、风险排序、清理等级与回滚；九、证据与未验证范围。
 - `renderHandoff(scan) → string`：可直接复制到另一个 Agent 聊天的交接说明（授权边界 / 本机基线 / 必须保留 / 空间候选 / 下一步）。
@@ -433,7 +435,7 @@ Plan = PlanBody & { planId, actionId, params, createdAt, expiresAt, fingerprint,
 `env` = `{ config, scan (最新 scan), run, pwsh, pwshJson, git, guard, log }`；`io.log(line)` 流式输出。
 
 生命周期（`src/actions/index.js`）：
-1. `createPlan(actionId, params)`：校验 `available`，调用 `plan`，计算 `fingerprint = hash({targets, commands, actionId, params})`，存内存并写 `logs/actions/plans/<planId>.json`（含 `actionId`、`title`，服务端据此判断是否变更型）。计划一次性：执行成功、漂移、过期即作废；服务重启后内存计划失效，需重新生成。
+1. `createPlan(actionId, params)`：校验 `available`，调用 `plan`，计算 `fingerprint = hash({targets, commands, actionId, params})`，存内存并写 `logs/actions/plans/<planId>.json`（含 `actionId`、`title`，服务端据此判断是否变更型）。变更型动作的确认短语必须非空，否则拒绝生成计划。计划一次性：执行成功、漂移、过期即作废；内存只是缓存，落盘副本在服务重启后仍可加载（4.0），确认短语按 def 现场重算；盘上文件已被其他进程删除时，内存缓存不得让计划复活。
 2. `executePlan(planId, confirmText, io)`：计划存在且未过期 → 确认短语严格相等 → **先取全局互斥**（进程内标志 + `logs/actions/.lock`，pid 不存在或超过 3 小时视为陈旧）→ 重新 `plan` 并比对 fingerprint（不一致：「现场已变化，请重新生成计划」）→ 无 blocking 前置失败 → 逐目标 `guard.assertMutable`（`kind:'process'` 的目标 `path` 为 null，跳过路径闸门，由 `process.js` 的保护规则把关）→ 写执行记录 `logs/actions/<execId>.json`（started）→ `execute` → `verify` → 写最终记录；`finally` 释放锁。执行开始前的拒绝抛带 code 的 Error（NO_PLAN / EXPIRED / CONFIRM_MISMATCH / UNAVAILABLE / DRIFT / BLOCKED / GUARD_REJECTED / BUSY），不留执行记录。launch/export 类不取锁。
 3. `rollback(execId, confirmText, io)`：确认短语「回滚 <execId 前 6 位>」（`web/shared/phrases.js` 的 `rollbackPhrase`）；是否可回滚由 `rollbackBlocker(rec)` 一处判断：带 `undo`、状态为 succeeded / verify-failed / failed（半途失败的隔离也要能恢复）、未回滚、未（部分）永久删除、动作支持回滚；返回 `{ok, summary}`。
 4. `history()` / `getExecution(execId)`：读取执行记录。4.0 起 `history()` 的每条结果附带计算字段 `canRollback: boolean`（与 `rollbackBlocker` 同一判断，不写回记录文件），界面据此显示「回滚」按钮。
@@ -468,7 +470,7 @@ Plan = PlanBody & { planId, actionId, params, createdAt, expiresAt, fingerprint,
 ## 6.1 自动修复 `src/autofix.js`（2.0）
 
 - 级别 `LEVELS = off | safe | standard`；默认取 `config.autoFix.level`（缺省 `safe`）。确认短语：`执行安全修复` / `执行标准修复`；off 只能预演。4.0 移除了 `aggressive` 级别（决定 D2）。
-- `POLICY[actionId] = { level: 'safe'|'standard'|'manual', why, rollback, rescan: SectionId[] }`。`levelOf(def)` 的**代码硬规则优先于登记表**：`kind ∈ install/uninstall/cleanup/purge/env/registry/service`、`risk = high`、未登记、非 quarantine/export、没有 `rollback` 的隔离 → 一律 `manual`（只能逐项确认，永远不进自动批次）。
+- 动作的自动修复登记在 `src/rules/actionMeta.js` 的 `autofix` 字段（4.0 起从 `autofix.POLICY` 迁入元数据表）：`{ level, why, rollback, rescan: SectionId[] }`。`levelOf(def)` 的**代码硬规则优先于登记表**：`kind ∈ install/uninstall/cleanup/purge/env/registry/service`、`risk = high`、未登记、非 quarantine/export、没有 `rollback` 的隔离 → 一律 `manual`（只能逐项确认，永远不进自动批次）。
 - `admits(level, lv, recommended)`：级别 ≤ 本次级别；safe 级还要求所在建议被推荐。
 - `select(level, analysis, defs) → { picks, deferred }`：纯函数，launch 与试点清单忽略；`deferred` 带 `why` 与 `advice`。
 - `regressions(before, after, sections, expect)`：复扫区块里新出现、级别升高或新增对象的非 info 发现；本动作改名后的路径与 `entry-disabled-<命令>` 视为预期。
@@ -574,5 +576,5 @@ P.end(env, { pid, createdAt, force })      // 执行：先核对 CreationDate（
 
 - `src/server.js`：仅监听 `127.0.0.1`；启动时生成随机 token 注入 `index.html` 的 `<meta name="cm-token">`；除 `GET /api/ping` 外，所有 `/api/*` 需请求头 `X-CM-Token`；ping 只返回存活与 app 标识，不回传私密内容；校验 `Host` 为 `127.0.0.1:<port>`/`localhost:<port>`；POST 若带 `Origin` 必须同源；静态文件防目录穿越。`GET /api/state` 返回 `apiVersion: 3`、`scanSchema: 2`。
 - `GET /api/ping` 不需 token。`GET /api/state` 返回 `apiVersion: 3`、`scanSchema: 2`。`POST /api/scans` 接受 `{phases?, incremental?, elevatedReliability?, confirmText?}`；提权字段为 true 时必须精确确认 `采集磁盘可靠性计数`，且本次选择 health 阶段，否则 400。
-- 其他 API：`GET /api/fix`（级别、默认级别、分级表）、`POST /api/fix/run`（`{level, dryRun, confirmText, expect}`；执行必须带与级别一致的短语和预演清单，否则 400）、`GET /api/history?limit=N`。
-- 界面：`web/index.html` + `web/app.js` + `web/styles.css`，原生 JS，无框架、无 CDN。
+- 其他 API：`GET /api/fix`（级别、默认级别、分级表）、`POST /api/fix/run`（`{level, dryRun, confirmText, expect}`；执行必须带与级别一致的短语和预演清单，否则 400）、`GET /api/history?limit=N`。`POST /api/jobs/:id/cancel` 只接受运行中的 `scan` 任务；已结束或非 scan 任务返回 400。
+- 界面：`web/index.html` + `web/js/main.js` + `web/styles/`（四个 CSS 文件，`styles.css` 只做 `@import`），原生 JS，无框架、无 CDN。

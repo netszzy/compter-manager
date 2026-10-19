@@ -237,6 +237,7 @@ describe('git 采集器（手写 .git 夹具，只读查询）', () => {
     assert.equal(data.summary.total, 3);
     assert.equal(data.summary.dirty, 2);
     assert.equal(data.summary.clean, 1);
+    assert.equal(data.summary.unchecked, 0, 'status 失败的仓库必须单列，不能混进 clean');
     assert.equal(data.summary.linkedWorktrees, 1);
     assert.equal(data.summary.linkedDirty, 1);
     assert.equal(data.summary.conflicts, 0);

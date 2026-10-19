@@ -3,8 +3,8 @@
 把「Windows 11 原生多 AI Agent 巡检」固化成一个本机窗口工具：一键只读巡检，分级给出下一步建议；你可以逐项确认后执行隔离、缓存清理或结束一个已确认身份的进程；隔离可回滚，缓存与进程结束会明确标注不可回滚，全程留痕。
 
 - 技术栈：Node 24 标准库 + PowerShell 7 + 系统自带 Edge（应用窗口模式）。零第三方依赖。
-- 版本 3.5.0（契约 schema 2；变更见 [CHANGELOG.md](CHANGELOG.md)）。3.5 把窗口改为「机检工作台」：顶部编号模块带、暖纸/暖炭黑双主题、总览主副双栏、一键修复三级卡片；后端 API、采集与动作协议不变。3.4 的定位「只读巡检 + 分级修复」（进程结束与 AI 旧版本隔离）见 [docs/MOLE-3.4-repair.md](docs/MOLE-3.4-repair.md)，3.3 的只读 AI 数据治理与电池健康见 [docs/MOLE-3.3.md](docs/MOLE-3.3.md)。
-- 流程说明：[docs/WORKFLOW.md](docs/WORKFLOW.md)；模块契约：[docs/CONTRACT.md](docs/CONTRACT.md)；源规格：[docs/source-report-2026-10-15.md](docs/source-report-2026-10-15.md)。
+- 版本 4.0.0（契约 schema 2；变更见 [CHANGELOG.md](CHANGELOG.md)）。4.0 完成模块化重构与接口收口：移除 `aggressive` 修复级别与 `playbook` 兼容入口；3.5 的「机检工作台」窗口见 CHANGELOG。3.4 的定位「只读巡检 + 分级修复」（进程结束与 AI 旧版本隔离）见 [docs/history/MOLE-3.4-repair.md](docs/history/MOLE-3.4-repair.md)，3.3 的只读 AI 数据治理与电池健康见 [docs/history/MOLE-3.3.md](docs/history/MOLE-3.3.md)。
+- 流程说明：[docs/WORKFLOW.md](docs/WORKFLOW.md)；模块契约：[docs/CONTRACT.md](docs/CONTRACT.md)；架构与不变量：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；源规格：[docs/history/source-report-2026-10-15.md](docs/history/source-report-2026-10-15.md)。
 
 ## 启动
 
@@ -40,7 +40,7 @@ node src/cli.js scan --phases health --elevated-reliability --confirm 采集磁�
 
 窗口硬件健康页有同一确认入口。UAC 取消或失败不会改变系统设置；已是管理员时工具直接运行受版本控制的 `-File/-OutFile` 只读脚本，不弹 UAC。
 
-一键修复（2.0，分级 + 每项执行后复扫自愈，详见 [docs/PLAYBOOK.md](docs/PLAYBOOK.md)）：
+一键修复（2.0，分级 + 每项执行后复扫自愈，详见 [docs/CONTRACT.md](docs/CONTRACT.md) 第 6.1 节）：
 
 ```bash
 node src/cli.js fix --level safe --dry-run
@@ -52,17 +52,7 @@ node src/cli.js fix --level standard --dry-run
 
 预演输出的 `next` 字段就是确认后执行的命令（`--confirm 执行安全修复|执行标准修复 --expect '<预演清单>'`）；`fix --policy` 打印动作→级别→回滚的分级表。默认级别见 `config/audit.config.json` 的 `autoFix.level`（`safe`）。
 
-兼容入口（3.0，单一执行链为 `fix --level safe`）：
-
-```bash
-node src/cli.js fix --level safe --dry-run
-```
-
-```bash
-node src/cli.js fix --level safe --confirm 执行安全修复 --expect '<预演返回的 next>'
-```
-
-也接受 `--confirm 执行安全修复`。这个别名采用 `fix` JSON 形状，不再返回 `resolved/appeared/remaining`，新报告统一是 `*-fix-safe.md`；历史 `*-optimize-safe.md` 保留。
+4.0 已移除 `playbook` 兼容入口：旧命令会提示改用 `fix --level safe`，并以退出码 2 结束；不再有 `resolved/appeared/remaining` 形状。新报告统一是 `*-fix-safe.md` 或 `*-fix-standard.md`，历史 `*-optimize-safe.md` 保留。
 
 也支持清理目录的只读评估（不删除任何东西，逐条给出能不能清、大概多少、被什么挡住）：
 
@@ -70,7 +60,7 @@ node src/cli.js fix --level safe --confirm 执行安全修复 --expect '<预演�
 node src/cli.js rules
 ```
 
-单个动作：`actions` 列出可用动作，`plan <动作> --params <JSON>` 只生成计划，`do <动作> --params <JSON> --confirm <短语>` 生成并执行，`history` 看执行记录，`rollback <执行ID> --confirm "回滚 <ID前6位>"` 回滚。
+单个动作：`actions` 列出可用动作，`plan <动作> [--params <JSON>]` 只生成计划（只有一个可用实例时可省略参数），`do <动作> [--params <JSON>] --confirm <短语>` 生成并执行，`history` 看执行记录，`rollback <执行ID> --confirm "回滚 <ID前6位>"` 回滚。
 
 AI 数据治理（3.3 起只读采集，3.4 起可逐根隔离旧版本，随 `agents` 阶段执行）：统计 21 个工具数据根、5 个版本根、旧版本与 Claude/Codex 会话文件的年龄和大小。只 `readdir`/`lstat`/读启动脚本，**不读 JSONL/SQLite 正文、不执行任何工具**。当前版本未确认（launcher identity 未读 PE 版本、启动脚本没有版本引用、current 链接缺失）时**不判定旧版本**；正在运行的版本即使目录看起来旧也保留。旧版本可由你逐根生成隔离计划（保留 current 与上一版、同卷可回滚）；超龄会话仍只作为只读发现，不提供删除入口。
 
@@ -115,16 +105,16 @@ src/incremental.js         卷静默 / TTL / configHash 复用谓词
 src/collectors/            七个只读采集器（含 health 硬件健康与 AI 数据元数据 aiData）+ fsmeasure（实际占用测量）
 src/rules/                 只读规则层：pathguard/cleanRules/assess、diskPolicy、knownItems、presence、aiData、battery；actionMeta（动作元数据单表）
 src/elevated.js            单一只读 UAC 路径（仅 reliability.ps1）
-src/analysis.js            发现、分级、下一步建议
-src/report.js              报告与交接说明
+src/analysis/              发现、分级、下一步建议
+src/report/                报告与交接说明
 src/actions/               动作目录、计划/执行/回滚生命周期、保护闸门、隔离、进程结束（process.js）
 src/autofix.js             一键修复：级别、挑选、执行后复扫与自愈回滚、修复报告
 src/history.js             runs/history.jsonl 历史趋势
-src/server.js  web/        本地服务与窗口前端（web/app.js 为 ES 模块）
+src/server.js  web/        本地服务与窗口前端（web/js/main.js 为 ES 模块入口）
 web/shared/                前后端共用的格式、测量判定、标签、确认短语、趋势指标与区块表（单一来源）
 src/input.js               CLI 与本地服务共用的入参清洗
-docs/MOLE-3.3.md           Mole 0.14.0 findings 04–14 的只读整合台账与取舍
-docs/MOLE-3.4-repair.md    Mole 可修复机制再梳理、进程结束与 AI 旧版本隔离的边界
+docs/history/MOLE-3.3.md           Mole 0.14.0 findings 04–14 的只读整合台账与取舍
+docs/history/MOLE-3.4-repair.md    Mole 可修复机制再梳理、进程结束与 AI 旧版本隔离的边界
 runs/  logs/  reports/     巡检产物、执行日志、导出（运行时生成）
 tests/                     node --test "tests/*.test.js"
 ```

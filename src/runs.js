@@ -36,22 +36,30 @@ async function listRuns() {
   let names = [];
   try { names = await fsp.readdir(U.DIRS.runs); } catch { return []; }
   const runs = [];
-  for (const name of names.sort().reverse()) {
+  // 只认规范编号目录，并核对 summary 自述的 id：少了这一步，任意带 summary.json 的目录都会混进列表。
+  for (const name of names.filter(n => RUN_ID_RE.test(n)).sort().reverse()) {
     const meta = await U.readJson(path.join(U.DIRS.runs, name, 'summary.json'));
-    if (meta) runs.push(meta);
+    if (meta && meta.id === name) runs.push(meta);
   }
   return runs;
 }
 
 async function loadScan(id) {
-  if (!RUN_ID_RE.test(id)) return null;
+  if (!RUN_ID_RE.test(String(id || ''))) return null;
   const scan = await U.readJson(path.join(U.DIRS.runs, id, 'scan.json'));
-  return scan ? require('./schema').migrateScan(scan) : null;
+  // 目录名与内容自述不一致时不能把它当作这条巡检（复制/损坏都可能造成）。
+  if (!scan || scan.id !== id) return null;
+  return require('./schema').migrateScan(scan);
 }
 
 async function latestScan() {
   const runs = await listRuns();
-  return runs.length ? loadScan(runs[0].id) : null;
+  // 最新一条损坏/不支持的 schema 不能挡住更早的有效巡检。
+  for (const meta of runs) {
+    const scan = await loadScan(meta.id);
+    if (scan && !scan.loadError) return scan;
+  }
+  return null;
 }
 
 /**

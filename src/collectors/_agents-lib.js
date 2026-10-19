@@ -176,7 +176,8 @@ function resolveCandidate(raw, c) {
   const s = substitute(raw, c);
   if (/%[^%\s]+%|\$[A-Za-z_{(]/.test(s)) return null;   // 仍有无法展开的变量
   const p = W.normalize(s.replace(/\//g, '\\'));
-  return isAbsWin(p) ? p : null;
+  // 包装器目标只接受本地盘符路径；UNC 会让后续 stat/读 package.json 变成对远端共享的访问。
+  return /^[A-Za-z]:\\/.test(p) ? p : null;
 }
 
 /** 目标优先级：脚本/exe -> 转发 .cmd/.bat/.ps1 -> node_modules 下无扩展名文件。 */
@@ -223,14 +224,32 @@ async function readText(file) {
   } finally { if (fh) await fh.close().catch(() => {}); }
 }
 
-/** true=存在，false=确认不存在（ENOENT），null=无法判断（权限、asar 内部）。跟随链接。 */
+/** true=存在，false=确认不存在（ENOENT），null=无法判断（权限、asar 内部、远端路径）。跟随本地链接。 */
 async function statExists(p) {
+  // 远端路径不做任何探测：stat 一个 UNC 共享本身就会发起 SMB 认证。
+  if (typeof p !== 'string' || !/^[A-Za-z]:\\/.test(p)) return null;
   try { await fsp.stat(p); return true; } catch (e) {
     if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return null;
   }
   const m = p.match(/^(.*?\.asar)\\/i);
   if (m) { const a = await statExists(m[1]); return a ? null : a; }
   return false;
+}
+
+/** 从盘符根逐段 lstat；遇到重解析点立即返回，不进入其目标（避免 junction 指向 UNC 时触网）。 */
+async function pathHasReparse(p) {
+  const abs = W.resolve(String(p || ''));
+  if (!/^[A-Za-z]:\\/.test(abs)) return { reparse: false, missing: true };
+  const root = W.parse(abs).root;
+  let cur = root;
+  const segs = abs.slice(root.length).split(/[\\/]+/).filter(Boolean);
+  for (const seg of segs) {
+    cur = W.join(cur, seg);
+    let st;
+    try { st = await fsp.lstat(cur); } catch { return { reparse: false, missing: true, at: cur }; }
+    if (st.isSymbolicLink()) return { reparse: true, missing: false, at: cur };
+  }
+  return { reparse: false, missing: false, at: abs };
 }
 
 /**
@@ -595,7 +614,7 @@ module.exports = {
   normKey, isAbsWin, splitPathValue, trimDir, buildPathDirs, parsePathext,
   classifyEntry, variantFiles, assignShells, sortResolutions,
   substitute, parseVars, extractCandidates, resolveCandidate, pickTarget, parseWrapperText,
-  readText, statExists, resolveWrapper,
+  readText, statExists, resolveWrapper, pathHasReparse,
   packageNameFromPath, packageDirFromPath, findPackage,
   detectManager, inferProductName,
   extractVersion, pickExeVersion, sameVersion, compareNumericVersion,

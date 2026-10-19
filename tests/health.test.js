@@ -38,6 +38,13 @@ test('health.buildHealthData 与 applyReliability：普通健康数据先独立�
   assert.deepEqual(data.gpus, [{ name: 'NVIDIA GeForce RTX 4070', driver: '581.42', temperatureC: 46, utilizationPct: 7, memoryUsedMiB: 1830, memoryTotalMiB: 12282, powerW: 23.15, fanPct: 30 }]);
 });
 
+test('health.buildHealthData：物理盘容量缺失时记未知，不折成 0', () => {
+  const raw = RAW();
+  raw.physical[0] = { ...raw.physical[0], size: null };
+  const d = health.buildHealthData(raw).data.disks.find(x => x.deviceId === raw.physical[0].deviceId);
+  assert.equal(d.sizeBytes, null);
+});
+
 test('health.parseGpuCsv：[N/A]、[Not Supported] 记 null，列数不足的行跳过', () => {
   const g = health.parseGpuCsv(['NVIDIA GeForce RTX 4070, 581.42, 46, [N/A], 1830, 12282, [Not Supported], N/A', 'garbage', '']);
   assert.equal(g.length, 1);

@@ -28,6 +28,24 @@
 - 低：删除拆分后两处未使用的 require（`catalog.js`、`paneChecklist.js`）；`autofix.js` 的跳过理由仍提「激进级」，改为当前的两级说明；`dropPlan` 增加 16 位十六进制 id 校验（避免成为路径拼接入口）；`engineVersion` 的版本读取提到模块顶部。
 - 审阅同时核对了四处巨石的完整性：按顶层名字集合比对拆分前后（catalog 93 个、report 80 个、analysis 98 个、processes 40 个），除 Phase 1 已删的 `ACTION_RISK` 等与脚本正文噪声外无丢失。
 
+**全功能联调修复（2026-10-19）**
+
+- 服务端：`POST /api/scans` 对未知阶段返回 400，不再静默过滤后退化成全量巡检；已结束的任务再次取消返回 400，不再追加取消日志。
+- CLI：找不到巡检/执行记录、缺参数、非法 `--limit`、`--phases/--trigger/--level` 缺值时只给一行中文原因并以 2/1 退出，不再吐堆栈；只有一个可用实例的动作可省略 `--params`。
+- 窗口：被取消的巡检在记录选择器、顶部元信息与建议页明确标记「已取消」，并提示重新巡检，避免把中断结果当正常基线。
+- 窗口：历史快照下「打开 reports 文件夹」与「永久删除隔离目录」按横幅口径禁用，切回最新巡检后恢复；断线时操作失败提示改为中文连接失败说明。
+- 文档/配置：README 版本、目录树与链接对齐 4.0；`config.autoFix.levels` 去掉已删除的 `aggressive`；导出计划里的报告来源改为 `src/report/index.js`；CONTRACT/WORKFLOW 修正计划持久化语义与模块路径。
+- 验证：`node --test "tests/*.test.js"`（322 例）、`npm run golden -- check`（37/37）、`npm run smoke`（空/带数据）、API 联动 10 组、UI 全功能 14 组、逐按钮联动 7 组、22 个可用动作的只读计划响应、断线横幅与失败提示。
+
+**代码审阅全量修复（2026-10-19，第二轮）**
+
+- 安全边界：`devenv` 只执行经路径信任判定的工具（本地盘、已知安装根或用户点目录，拒绝 junction/UNC）；`agents` 的包装器目标与 PATH 目录拒绝 UNC/重解析点后再 stat；`git` 的 worktree 登记路径逐段 lstat，junction 只列出不进入；被取消或读取失败的巡检不再作为未选阶段的复用基线。
+- 增量复用：上次测量后目标消失、记录为不存在、被替换成目录链接或路径 mtime/birthtime 变化时重测；空间测量开始写入 `pathMtimeMs/pathBirthtimeMs`，保护逻辑不再空转。
+- 数据完整性：schema 1 迁移的 skipped/error 区块标为 `unknown`；AI 超龄会话在统计缺失/有拒绝项时给下界或 `null`（新增 `counts.aiStaleLowerBound`），会话完整性计入 denied 与 opencode；Git status 失败的仓库单列 `summary.unchecked`，结论不再说“全部干净”；勿动名单按脱敏前的原始启动项文本匹配；报告 B 级合计与 AI 旧版本 `ai.quarantine-old` 对齐。
+- 未知值：system/health 的缺失或非法容量、可用空间、内存容量保留为 `null`，不再折成 0。
+- 计划与防护：变更型动作的空确认短语拒绝生成计划；计划以盘上文件为准，另一进程消费后内存缓存不得复活；`listRuns` 只认规范编号并核对 summary 自述 id，损坏的最新巡检回退到更早的有效巡检；缓存容器守卫拒绝四个缓存根本身，回收站只认卷根下四段式 `$R/$I<id>`；包装器只读前 64 KiB。
+- 验证：`node --test "tests/*.test.js"`（341 例）、`npm run golden -- check`（37/37，基线已按 schema 1 skipped 区块的 `unknown` 口径更新）、`npm run smoke`（空/带数据）、真实全量巡检 + 增量巡检（路径时间戳命中后部分目标复用，UV 等活跃目录按变化重测）。
+
 **契约形状测试**
 
 - 新增 `tests/contract.test.js`（4 例）：Scan/Section、Analysis、Action 列表、Plan 的字段与类型；v1 巡检允许缺区块，但已有的必须完整。
@@ -110,7 +128,7 @@
 
 ## 3.4.0（2026-10-18）
 
-项目定位从「只读巡检」调整为「只读巡检 + 分级修复」。采集层仍严格只读；新增的变更仍只能经计划、逐字确认、指纹复核、保护闸门、执行与核验。可修复机制的全量再梳理见 [docs/MOLE-3.4-repair.md](docs/MOLE-3.4-repair.md)。
+项目定位从「只读巡检」调整为「只读巡检 + 分级修复」。采集层仍严格只读；新增的变更仍只能经计划、逐字确认、指纹复核、保护闸门、执行与核验。可修复机制的全量再梳理见 [docs/history/MOLE-3.4-repair.md](docs/history/MOLE-3.4-repair.md)。
 
 **进程结束（首批，高风险、逐项确认、不可回滚）**
 
@@ -127,14 +145,14 @@
 
 **文档与验证**
 
-- 新增 `docs/MOLE-3.4-repair.md`（Mole 可修复机制逐项处置、下一批候选、明确不做）；README/CONTRACT/WORKFLOW/CHANGELOG 与版本 3.4.0 同步；状态栏文案改为「巡检与分级修复」。
+- 新增 `docs/history/MOLE-3.4-repair.md`（Mole 可修复机制逐项处置、下一批候选、明确不做）；README/CONTRACT/WORKFLOW/CHANGELOG 与版本 3.4.0 同步；状态栏文案改为「巡检与分级修复」。
 - 新增 3 个动作层测试：进程结束的 PID/创建时间核对、确认短语、核验退出、不可回滚；进程保护；AI 旧版本保留 current/上一版、隔离与回滚。`listActions` 由 25 个动作更新为 28 个，`PURGEABLE` 一致性测试同步。
 - 真机受控验证：用本项目派生的 `node.exe` 子进程实测 `P.inspect`/`P.end`：错误创建时间被拒（「PID 已被复用，拒绝结束」），正确创建时间强制结束后进程不存在；未在真实业务进程上执行结束动作。
 - `node --test "tests/*.test.js"`：**289/289** 通过，0 失败 0 跳过；全部 JS `node --check` 通过。
 
 ## 3.3.0（2026-10-18）
 
-对照 `E:\cc\Mole` 0.14.0 逆向成果包的 findings 04–14，把适用机制吸收进巡检台的只读边界。逐项取舍见 [docs/MOLE-3.3.md](docs/MOLE-3.3.md)。
+对照 `E:\cc\Mole` 0.14.0 逆向成果包的 findings 04–14，把适用机制吸收进巡检台的只读边界。逐项取舍见 [docs/history/MOLE-3.3.md](docs/history/MOLE-3.3.md)。
 
 **AI 数据治理（只读，Agent 阶段新增子步骤）**
 
@@ -154,7 +172,7 @@
 
 **文档与验证**
 
-- 新增 `docs/MOLE-3.3.md`（findings 04–14 逐项处置、未整合项与隐私边界）；`README.md`、`docs/CONTRACT.md`、`docs/WORKFLOW.md` 同步；版本 3.3.0。
+- 新增 `docs/history/MOLE-3.3.md`（findings 04–14 逐项处置、未整合项与隐私边界）；`README.md`、`docs/CONTRACT.md`、`docs/WORKFLOW.md` 同步；版本 3.3.0。
 - `node --test "tests/*.test.js"`：285/285（3.2 的 267 + 新增 18），0 失败 0 跳过；全部 JS `node --check` 通过。
 - 真机端到端：`node src/cli.js scan --phases processes,agents` 在 `runs/20261018-214612` 生成 AI 数据（21 个工具根、17 个存在；Codex standalone 9 个版本、current 0.163.0、旧版本 7 个约 2.93 GiB；Claude 63 个会话文件、Codex 33 个 rollout，均无超龄；Cursor Agent 当前版本未确认，未判定旧版本）。
 
@@ -225,7 +243,7 @@
 - 永久删除入口改为由动作目录下发（`PURGEABLE` 导出 → `describe()` 的 `purgeable` 字段），前端优先用该字段、仅在动作元数据未加载时退回本地兜底清单；两处各抄一份 id 清单的漂移隐患消除。
 - `processes.js`：`isAdmin` 查询失败（未知）时也给覆盖限制，不再只在"确认非管理员"时提示；计划任务查询失败时收尾进度文案显示"本次未知"而不是"0 个"。
 - 修正两处自证式测试：`rules.test.js` 的 `|| true` 永真断言改为真断言；`isSecretStore(cookies.sqlite)` 的期望从旧的不安全行为（`false`）改为 `true`。
-- 文档同步：`README.md` 安全边界重写（提权确认、启动项命令行落盘口径、只强杀自家派生进程、Agent 版本查询会执行 PATH 入口及其安装基校验、一键修复必须带预演清单、`pc-optimize` 默认只预演）；`docs/CONTRACT.md` 修正不存在的 `events.days` 配置键（实为固定 `EVENT_DAYS=7`）、补 `fix` 退出码与 `--expect` 必填口径、新增"3.2 新增字段与口径"一节；`docs/upgrade-3.0.md` 里会漂移的行号引用改为按接口定位。版本号升至 3.2.0。
+- 文档同步：`README.md` 安全边界重写（提权确认、启动项命令行落盘口径、只强杀自家派生进程、Agent 版本查询会执行 PATH 入口及其安装基校验、一键修复必须带预演清单、`pc-optimize` 默认只预演）；`docs/CONTRACT.md` 修正不存在的 `events.days` 配置键（实为固定 `EVENT_DAYS=7`）、补 `fix` 退出码与 `--expect` 必填口径、新增"3.2 新增字段与口径"一节；`docs/history/upgrade-3.0.md` 里会漂移的行号引用改为按接口定位。版本号升至 3.2.0。
 - `node --test "tests/*.test.js"` 267/267 通过，0 失败 0 跳过；全部 65 个 JS 文件 `node --check` 通过；`node src/cli.js rules` 在真实数据上端到端复跑；`node src/cli.js fix --level safe --confirm …`（缺 `--expect`）实测退出码 2 且不产生任何 run 或 history。
 
 **审阅中证伪、因此未改的 4 条**：`reliability.ps1` 的单元素数组序列化（实测 pwsh 7 的 `-InputObject` 仍输出 `[{"a":1}]`）；"junction 被 `lstat` 当目录导致越界计数"（实测 `C:\Documents and Settings` 报 `isSymbolicLink=true`，`assess` 已正确跳过并记限制）；"8.3 短名可绕过 `ruleVetoes`"（`assertMutable` 对给定路径与 `realOf()` 真实路径双跑 `staticCheck`，执行闸门不受影响）；"隔离构建目录所在仓库未被拦"（`staticCheck` 有意只拦"吞掉整个仓库"，子目录由 `build.quarantine` 自己的"未被跟踪 + 已忽略"实测证明兜住，属设计而非漏判）。

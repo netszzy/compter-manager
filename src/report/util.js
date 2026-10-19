@@ -150,8 +150,9 @@ function spaceLower(scan, id) {
 const itemLower = (scan, i) => (i && typeof i.lowerBound === 'boolean' ? i.lowerBound : spaceLower(scan, i && i.id));
 const itemSize = (scan, i) => (i.bytes == null ? '大小未知' : `${itemLower(scan, i) ? '至少 ' : ''}${sizeAuto(i.bytes)}`);
 
-// 计入合计的项目：A 级全部；B 级只有构建目录与旧 Codex（与 analysis 的 totalBytes 口径一致）。
-const countedItems = t => objs(t && t.items).filter(i => t.tier === 'A' || i.actionId === 'build.quarantine' || i.actionId === 'codex.quarantine-old');
+// 计入合计的项目：A 级全部；B 级只有构建目录、旧 Codex 与 AI 旧版本（与 analysis 的 totalBytes 口径一致）。
+const countedItems = t => objs(t && t.items).filter(i => t.tier === 'A' || i.actionId === 'build.quarantine'
+  || i.actionId === 'codex.quarantine-old' || i.actionId === 'ai.quarantine-old');
 
 // 「约 X」「至少 X」或「合计大小未知」：有未知或下界项时不能说成约数，全部未知时不能写 0。
 function totalPhrase(scan, t) {

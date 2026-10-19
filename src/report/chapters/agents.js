@@ -44,8 +44,12 @@ function aiPart(ai) {
   }
   const s = ai.sessions || {};
   const rows = [];
-  if (s.claude) rows.push(['Claude Code', code(s.claude.root), fmtInt(s.claude.files), aiSize(s.claude.bytes), fmtInt(s.claude.staleFiles), aiSize(s.claude.staleBytes), `${fmtInt(s.claude.retentionDays)} 天`, s.claude.truncated ? '未完成（下界）' : '完成']);
-  if (s.codex) rows.push(['Codex', code(s.codex.root), fmtInt(s.codex.files), aiSize(s.codex.bytes), fmtInt(s.codex.staleFiles), aiSize(s.codex.staleBytes), `${fmtInt(s.codex.retentionDays)} 天`, s.codex.complete === false ? '未完成（下界）' : '完成']);
+  // 拒绝访问与统计未完成都意味着数字只是下界；stale 数本身未知时照实写「未知」。
+  const sessionLower = (x, truncated) => !!(x && (truncated === true || x.complete === false || (isNum(x.denied) && x.denied > 0)));
+  const staleText = (x, truncated) => `${sessionLower(x, truncated) ? '至少 ' : ''}${fmtInt(x.staleFiles)}`;
+  const staleSize = (x, truncated) => (!isNum(x.staleBytes) ? '未知' : formatBytes(x.staleBytes, sessionLower(x, truncated)));
+  if (s.claude) rows.push(['Claude Code', code(s.claude.root), fmtInt(s.claude.files), aiSize(s.claude.bytes), staleText(s.claude, s.claude.truncated === true), staleSize(s.claude, s.claude.truncated === true), `${fmtInt(s.claude.retentionDays)} 天`, sessionLower(s.claude, s.claude.truncated === true) ? '未完成（下界）' : '完成']);
+  if (s.codex) rows.push(['Codex', code(s.codex.root), fmtInt(s.codex.files), aiSize(s.codex.bytes), staleText(s.codex, s.codex.complete === false), staleSize(s.codex, s.codex.complete === false), `${fmtInt(s.codex.retentionDays)} 天`, sessionLower(s.codex, s.codex.complete === false) ? '未完成（下界）' : '完成']);
   if (rows.length) {
     out.push('#### 会话文件（只读元数据）', '');
     out.push(...table(['工具', '目录', '文件数', '合计大小', '超龄文件', '超龄大小', '保留期', '统计'], rows), '');

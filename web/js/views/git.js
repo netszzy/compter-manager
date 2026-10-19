@@ -17,9 +17,10 @@ export function createGitView(ctx) {
     const trackedN = listedDirty.filter(r => typeof r.trackedChanges === 'number' && r.trackedChanges > 0).length;
     const onlyN = listedDirty.filter(r => r.trackedChanges === 0 && typeof r.untrackedEntries === 'number' && r.untrackedEntries > 0).length;
     const hiddenDirty = Math.max(0, (s.dirty || 0) - listedDirty.length);
-    kpi('有改动或未跟踪', fmtNum(s.dirty), hiddenDirty
+    const unchecked = typeof s.unchecked === 'number' ? s.unchecked : (d.repos || []).filter(r => r.dirty == null).length;
+    kpi('有改动或未跟踪', fmtNum(s.dirty), `${hiddenDirty
       ? `明细 ${trackedN} 个有已跟踪改动，${onlyN} 个仅未跟踪`
-      : `已跟踪改动 ${trackedN}，仅未跟踪 ${onlyN}`, s.dirty > 0);
+      : `已跟踪改动 ${trackedN}，仅未跟踪 ${onlyN}`}${unchecked ? `；${fmtNum(unchecked)} 个状态未知` : ''}`, s.dirty > 0);
     kpi('附加 Worktree', fmtNum(s.linkedWorktrees), `其中有改动 ${fmtNum(s.linkedDirty)}`, s.linkedDirty > 0);
     kpi('未合并冲突', fmtNum(s.conflicts), null, s.conflicts > 0);
     kpi('领先本地缓存上游', fmtNum(s.aheadOfUpstream), '未 fetch，不代表远端现状');
@@ -42,7 +43,7 @@ export function createGitView(ctx) {
       if (S.ui.gitFilter === 'tracked' && !(r.dirty && typeof r.trackedChanges === 'number' && r.trackedChanges > 0)) return false;
       if (S.ui.gitFilter === 'untracked' && !(r.dirty && r.trackedChanges === 0 && typeof r.untrackedEntries === 'number' && r.untrackedEntries > 0)) return false;
       if (S.ui.gitFilter === 'linked' && !r.isLinkedWorktree) return false;
-      if (S.ui.gitFilter === 'clean' && r.dirty) return false;
+      if (S.ui.gitFilter === 'clean' && r.dirty !== false) return false;
       return !q || String(r.path).toLowerCase().includes(q);
     });
     if (!S.ui.sort.repos) S.ui.sort.repos = { key: 'trackedChanges', dir: -1 };
@@ -50,6 +51,7 @@ export function createGitView(ctx) {
       { key: 'path', label: '工作副本', render: r => h('div', null, pathText(r.path), h('div', { class: 'chips' },
         r.dirty && typeof r.trackedChanges === 'number' && r.trackedChanges > 0 ? chip('已跟踪改动', 'medium') : null,
         r.dirty && r.trackedChanges === 0 && typeof r.untrackedEntries === 'number' && r.untrackedEntries > 0 ? chip('仅未跟踪', 'outline') : null,
+        r.dirty == null ? chip('状态未知', 'outline') : null,
         r.isLinkedWorktree ? chip('附加 Worktree', 'accent') : null, r.detached ? chip('detached', 'outline') : null,
         r.stashCount ? chip(`stash ${r.stashCount}`, 'outline') : null, r.indexUnchanged === false ? chip('索引有变化', 'medium') : null)) },
       { key: 'branch', label: '分支', render: r => r.branch || (r.head ? h('span', { class: 'mono' }, r.head) : '') },

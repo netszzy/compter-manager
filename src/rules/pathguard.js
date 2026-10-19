@@ -110,28 +110,33 @@ function validateCachePath(p, folders = knownFolders()) {
   return allow({ path: n.path });
 }
 
-/** 缓存"容器"（整目录处置）比单文件多一道限制：用户临时目录本身不可当容器删。 */
+/** 缓存"容器"（整目录处置）比单文件多一道限制：四个缓存根本身都不可当容器删。 */
 function validateCacheContainer(p, folders = knownFolders()) {
   folders = nf(folders);
   const base = validateCachePath(p, folders);
   if (!base.allowed) return base;
-  if (folders.userTemp && base.path === folders.userTemp) return reject('outside_cache_roots');
+  // 整目录处置时，LocalAppData/RoamingAppData/LocalLow/UserTemp 任何一个是目标都等于拆掉缓存根。
+  if (CACHE_ROOTS(folders).includes(base.path)) return reject('outside_cache_roots');
   return base;
 }
 
-/** 回收站条目：只接受 $R/$I 顶层配对，且必须严格在某卷的 $Recycle.Bin\<SID> 下。 */
+/** 回收站条目：只接受 <卷>:\$Recycle.Bin\<SID>\$R<id> / $I<id> 顶层的合法形态。 */
 function validateRecycleEntry(p, { sidPattern = /^s-1-/i } = {}) {
   const n = normalizePath(p);
   if (!n.ok) return reject('unsupported_path_form');
   const parts = n.path.split('\\');
-  const bin = parts.lastIndexOf('$recycle.bin');
-  if (bin < 0) return reject('outside_recycle_bin_roots');
-  const sid = parts[bin + 1];
+  // 必须是卷根下的 $Recycle.Bin：盘符 + $Recycle.Bin + SID + 条目；嵌在任意子目录里的同名目录不算回收站根。
+  if (parts.length < 4 || !/^[a-z]:$/i.test(parts[0]) || parts[1].toLowerCase() !== '$recycle.bin') {
+    return reject('outside_recycle_bin_roots');
+  }
+  if (parts.length > 4) return reject('not_a_top_level_entry');
+  const sid = parts[2];
   if (!sid || !sidPattern.test(sid)) return reject('outside_recycle_bin_roots');
-  const tail = parts[bin + 2] || '';
-  if (!/^(\$r|\$i)/i.test(tail)) return reject('not_a_recycle_bin_entry');
-  if (parts.length !== bin + 3) return reject('not_a_top_level_entry');
-  return allow({ path: n.path, volumeRoot: parts.slice(0, bin).join('\\'), sid });
+  const tail = parts[3];
+  // $R/$I 之后必须紧跟同一个非空 id；只写前缀的目录名不是回收站配对条目。
+  const m = /^\$([ri])([A-Za-z0-9._-]+)$/i.exec(tail);
+  if (!m) return reject('not_a_recycle_bin_entry');
+  return allow({ path: n.path, volumeRoot: parts[0], sid, kind: m[1].toUpperCase(), entryKey: m[2] });
 }
 
 /** 管理员清理：必须命中显式白名单（空数组 = 一律拒绝，非"没有例外"）。 */

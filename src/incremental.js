@@ -69,14 +69,19 @@ function quietVolume(letter, base, config) {
 
 // 廉价只读校验：目录自身的 mtime/birthtime 会随内容增删（改名、新建、删除子项）而更新，
 // 因此能捕捉「同卷删 5 GiB + 写 5 GiB」这类可用空间净差很小、但目标实际换了手的陈旧测量。
-// 只有上次测量记录了基准时间戳（pathMtimeMs/pathBirthtimeMs）时才校验；没有基准就沿用既有 measuredAt 的 TTL 口径，
-// 不臆断「变化」也不臆断「没变化」。目标此刻不存在/无权限同样不据此下结论，交回既有未知口径处理。
+// 路径已不存在时旧数字必然失效，直接拒绝复用；无权限等无法判断的情况不据此下结论，交回既有 TTL 口径。
+// 有了基准时间戳（上一次测量写入 pathMtimeMs/pathBirthtimeMs）后再比较，命中变化即要求重测。
 function pathStampOk(unit) {
-  const hasBase = !!unit && (Number.isFinite(unit.pathMtimeMs) || Number.isFinite(unit.pathBirthtimeMs));
-  if (!hasBase) return { ok: true };
+  if (!unit || typeof unit.path !== 'string' || !unit.path) return { ok: false, reason: 'target-path-missing' };
   let st;
   try { st = fs.lstatSync(unit.path); }
-  catch { return { ok: true }; }
+  catch (e) {
+    if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return { ok: false, reason: 'target-missing' };
+    return { ok: true };
+  }
+  if (st.isSymbolicLink()) return { ok: false, reason: 'target-is-link' };
+  const hasBase = Number.isFinite(unit.pathMtimeMs) || Number.isFinite(unit.pathBirthtimeMs);
+  if (!hasBase) return { ok: true };
   const mtimeChanged = Number.isFinite(unit.pathMtimeMs) && st.mtimeMs !== unit.pathMtimeMs;
   const birthChanged = Number.isFinite(unit.pathBirthtimeMs) && st.birthtimeMs !== unit.pathBirthtimeMs;
   if (mtimeChanged || birthChanged) return { ok: false, reason: 'target-path-churned' };
@@ -99,6 +104,8 @@ function shouldReuseSpaceTarget(targetConfig, options = {}) {
   const cfg = options.config || {};
   const prev = (base.data.targets || []).find(t => t && t.id === targetConfig.id);
   if (!prev) return { ok: false, reason: 'target-not-found' };
+  // 上次就没测到东西（路径不存在）：不能把「不存在」当成可沿用的测量结果。
+  if (prev.exists !== true) return { ok: false, reason: 'target-missing' };
   const expectedPath = U.expandPath(targetConfig.path);
   if (!expectedPath || U.norm(prev.path || '') !== U.norm(expectedPath)) return { ok: false, reason: 'target-path-changed' };
   const readiness = commonForUnit(prev, base, cfg);

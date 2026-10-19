@@ -114,7 +114,9 @@ function analyze(scan, config, historyTail = null, availability = null) {
   if (facts.ai) {
     counts.aiOldVersions = facts.ai.oldCount;
     counts.aiOldBytes = facts.ai.oldBytes;
+    // 会话统计缺失/有拒绝项时，超龄数是下界（全未知为 null），不能当成精确的 0。
     counts.aiStaleFiles = facts.ai.staleFiles;
+    if (facts.ai.staleLowerBound) counts.aiStaleLowerBound = true;
   }
 
   return {

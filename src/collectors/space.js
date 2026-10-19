@@ -29,7 +29,7 @@ function asMeasure(m) {
   return rest;
 }
 
-/** 与 src/analysis.js 的 measureState 同口径的三态判定：未知绝不是 0。 */
+/** 与 src/analysis/ 的 measureState 同口径的三态判定：未知绝不是 0。 */
 function stateOf(m) {
   if (!m || typeof m !== 'object') return { known: false, bytes: 0, lowerBound: false, missing: false };
   if (m.exists === false) return { known: true, bytes: 0, lowerBound: false, missing: true };
@@ -100,9 +100,9 @@ async function measureTarget(t, ctx, defaults, pct = null) {
     manager: t.manager || null, doc: t.doc || null,
   };
 
-  let isLink = false, linkTarget = null;
+  let isLink = false, linkTarget = null, st = null;
   try {
-    const st = await fsp.lstat(p);
+    st = await fsp.lstat(p);
     if (st.isSymbolicLink()) { isLink = true; linkTarget = await U.realpathSafe(p); }
   } catch { /* 不存在或无权限交给 measure 判定 */ }
 
@@ -143,6 +143,8 @@ async function measureTarget(t, ctx, defaults, pct = null) {
   const out = {
     ...base,
     ...asMeasure(m),
+    // 增量复用的廉价变更基准：目录自身 mtime/birthtime（见 incremental.pathStampOk）。
+    ...(Number.isFinite(st && st.mtimeMs) ? { pathMtimeMs: st.mtimeMs, pathBirthtimeMs: st.birthtimeMs } : {}),
     measuredAt: U.nowIso(),
     freshness: 'measured',
     exists: m.exists,
@@ -213,16 +215,17 @@ async function discoverBuildDirs(cfg, skipDirs, { deadline, signal }) {
   let dirsVisited = 0, denied = 0, truncated = false;
   for (const r of cfg.roots || []) {
     const p = U.expandPath(r);
-    let ok = false, isReparse = false, probeError = null;
+    let ok = false, isReparse = false, probeError = null, st = null;
     try {
-      const st = await fsp.lstat(p);
+      st = await fsp.lstat(p);
       isReparse = st.isSymbolicLink();
       ok = st.isDirectory() && !isReparse;
     } catch (e) {
       // 完成性标志本来就是 fail-closed；但给复核员的理由必须是真的：分「不存在 / 无权限未提权 / 暂时无法访问」。
       probeError = e && e.code ? String(e.code) : 'UNKNOWN';
     }
-    roots.push({ path: p, exists: ok, isReparse, probeError });
+    roots.push({ path: p, exists: ok, isReparse, probeError,
+      ...(Number.isFinite(st && st.mtimeMs) ? { pathMtimeMs: st.mtimeMs, pathBirthtimeMs: st.birthtimeMs } : {}) });
     if (ok) queue.push({ dir: p, level: 0 });
   }
 
@@ -378,6 +381,7 @@ async function buildScan(config, ctx, defaults, pct = null) {
     });
     roots.push({
       configRoot, path: foundRoot.path, letter: I.volumeLetterOf(configRoot), exists: foundRoot.exists,
+      ...(Number.isFinite(foundRoot.pathMtimeMs) ? { pathMtimeMs: foundRoot.pathMtimeMs, pathBirthtimeMs: foundRoot.pathBirthtimeMs } : {}),
       truncated: disc.truncated, dirsVisited: disc.dirsVisited, denied: disc.denied,
       candidateCount: disc.candidates.length, measuredAt: U.nowIso(), freshness: 'measured',
       candidates: order.map(c => ({ kind: c.kind, summaryOnly: !!c.summaryOnly, path: c.path })), summaries,

@@ -244,7 +244,7 @@ function renderReportPair(scan) {
   try {
     const rep = require('../report');
     if (typeof rep.renderMarkdown === 'function' && typeof rep.renderHandoff === 'function') {
-      return { report: rep.renderMarkdown(scan), handoff: rep.renderHandoff(scan), source: 'src/report.js' };
+      return { report: rep.renderMarkdown(scan), handoff: rep.renderHandoff(scan), source: 'src/report/index.js' };
     }
   } catch { /* 报告模块尚不可用时退回巡检目录里已生成的文件 */ }
   return null;

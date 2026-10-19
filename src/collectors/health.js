@@ -125,7 +125,7 @@ function buildHealthData(raw) {
     const mt = H.nonEmpty(d.mediaType);
     return {
       number, deviceId, model: H.nonEmpty(d.model) || '', mediaType: mt && !/^(unspecified|unknown|0)$/i.test(mt) ? mt : null,
-      busType: H.nonEmpty(d.busType), sizeBytes: num(d.size) || 0,
+      busType: H.nonEmpty(d.busType), sizeBytes: num(d.size),
       healthStatus: H.nonEmpty(d.health), operationalStatus: H.nonEmpty(d.operational),
       letters: diskLetters, reliability: null, reliabilityError: null,
     };

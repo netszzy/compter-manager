@@ -66,7 +66,9 @@ function gitFacts(git) {
     unknownDirty: dirtyShape.unknown,
     total: n(sum.total, repos.length),
     dirty: n(sum.dirty, dirtyRepos.length),
-    clean: n(sum.clean, repos.length - dirtyRepos.length),
+    clean: n(sum.clean, repos.filter(r => r.dirty === false).length),
+    // status 失败的仓库状态未知：不能算干净，也不能算有改动。
+    unchecked: n(sum.unchecked, repos.filter(r => r.dirty == null).length),
     linkedCount: n(sum.linkedWorktrees, linked.length),
     linkedDirtyCount: n(sum.linkedDirty, linkedDirty.length),
     conflicts: n(sum.conflicts, sumKnown(conflictRepos.map(r => r.conflicts))),
@@ -179,16 +181,31 @@ function aiFacts(ai) {
   const claude = ai.sessions && ai.sessions.claude && typeof ai.sessions.claude === 'object' ? ai.sessions.claude : null;
   const codex = ai.sessions && ai.sessions.codex && typeof ai.sessions.codex === 'object' ? ai.sessions.codex : null;
   const opencode = ai.sessions && ai.sessions.opencode && typeof ai.sessions.opencode === 'object' ? ai.sessions.opencode : null;
-  const staleFiles = (claude && isNum(claude.staleFiles) ? claude.staleFiles : 0)
-    + (codex && isNum(codex.staleFiles) ? codex.staleFiles : 0);
-  const staleBytes = (claude && isNum(claude.staleBytes) ? claude.staleBytes : 0)
-    + (codex && isNum(codex.staleBytes) ? codex.staleBytes : 0);
-  const sessionsComplete = !(claude && claude.truncated) && !(codex && codex.complete === false);
+  const staleState = s => {
+    if (!s || typeof s !== 'object' || !isNum(s.staleFiles) || !isNum(s.staleBytes)) {
+      return { known: false, lowerBound: false, files: 0, bytes: 0 };
+    }
+    // 未完成或有读取失败的项没计入统计：数字只能当下界，不能当精确值。
+    const lowerBound = s.truncated === true || s.complete === false || (isNum(s.denied) && s.denied > 0);
+    return { known: true, lowerBound, files: s.staleFiles, bytes: s.staleBytes };
+  };
+  const staleStates = [staleState(claude), staleState(codex)];
+  const knownStale = staleStates.filter(x => x.known);
+  // 两个工具都未知时合计未知（null），不能写成 0；只有一个已知时合计是下界。
+  const staleFiles = knownStale.length ? knownStale.reduce((n, x) => n + x.files, 0) : null;
+  const staleBytes = knownStale.length ? knownStale.reduce((n, x) => n + x.bytes, 0) : null;
+  const staleLowerBound = knownStale.some(x => x.lowerBound) || knownStale.length < staleStates.length;
+  const staleUnknown = knownStale.length === 0;
+  // 会话完整性要覆盖拒绝访问与 opencode 数据库状态，不能只看 truncated。
+  const claudeIncomplete = !claude || claude.truncated === true || (isNum(claude.denied) && claude.denied > 0);
+  const codexIncomplete = !codex || codex.complete === false || (isNum(codex.denied) && codex.denied > 0);
+  const opencodeIncomplete = !!(opencode && opencode.error);
+  const sessionsComplete = !claudeIncomplete && !codexIncomplete && !opencodeIncomplete;
   const uncheckedRoots = roots.filter(r => r && r.exists === null);
   return {
     raw: ai, tools, roots, oldRoots, oldCount, oldBytes,
     oldLowerBound: !!(ai.versions && ai.versions.oldLowerBound), oldUnknown: isNum(ai.versions && ai.versions.oldUnknown) ? ai.versions.oldUnknown : 0,
-    pinUnknown, claude, codex, opencode, staleFiles, staleBytes, sessionsComplete,
+    pinUnknown, claude, codex, opencode, staleFiles, staleBytes, staleLowerBound, staleUnknown, sessionsComplete,
     uncheckedRoots, versionsComplete: ai.complete !== false && uncheckedRoots.length === 0,
     toolsFound: tools.filter(t => t && t.exists === true).length,
   };

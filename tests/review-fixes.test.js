@@ -4,6 +4,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('fs');
 const path = require('path');
 const U = require('../src/util');
 const R = require('../src/rules');
@@ -129,6 +130,30 @@ test('worktree 路径闸门：UNC 与非常规形态一律不触碰，本地越�
   assert.equal(out.outsideRoots, true);
 });
 
+test('worktree 本地 junction 在 lstat 阶段被拒绝，不进入目标', async t => {
+  const G = require('../src/collectors/git');
+  const base = path.join(U.DIRS.tmp, 'review-git-reparse', `run-${process.pid}-${U.randomId(3)}`);
+  const target = path.join(base, 'target');
+  const link = path.join(base, 'link');
+  fs.mkdirSync(target, { recursive: true });
+  try { fs.symlinkSync(target, link, 'junction'); } catch (e) { t.skip(`无法创建 junction：${e.code}`); return; }
+  try {
+    assert.equal((await G.pathHasReparse(link)).reparse, true);
+    assert.equal((await G.pathHasReparse(target)).reparse, false);
+  } finally {
+    try { fs.rmdirSync(link); } catch { /* 已不存在 */ }
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('AI codex-app-server 旧版本根可通过保护闸门，其他 .codex 子目录仍拒绝', async () => {
+  const cfg = U.loadConfig();
+  const releases = U.expandPath('%USERPROFILE%\\.codex\\packages\\app-server-daemon\\releases\\1.0.0');
+  await guard.assertMutable(releases, { config: cfg, scan: null });
+  const other = U.expandPath('%USERPROFILE%\\.codex\\packages\\other\\1.0.0');
+  await assert.rejects(() => guard.assertMutable(other, { config: cfg, scan: null }), e => e.code === 'GUARD_REJECTED');
+});
+
 test('提权可靠性采集的确认由编排层把守，不只是各入口自己校验', async () => {
   const fsx = require('fs');
   const scanner = require('../src/scan');
@@ -136,6 +161,65 @@ test('提权可靠性采集的确认由编排层把守，不只是各入口自�
   await assert.rejects(() => scanner.runScan({ phases: ['health'], elevatedReliability: true }), e => e.code === 'CONFIRM_MISMATCH');
   await assert.rejects(() => scanner.runScan({ phases: ['health'], elevatedReliability: true, elevatedConfirm: '随便写的短语' }), e => e.code === 'CONFIRM_MISMATCH');
   assert.equal(fsx.readdirSync(U.DIRS.runs).length, before, '被拒绝的提权请求不得产生任何巡检产物');
+});
+
+test('被取消或读取失败的巡检不能作为未选阶段的复用基线', () => {
+  const scanner = require('../src/scan');
+  assert.equal(scanner.usablePrevious(null), null);
+  assert.equal(scanner.usablePrevious({ loadError: 'corrupt scan.json' }), null);
+  assert.equal(scanner.usablePrevious({ aborted: true, sections: {} }), null);
+  const ok = { id: '20261019-000000', sections: {} };
+  assert.equal(scanner.usablePrevious(ok), ok);
+});
+
+test('pathguard：四个缓存根本身不可整目录处置；回收站只认卷根下的顶层 $R/$I 条目', () => {
+  const PG = require('../src/rules/pathguard');
+  const folders = PG.knownFolders({ USERPROFILE: 'C:\\Users\\u', LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local',
+    APPDATA: 'C:\\Users\\u\\AppData\\Roaming', TEMP: 'C:\\Users\\u\\AppData\\Local\\Temp' }, {
+    localLow: 'C:\\Users\\u\\AppData\\LocalLow',
+  });
+  for (const root of [folders.localAppData, folders.roamingAppData, folders.localLow, folders.userTemp].filter(Boolean)) {
+    assert.equal(PG.validateCacheContainer(root, folders).allowed, false, `缓存根不可整目录删除：${root}`);
+    assert.equal(PG.assessDeletion('cacheContainer', root, { folders }).allowed, false);
+  }
+  assert.equal(PG.validateCacheContainer(path.join(folders.userTemp, 'sub'), folders).allowed, true);
+
+  const ok = PG.validateRecycleEntry('C:\\$Recycle.Bin\\S-1-5-21-1\\$RAB12.cmd');
+  assert.equal(ok.allowed, true);
+  assert.deepEqual([ok.volumeRoot, ok.sid, ok.kind, ok.entryKey], ['c:', 's-1-5-21-1', 'R', 'ab12.cmd']);
+  for (const bad of [
+    'C:\\$Recycle.Bin\\S-1-5-21-1\\$R',
+    'C:\\$Recycle.Bin\\S-1-5-21-1\\$X1',
+    'C:\\foo\\$Recycle.Bin\\S-1-5-21-1\\$R1',
+    'C:\\$Recycle.Bin\\S-1-5-21-1\\sub\\$R1',
+  ]) assert.equal(PG.validateRecycleEntry(bad).allowed, false, bad);
+});
+
+test('runs 只认规范编号；损坏或自述不一致的最新巡检不挡住更早的有效巡检', async () => {
+  const runs = require('../src/runs');
+  const dir = path.join(U.DIRS.tmp, `runs-list-${process.pid}-${U.randomId(3)}`);
+  const original = U.DIRS.runs;
+  const write = (rel, text) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); };
+  fs.mkdirSync(dir, { recursive: true });
+  U.DIRS.runs = dir;
+  try {
+    write('20261019-010000/summary.json', JSON.stringify({ id: '20261019-010000' }));
+    write('20261019-010000/scan.json', JSON.stringify({ schema: 2, id: '20261019-010000', sections: {} }));
+    write('20261019-020000/summary.json', JSON.stringify({ id: '20261019-020000' }));
+    write('20261019-020000/scan.json', '{broken');
+    write('not-a-run/summary.json', JSON.stringify({ id: 'not-a-run' }));
+    write('20261019-030000/summary.json', JSON.stringify({ id: '20261019-999999' }));
+    write('20261019-030000/scan.json', JSON.stringify({ schema: 2, id: '20261019-999999', sections: {} }));
+    const list = await runs.listRuns();
+    assert.deepEqual(list.map(x => x.id), ['20261019-020000', '20261019-010000']);
+    assert.equal(await runs.loadScan('not-a-run'), null);
+    assert.equal(await runs.loadScan('20261019-030000'), null, '目录名与内容自述不一致时不能当作这条巡检');
+    const latest = await runs.latestScan();
+    assert.equal(latest.id, '20261019-010000', '损坏的最新巡检应回退到更早的有效巡检');
+  } finally {
+    U.DIRS.runs = original;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('configHash 必须覆盖所有会影响空间测量的配置面（漏一键即改配置不失效）', () => {

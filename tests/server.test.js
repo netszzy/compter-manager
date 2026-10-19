@@ -2,12 +2,14 @@
 // 本地服务安全边界：token、Host、Origin、Content-Type、静态目录穿越。
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('fs');
 const http = require('http');
 const path = require('path');
 const { spawn } = require('child_process');
 
 const PORT = 18997;
 const ROOT = path.resolve(__dirname, '..');
+const DATA_DIR = path.join(ROOT, '.tmp', 'test-server', `run-${process.pid}`);
 
 function request({ method = 'GET', urlPath = '/', headers = {}, body }) {
   return new Promise((resolve, reject) => {
@@ -25,7 +27,8 @@ let child;
 let token;
 
 test.before(async () => {
-  child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), '--port', String(PORT)], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CM_NO_SERVER_INFO: '1' } });
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), '--port', String(PORT)], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CM_DATA_DIR: DATA_DIR, CM_NO_SERVER_INFO: '1' } });
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('server did not start')), 15000);
     child.stdout.on('data', d => { if (String(d).includes('READY')) { clearTimeout(timer); resolve(); } });
@@ -35,7 +38,13 @@ test.before(async () => {
   token = (page.text.match(/name="cm-token" content="([a-f0-9]+)"/) || [])[1];
 });
 
-test.after(() => { if (child) child.kill(); });
+test.after(async () => {
+  if (child) {
+    child.kill();
+    await new Promise(resolve => child.once('exit', resolve));
+  }
+  fs.rmSync(DATA_DIR, { recursive: true, force: true });
+});
 
 test('ping 无需 token，index 注入 token 且带 CSP', async () => {
   const ping = await request({ urlPath: '/api/ping' });
@@ -86,6 +95,41 @@ test('一次性可靠性采集必须先提供精确确认短语', async () => {
   assert.strictEqual((await post({ phases: ['health'], elevatedReliability: true })).status, 400);
   assert.strictEqual((await post({ phases: ['health'], elevatedReliability: true, confirmText: '采集可靠性' })).status, 400);
   assert.strictEqual((await post({ phases: ['system'], elevatedReliability: true, confirmText: '采集磁盘可靠性计数' })).status, 400);
+});
+
+test('未知巡检阶段直接拒绝，不会静默过滤后退化成全量巡检', async () => {
+  const post = body => request({ method: 'POST', urlPath: '/api/scans', headers: { 'x-cm-token': token, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const one = await post({ phases: ['nope'] });
+  assert.strictEqual(one.status, 400);
+  assert.match(JSON.parse(one.text).error, /不支持的巡检阶段：nope/);
+  const mixed = await post({ phases: ['system', 'nope'] });
+  assert.strictEqual(mixed.status, 400);
+  const badShape = await post({ phases: 'system' });
+  assert.strictEqual(badShape.status, 400);
+  assert.match(JSON.parse(badShape.text).error, /数组/);
+});
+
+test('已结束的巡检任务不能再次取消', async () => {
+  const post = body => request({ method: 'POST', urlPath: '/api/scans', headers: { 'x-cm-token': token, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const started = await post({ phases: ['health'] });
+  assert.strictEqual(started.status, 200);
+  const jobId = JSON.parse(started.text).jobId;
+  const job = await new Promise((resolve, reject) => {
+    const t0 = Date.now();
+    const timer = setInterval(async () => {
+      try {
+        const r = await request({ urlPath: `/api/jobs/${jobId}?since=0`, headers: { 'x-cm-token': token } });
+        if (r.status !== 200) throw new Error(`job ${r.status}`);
+        const j = JSON.parse(r.text);
+        if (j.status !== 'running') { clearInterval(timer); resolve(j); }
+        else if (Date.now() - t0 > 30000) { clearInterval(timer); reject(new Error('任务未在 30 秒内结束')); }
+      } catch (e) { clearInterval(timer); reject(e); }
+    }, 150);
+  });
+  assert.notStrictEqual(job.status, 'running');
+  const cancel = await request({ method: 'POST', urlPath: `/api/jobs/${jobId}/cancel`, headers: { 'x-cm-token': token, 'content-type': 'application/json' }, body: '{}' });
+  assert.strictEqual(cancel.status, 400);
+  assert.match(JSON.parse(cancel.text).error, /任务已结束/);
 });
 
 test('一键修复（2.0）：级别与分级表可读；执行必须带该级别的确认短语与预演清单；历史可读', async () => {

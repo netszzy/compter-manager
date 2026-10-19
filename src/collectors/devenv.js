@@ -136,10 +136,21 @@ async function readPackage(dir) {
   return { name: String(pkg.name || ''), version: String(pkg.version), dir };
 }
 
+/** 只读包装器前 64 KiB：包装器可能被误放成巨大文件，不能整份读进内存。 */
+async function readBoundedText(file, maxBytes = 65536) {
+  let fh = null;
+  try {
+    fh = await fsp.open(file, 'r');
+    const buf = Buffer.alloc(maxBytes);
+    const { bytesRead } = await fh.read(buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead).toString('utf8');
+  } catch { return ''; }
+  finally { if (fh) await fh.close().catch(() => {}); }
+}
+
 /** 从 .cmd 包装器定位 node_modules/<pkg>/package.json；找不到时看包装器同目录的 node_modules。 */
 async function packageFromShim(shimPath, pkgNames) {
-  let text = '';
-  try { text = (await fsp.readFile(shimPath, 'utf8')).slice(0, 65536); } catch { /* 无法读取时只用同目录兜底 */ }
+  const text = await readBoundedText(shimPath);
   const dir = path.dirname(shimPath);
   const roots = [];
   for (const t of shimTargets(text, dir)) {
@@ -224,11 +235,57 @@ function envDirs(env = process.env) {
     local,
     roaming: envGet(env, 'APPDATA') || path.join(envGet(env, 'USERPROFILE') || '', 'AppData', 'Roaming'),
     programFiles: envGet(env, 'ProgramFiles') || 'C:\\Program Files',
+    programFilesX86: envGet(env, 'ProgramFiles(x86)') || 'C:\\Program Files (x86)',
+    systemRoot: envGet(env, 'SystemRoot') || envGet(env, 'windir') || 'C:\\Windows',
     programData: envGet(env, 'ProgramData') || 'C:\\ProgramData',
     userProfile: envGet(env, 'USERPROFILE') || '',
     pnpmHome: envGet(env, 'PNPM_HOME') || path.join(local, 'pnpm'),
     codex: path.join(local, 'OpenAI', 'Codex'),
   };
+}
+
+/**
+ * PATH 上的开发工具只允许从已知安装基执行 .exe。devenv 和 agents 一样会跑外部程序，
+ * 不能因为“版本查询”就把 PATH 前置目录里的任意 exe 当作可信入口。
+ */
+function toolBases(env = process.env) {
+  const d = envDirs(env);
+  return [...new Set([
+    d.programFiles, d.programFilesX86, d.systemRoot,
+    path.join(d.local, 'Programs'), path.join(d.local, 'Python'),
+    path.join(d.local, 'Microsoft', 'WindowsApps'), path.join(d.local, 'pnpm'),
+    path.join(d.local, 'OpenAI', 'Codex'),
+    path.join(d.roaming, 'npm'), path.join(d.roaming, 'uv'),
+    path.join(d.userProfile, '.local', 'bin'), path.join(d.userProfile, '.codex'),
+    path.join(d.userProfile, '.volta'), path.join(d.userProfile, '.bun'),
+    path.join(d.userProfile, '.deno'), path.join(d.userProfile, '.cargo', 'bin'),
+  ].filter(Boolean))];
+}
+function isDotDirUnder(home, p) {
+  if (!home) return false;
+  const rel = path.relative(home, p);
+  if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return false;
+  const first = rel.split(/[\\/]+/).filter(Boolean)[0] || '';
+  return first.length > 1 && first.startsWith('.') && first !== '..';
+}
+async function toolTrust(file, env = process.env) {
+  const abs = path.resolve(String(file || ''));
+  if (!/^[A-Za-z]:\\/.test(abs)) return { ok: false, reason: '不是本地盘符绝对路径' };
+  if (!/\.exe$/i.test(abs)) return { ok: false, reason: '只执行 .exe（脚本/无扩展名入口不执行）' };
+  const d = envDirs(env);
+  const bases = toolBases(env);
+  const inBase = bases.some(b => U.isInside(b, abs));
+  const inDot = isDotDirUnder(d.userProfile, abs);
+  if (!inBase && !inDot) return { ok: false, reason: '入口不在已知安装基（Program Files/SystemRoot/AppData 程序与语言目录/用户点目录）' };
+  const st = await fsp.lstat(abs).catch(() => null);
+  if (!st || !st.isFile()) return { ok: false, reason: '入口不存在或不是普通文件' };
+  if (st.isSymbolicLink() && !/\\microsoft\\windowsapps\\/i.test(abs)) return { ok: false, reason: '入口是重解析点，拒绝执行' };
+  const real = await U.realpathSafe(abs);
+  if (!real || !/^[A-Za-z]:\\/.test(real)) return { ok: false, reason: '真实路径不是本地盘符路径' };
+  if (!bases.some(b => U.isInside(b, real)) && !isDotDirUnder(d.userProfile, real)) {
+    return { ok: false, reason: '真实路径落在已知安装基之外' };
+  }
+  return { ok: true, path: abs, real };
 }
 
 function nodeSource(p, d) {
@@ -302,6 +359,15 @@ function execEnv(extra = {}) {
 }
 
 async function execQuery(file, args, ctx, opts = {}) {
+  const trust = await toolTrust(file);
+  if (!trust.ok) {
+    const res = { code: -1, stdout: '', stderr: '', error: `入口来源未验证：${trust.reason}`, timedOut: false, truncated: false, ms: 0 };
+    ctx.addLimit(`${opts.label || path.basename(file)} 未执行：${trust.reason}`);
+    ctx.addEvidence(opts.label || `${path.basename(file)} ${args.join(' ')}`, res, {
+      command: `"${file}" ${args.join(' ')}`, note: '只读巡检不执行来源未验证的入口',
+    });
+    return res;
+  }
   const runOpts = { timeoutMs: EXEC_TIMEOUT_MS, cwd: await execCwd(), env: execEnv(opts.env), signal: ctx.signal };
   let res;
   try {
@@ -650,5 +716,6 @@ module.exports = {
   id: 'devenv', run,
   parsePyList, parseUvList, mergePythons, parseWslList, shimTargets, packageRoot, packageFromShim,
   findNpmDirs, collectNpmCopies, nodeSource, pickPrimary, isStoreAlias, resolveOnPath,
+  toolBases, toolTrust,
   PS_DEVENV, TOOL_DEFS,
 };

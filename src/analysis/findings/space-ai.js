@@ -132,10 +132,11 @@ function aiFindings(ai, add) {
     const parts = [];
     if (ai.claude && isNum(ai.claude.staleFiles)) parts.push(`Claude ${fmtInt(ai.claude.staleFiles)} 个（保留 ${fmtInt(ai.claude.retentionDays)} 天）`);
     if (ai.codex && isNum(ai.codex.staleFiles)) parts.push(`Codex ${fmtInt(ai.codex.staleFiles)} 个（保留 ${fmtInt(ai.codex.retentionDays)} 天）`);
+    const lower = ai.staleLowerBound ? '至少 ' : '';
     add({
       id: 'ai-stale-sessions', severity: ai.staleBytes >= 2 * U.GiB ? 'low' : 'info', category: 'space', section: 'agents',
-      title: `AI 会话文件超龄 ${fmtInt(ai.staleFiles)} 个，${size(ai.staleBytes)}`,
-      detail: `${parts.join('；')}。只按文件 mtime 与大小统计，未读 JSONL/SQLite 正文；超龄不等于可删，会话可能仍被工具引用或用于恢复。`,
+      title: `AI 会话文件超龄 ${lower}${fmtInt(ai.staleFiles)} 个，${formatBytes(ai.staleBytes, ai.staleLowerBound)}`,
+      detail: `${parts.join('；')}。只按文件 mtime 与大小统计，未读 JSONL/SQLite 正文；超龄不等于可删，会话可能仍被工具引用或用于恢复。${ai.staleLowerBound ? '部分会话目录有拒绝访问或统计未完成，数字只是下界。' : ''}`,
       paths: [ai.claude && ai.claude.root, ai.codex && ai.codex.root].filter(Boolean),
     });
   }
@@ -143,7 +144,7 @@ function aiFindings(ai, add) {
     add({
       id: 'ai-sessions-partial', severity: 'info', category: 'coverage', section: 'agents',
       title: 'AI 会话统计未完成，文件数与大小只是下界',
-      detail: '会话目录达到条目/目录上限或时间预算，未覆盖的项没有计入；不能把当前数字当成完整总量。',
+      detail: '会话目录达到条目/目录上限、存在无法读取的项、opencode 数据库状态未知，或会话统计没有执行；未覆盖的项没有计入，不能把当前数字当成完整总量。',
       paths: [],
     });
   }

@@ -380,6 +380,35 @@ test('互斥锁：执行异常写入失败记录并释放锁；执行中另一�
   fs.rmSync(lockFile, { force: true });
 });
 
+test('计划一次性语义：盘上文件被另一进程删除后，内存缓存不能让计划复活', async () => {
+  const dir = await caseDir('plan-consumed');
+  const fx = await npmFixture(dir);
+  const d = depsFor(dir, { scan: fx.scan, runShim: fx.runShim });
+  const plan = await A.createPlan('cache.npm-clean', {}, d);
+  assert.ok(await A.loadPlan(plan.planId, d), '先放进内存缓存');
+  // 模拟另一个进程执行后删除计划文件
+  fs.rmSync(path.join(d.dirs.actions, 'plans', `${plan.planId}.json`));
+  assert.equal(await A.loadPlan(plan.planId, d), null);
+  await assert.rejects(A.executePlan(plan.planId, '清理 npm 内容缓存', mkio(), d), e => e.code === 'NO_PLAN');
+  assert.ok(fs.existsSync(fx.cacache), '不得执行已被消费的计划');
+});
+
+test('变更型动作的确认短语为空时拒绝生成计划', async () => {
+  const dir = await caseDir('empty-confirm');
+  const fx = await npmFixture(dir);
+  const d = depsFor(dir, { scan: fx.scan, runShim: fx.runShim });
+  const def = catalog.get('cache.npm-clean');
+  const original = def.confirm;
+  def.confirm = () => '   ';
+  try {
+    await assert.rejects(A.createPlan('cache.npm-clean', {}, d), e => e.code === 'NO_CONFIRM_PHRASE');
+    const plansDir = path.join(d.dirs.actions, 'plans');
+    assert.equal(fs.existsSync(plansDir) ? fs.readdirSync(plansDir).length : 0, 0, '被拒绝的计划不得落盘');
+  } finally {
+    def.confirm = original;
+  }
+});
+
 // ---------- 入口治理 ----------
 
 test('entry.quarantine-wrapper：夹具上只改名目标缺失的包装器，回滚遇占用拒绝，之后可恢复', async () => {

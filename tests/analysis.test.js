@@ -516,6 +516,54 @@ test('AI 数据：旧版本/未确认版本/超龄会话的只读发现与勿动
   assert.match(byId(partial, 'ai-versions-partial').detail, /未知，不是 0/);
 });
 
+test('Git status 失败的仓库不能算干净，结论必须说状态未知', () => {
+  const s = sample();
+  const g = s.sections.git.data;
+  g.repos = (g.repos || []).map(r => ({ ...r, dirty: false, trackedChanges: 0, untrackedEntries: 0, conflicts: 0 }));
+  g.repos.push({ path: 'E:\\unknown-repo', dirty: null, trackedChanges: null, untrackedEntries: null, conflicts: null, isLinkedWorktree: false });
+  g.summary = { total: g.repos.length, dirty: 0, clean: g.repos.length - 1, linkedWorktrees: 0, linkedDirty: 0, conflicts: 0 };
+  delete g.summary.unchecked;
+  const a = A.analyze(s, config);
+  assert.ok(a.conclusions.some(c => /状态未知/.test(c) && /不能据此说全部干净/.test(c)), a.conclusions.join('\n'));
+  const f = byId(a, 'git-status-unknown');
+  assert.ok(f);
+  assert.equal(f.severity, 'info');
+  assert.match(f.title, /1 个/);
+});
+
+test('AI 会话统计：拒绝访问与未完成不得当成精确的超龄数量', () => {
+  const s = sample();
+  s.sections.agents.data.ai = {
+    tools: [],
+    versions: { roots: [], oldCount: 0, oldBytes: null, oldLowerBound: false, oldUnknown: 0, pinUnknown: [] },
+    sessions: {
+      claude: { files: 3, bytes: 10, staleFiles: 1, staleBytes: 5, retentionDays: 90, truncated: false, denied: 2 },
+      codex: { files: 1, bytes: 2, staleFiles: 0, staleBytes: 0, retentionDays: 120, complete: false, denied: 0 },
+    },
+  };
+  const a = A.analyze(s, config);
+  assert.equal(a.counts.aiStaleFiles, 1);
+  assert.equal(a.counts.aiStaleLowerBound, true);
+  const stale = byId(a, 'ai-stale-sessions');
+  assert.match(stale.title, /至少 1 个/);
+  assert.match(stale.detail, /只是下界/);
+  assert.ok(byId(a, 'ai-sessions-partial'));
+});
+
+test('AI 会话统计完全缺失时超龄数量是未知，不写成 0', () => {
+  const s = sample();
+  s.sections.agents.data.ai = {
+    tools: [],
+    versions: { roots: [], oldCount: 0, oldBytes: null, oldLowerBound: false, oldUnknown: 0, pinUnknown: [] },
+    sessions: { claude: null, codex: null, opencode: null },
+  };
+  const a = A.analyze(s, config);
+  assert.equal(a.counts.aiStaleFiles, null);
+  assert.equal(a.counts.aiStaleLowerBound, true);
+  assert.equal(byId(a, 'ai-stale-sessions'), undefined);
+  assert.ok(byId(a, 'ai-sessions-partial'));
+});
+
 test('AI 旧版本进入 B 级并给出 ai.quarantine-old 动作（Codex 独立版仍走自己的动作）', () => {
   const s = sample();
   s.sections.agents.data.ai = {

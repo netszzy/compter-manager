@@ -14,7 +14,7 @@ export function createReportView(ctx) {
     }
     const copy = h('button', { class: 'btn' }, icon(I.copy), '复制全文');
     const exp = h('button', { class: 'btn', disabled: !isLatest() }, icon(I.doc), '导出到 reports 文件夹');
-    const openDir = h('button', { class: 'btn' }, icon(I.open), '打开 reports 文件夹');
+    const openDir = h('button', { class: 'btn', disabled: !isLatest(), title: isLatest() ? '打开 reports 文件夹' : '切换回最新巡检后可打开' }, icon(I.open), '打开 reports 文件夹');
     exp.addEventListener('click', () => startAction('export.report', { scanId: S.scan.id }, '导出报告'));
     openDir.addEventListener('click', () => startAction('open.folder', { path: S.state.dirs.reports }, '打开 reports 文件夹'));
     root.append(h('div', { class: 'toolbar' }, seg, copy, exp, openDir));

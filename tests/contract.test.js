@@ -106,6 +106,9 @@ test('Plan：字段与指纹形状（用只读的导出动作生成，不执行�
   assert.match(plan.planId, /^[0-9a-f]{16}$/);
   assert.ok(arr(plan.targets), 'plan.targets');
   assert.ok(arr(plan.prechecks), 'plan.prechecks');
+  const source = plan.prechecks.find(c => c.name === '报告内容可用');
+  assert.ok(source, '导出计划应有报告来源检查');
+  assert.match(source.detail, /src\/report\/index\.js/, '用户可见的报告来源应指向当前模块');
   assert.ok(isBool(plan.requiresConfirm), 'plan.requiresConfirm');
   fs.rmSync(path.dirname(plans), { recursive: true, force: true });
 });

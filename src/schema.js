@@ -15,9 +15,11 @@ function migrateScan(scan) {
   if (legacySchema && scan.id && scan.sections && typeof scan.sections === 'object') {
     const sections = Object.fromEntries(Object.entries(scan.sections).map(([id, section]) => {
       if (!section || typeof section !== 'object') return [id, section];
+      // 迁移出来的 skipped/error 区块没有本次实测数据，不能标成 measured（下游会把 unknown 当结论）。
+      const notMeasured = section.status === 'skipped' || section.status === 'error';
       return [id, {
         ...section,
-        freshness: section.reusedFrom ? 'user-reuse' : 'measured',
+        freshness: notMeasured ? 'unknown' : section.reusedFrom ? 'user-reuse' : 'measured',
         ...(id === 'space' && section.data && typeof section.data === 'object'
           ? { data: { ...section.data, configHash: null, buildDiscovery: null } }
           : {}),
@@ -26,7 +28,7 @@ function migrateScan(scan) {
     if (!sections.health) {
       sections.health = {
         status: 'skipped', data: null, evidence: [], errors: [],
-        limits: ['schema 1 无 health'], freshness: 'measured',
+        limits: ['schema 1 无 health'], freshness: 'unknown',
       };
     }
     return {

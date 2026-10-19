@@ -109,12 +109,14 @@ function chSpace(scan, a) {
   else {
     const [A, B] = objs(a.cleanup.tiers);
     const aText = objs(A && A.items).map(i => `${i.name} ${i.bytes == null ? '未知' : `${itemLower(scan, i) ? '至少 ' : ''}${gib(i.bytes)}`}`).join(' + ');
-    // B 级只把计入合计的部分写进括号：构建目录合成一项，旧 Codex 一项。
+    // B 级只把计入合计的部分写进括号：构建目录合成一项，旧 Codex 与 AI 旧版本各一项。
     const bItems = objs(B && B.items);
     const builds = bItems.filter(i => i.actionId === 'build.quarantine' && isNum(i.bytes));
     const bParts = [];
     if (builds.length) bParts.push(`${builds.length} 个构建目录 ${builds.some(i => itemLower(scan, i)) ? '至少 ' : ''}${gib(builds.reduce((s2, i) => s2 + i.bytes, 0))}`);
-    for (const i of bItems.filter(x => x.actionId === 'codex.quarantine-old')) bParts.push(`${i.name} ${i.bytes == null ? '未知' : `${itemLower(scan, i) ? '至少 ' : ''}${gib(i.bytes)}`}`);
+    for (const i of bItems.filter(x => x.actionId === 'codex.quarantine-old' || x.actionId === 'ai.quarantine-old')) {
+      bParts.push(`${i.name} ${i.bytes == null ? '未知' : `${itemLower(scan, i) ? '至少 ' : ''}${gib(i.bytes)}`}`);
+    }
     const bText = bParts.join(' + ');
     const aP = totalPhrase(scan, A);
     const bP = totalPhrase(scan, B);

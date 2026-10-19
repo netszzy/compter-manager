@@ -25,7 +25,11 @@ const scanner = require('./scan');
 
 async function pick(id) {
   const scan = id ? await scanner.loadScan(id) : await scanner.latestScan();
-  if (!scan) throw new Error(id ? `找不到巡检 ${id}` : '还没有巡检记录，先运行 node src/cli.js scan');
+  if (!scan) {
+    const e = new Error(id ? `找不到巡检 ${id}` : '还没有巡检记录，先运行 node src/cli.js scan');
+    e.code = 'NOT_FOUND';
+    throw e;
+  }
   return scan;
 }
 
@@ -82,10 +86,18 @@ async function main() {
   const pi = process.argv.indexOf('--phases');
   if (cmd === 'trend') {
     const H = require('./history');
+    let limit = 10;
+    if (has('--limit')) {
+      const raw = opt('--limit');
+      limit = Number(raw);
+      if (raw == null || raw.startsWith('--') || !Number.isInteger(limit) || limit < 1) {
+        process.stderr.write('--limit 必须是正整数。\n');
+        process.exit(2);
+      }
+    }
     const seeded = await H.seedIfMissing(scanner);
     if (seeded) process.stderr.write(`  首次运行：已用现有 ${seeded} 次巡检补齐 runs/history.jsonl\n`);
-    const n = Number(opt('--limit')) || 10;
-    out(H.renderTrend(await H.read(), { limit: n }));
+    out(H.renderTrend(await H.read(), { limit }));
     return;
   }
   if (cmd === 'rules') {
@@ -127,7 +139,12 @@ async function main() {
       }
       return;
     }
-    const level = opt('--level') || F.configLevel(U.loadConfig());
+    const levelRaw = opt('--level');
+    if (has('--level') && (!levelRaw || levelRaw.startsWith('--'))) {
+      process.stderr.write('--level 需要值：safe 或 standard。\n');
+      process.exit(2);
+    }
+    const level = levelRaw || F.configLevel(U.loadConfig());
     const expect = parseExpect(has('--dry-run'));
     const res = await F.runFix(level, { dryRun: has('--dry-run'), confirmText: opt('--confirm') || '', expect, io,
       onEvent: ev => { if (ev.type === 'phase') process.stderr.write(`  [复扫] ${ev.title}\n`); } });
@@ -154,8 +171,24 @@ async function main() {
       return;
     }
     if (cmd === 'plan' || cmd === 'do') {
-      if (!arg) throw new Error(`用法：node src/cli.js ${cmd} <动作> [--params JSON]`);
-      const params = opt('--params') ? JSON.parse(opt('--params')) : {};
+      if (!arg) throw Object.assign(new Error(`用法：node src/cli.js ${cmd} <动作> [--params JSON]`), { code: 'BAD_PARAMS' });
+      const raw = opt('--params');
+      let params;
+      if (raw) {
+        try { params = JSON.parse(raw); } catch (e) {
+          throw Object.assign(new Error(`--params 不是合法 JSON：${e.message}`), { code: 'BAD_PARAMS' });
+        }
+      } else {
+        // 没给 --params 时用动作自己公布的实例：只有一个就直接用，多个要求显式指定，
+        // 一个都没有就说明这个动作必须带参数（例如 open.folder）。
+        const res = await actions.listActions(await scanner.latestScan(), U.loadConfig());
+        const def = res.actions.find(a => a.id === arg);
+        if (!def) throw Object.assign(new Error(`未知动作：${arg}`), { code: 'UNKNOWN_ACTION' });
+        const inst = (def.instances || []).filter(i => i.available && i.available.ok !== false);
+        if (inst.length === 1) params = inst[0].params;
+        else if (!inst.length) throw Object.assign(new Error(`动作 ${arg} 必须带 --params（当前没有可用实例）`), { code: 'BAD_PARAMS' });
+        else throw Object.assign(new Error(`动作 ${arg} 有 ${inst.length} 个实例，请用 --params 指定其一：${inst.map(i => JSON.stringify(i.params)).join(' 或 ')}`), { code: 'BAD_PARAMS' });
+      }
       const plan = await actions.createPlan(arg, params);
       out(planView(plan));
       if (cmd === 'plan') return;
@@ -169,14 +202,26 @@ async function main() {
       return;
     }
     if (cmd === 'rollback') {
-      if (!arg) throw new Error('用法：node src/cli.js rollback <执行ID> --confirm "回滚 <ID前6位>"');
+      if (!arg) throw Object.assign(new Error('用法：node src/cli.js rollback <执行ID> --confirm "回滚 <ID前6位>"'), { code: 'BAD_PARAMS' });
       const r = await actions.rollback(arg, opt('--confirm') || '', io);
       out(r);
       process.exit(r && r.ok ? 0 : 4);
     }
   }
   if (cmd === 'scan') {
-    const phases = validPhases(pi > 0 ? String(process.argv[pi + 1] || '').split(',').map(s => s.trim()).filter(Boolean) : []);
+    let phases = [];
+    if (has('--phases')) {
+      const raw = pi >= 0 ? process.argv[pi + 1] : null;
+      if (raw == null || raw.startsWith('--') || !raw.trim()) {
+        process.stderr.write('--phases 需要逗号分隔的阶段列表，例如 system,agents。\n');
+        process.exit(2);
+      }
+      phases = validPhases(raw.split(',').map(s => s.trim()).filter(Boolean));
+      if (!phases.length) {
+        process.stderr.write('--phases 至少需要一个阶段，例如 system,agents。\n');
+        process.exit(2);
+      }
+    }
     const elevatedReliability = has('--elevated-reliability');
     if (has('--full') && has('--incremental')) {
       process.stderr.write('不能同时指定 --full 与 --incremental。\n');
@@ -190,7 +235,12 @@ async function main() {
       process.stderr.write('--elevated-reliability 需要在 --phases 中包含 health。\n');
       process.exit(2);
     }
-    const trigger = opt('--trigger') || 'cli';
+    const triggerRaw = opt('--trigger');
+    if (has('--trigger') && (!triggerRaw || triggerRaw.startsWith('--'))) {
+      process.stderr.write('--trigger 需要值：cli、schedule、autofix-rescan 或 pc-audit。\n');
+      process.exit(2);
+    }
+    const trigger = triggerRaw || 'cli';
     if (!['cli', 'schedule', 'autofix-rescan', 'pc-audit'].includes(trigger)) {
       process.stderr.write(`不支持的巡检 trigger：${trigger}\n`);
       process.exit(2);
@@ -237,4 +287,13 @@ async function main() {
   process.exit(2);
 }
 
-main().catch(e => { process.stderr.write(`${e.stack || e}\n`); process.exit(1); });
+// 计划被拒、参数不对属于「用户能改的错」：只打一行原因，不打栈；意外错误仍带栈便于定位。
+const USER_ERRORS = new Set(['BAD_PARAMS', 'UNAVAILABLE', 'NO_PLAN', 'EXPIRED', 'CONFIRM_MISMATCH',
+  'DRIFT', 'BLOCKED', 'BUSY', 'UNKNOWN_ACTION', 'BAD_LEVEL', 'NO_EXPECT', 'UNKNOWN_PHASE',
+  'NOT_FOUND', 'NO_RECORD', 'NO_UNDO', 'NOT_FINISHED', 'ROLLED_BACK', 'PURGED', 'NO_ROLLBACK',
+  'NO_CONFIRM_PHRASE', 'GUARD_REJECTED', 'LEVEL_OFF']);
+main().catch(e => {
+  const msg = e && e.message ? e.message : String(e);
+  process.stderr.write(USER_ERRORS.has(e && e.code) ? `错误：${msg}\n` : `${e && e.stack ? e.stack : msg}\n`);
+  process.exit(1);
+});

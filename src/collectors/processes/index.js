@@ -60,6 +60,7 @@ async function run(ctx) {
     note: sr.ok ? null : sr.error,
   });
   let rawServices = [];
+  let matchIndex = [];
   if (sr.ok) {
     H.recordSteps(ctx, sr.data.steps, 'processes/');
     for (const s of H.arr(sr.data.steps)) {
@@ -72,6 +73,7 @@ async function run(ctx) {
     }
     const b = buildStartup(sr.data);
     data.startup = b.startup;
+    matchIndex = b.matchIndex || [];
     for (const l of b.startupLimits) ctx.addLimit(l);
     rawServices = H.arr(sr.data.services);
     if (b.unknownServicePaths) ctx.addLimit(`${b.unknownServicePaths} 个服务读不到程序路径（权限），未纳入非 Windows 服务清单`);
@@ -93,7 +95,7 @@ async function run(ctx) {
     ctx.addLimit('启动项（Run/RunOnce/策略 Run/Winlogon/打包任务）、计划任务与服务查询失败：本部分未知，不代表没有启动项');
   }
 
-  data.protectedHits = findProtectedHits(config, { startup: data.startup, rawServices, procs });
+  data.protectedHits = findProtectedHits(config, { startup: data.startup, rawServices, procs, matchIndex });
   const taskStepOk = H.stepMap(sr.data).get('scheduledTasks')?.ok === true;
   ctx.progress(100, `进程 ${data.totals.processCount ?? '?'} 个，计划任务 ${taskStepOk ? `${data.startup.scheduledTasks.length} 个` : '本次未知'}`);
   return data;

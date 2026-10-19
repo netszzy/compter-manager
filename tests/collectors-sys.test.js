@@ -91,6 +91,21 @@ test('system.buildSystemData：版本、内存、卷与同盘分组', () => {
   assert.deepEqual(d0.letters, ['D:', 'K:']);
 });
 
+test('system.buildSystemData：缺失或非法的容量/可用空间保留为未知，不折成 0', () => {
+  const raw = systemRaw();
+  raw.volumes.push({ letter: 'G:', label: '', fileSystem: 'NTFS', size: null, free: null });
+  raw.volumes.push({ letter: 'H:', label: '', fileSystem: 'NTFS', size: 'abc', free: 12 });
+  raw.disks.push({ number: 9, model: 'Unknown', busType: 'USB', size: null });
+  raw.modules.push({ capacity: null, speed: 3600, configured: 3600 });
+  const { data } = system.buildSystemData(raw, Date.now());
+  const g = data.volumes.find(v => v.letter === 'G:');
+  assert.deepEqual([g.sizeBytes, g.freeBytes, g.freePct], [null, null, null]);
+  const h = data.volumes.find(v => v.letter === 'H:');
+  assert.deepEqual([h.sizeBytes, h.freeBytes, h.freePct], [null, 12, null], '容量未知时不能算出比例');
+  assert.equal(data.physicalDisks.find(d => d.number === 9).sizeBytes, null);
+  assert.equal(data.memory.modules.at(-1).capacityBytes, null);
+});
+
 test('system.run：Get-Disk 失败时 addError + addLimit，其余字段照常返回', async t => {
   const raw = systemRaw();
   raw.steps = raw.steps.map(s => (s.name === 'disks' ? step('disks', false, 'Access denied') : s));
@@ -294,6 +309,7 @@ test('processes.buildStartup + findProtectedHits：服务过滤、截断与勿�
     tasks: [
       { path: '\\', name: 'ClaudeQuotaWidget', state: 'Disabled', actions: 'C:\\pwsh.exe ' + 'a'.repeat(400) },
       { path: '\\', name: 'CodexLogGuard', state: 'Disabled', actions: 'COM {abc}' },
+      { path: '\\', name: 'HarmlessTask', state: 'Disabled', actions: 'C:\\tool.exe --password clash' },
     ],
     services: [
       { name: 'CoworkVMService', displayName: 'Claude', state: 'Running', startMode: 'Auto', pathName: '"C:\\Program Files\\WindowsApps\\Claude_1\\cowork-svc.exe"' },
@@ -303,7 +319,7 @@ test('processes.buildStartup + findProtectedHits：服务过滤、截断与勿�
       { name: 'secret', displayName: 'no path', state: 'Running', startMode: 'Auto', pathName: null },
     ],
   };
-  const { startup, unknownServicePaths } = processes.buildStartup(raw, env);
+  const { startup, matchIndex, unknownServicePaths } = processes.buildStartup(raw, env);
   assert.equal(startup.startupFolder[0].target, 'C:\\Windows\\System32\\wscript.exe "E:\\dash\\run.vbs"');
   assert.equal(startup.startupFolder[0].enabled, null, '未采集 StartupApproved 时不把启动项说成启用');
   assert.equal(startup.startupFolder[1].target, null);
@@ -314,14 +330,19 @@ test('processes.buildStartup + findProtectedHits：服务过滤、截断与勿�
   assert.equal(unknownServicePaths, 1);
 
   const a = processes.analyzeProcesses(processRaw(), { config: CONFIG, selfPid: 500 });
-  const hits = processes.findProtectedHits(CONFIG, { startup, rawServices: raw.services, procs: a.procs });
+  // 落盘文本里的口令值已脱敏；勿动名单必须回查采集时的原始串，否则这个命中会漏掉。
+  assert.ok(!startup.scheduledTasks.find(t => t.name === 'HarmlessTask').actions.includes('clash'));
+  const hits = processes.findProtectedHits(CONFIG, { startup, rawServices: raw.services, procs: a.procs, matchIndex });
   const keys = hits.map(h => `${h.kind}:${h.name}`);
+  assert.ok(keys.includes('task:HarmlessTask'), '脱敏后的参数仍要按原始串命中勿动名单');
   assert.ok(keys.includes('startup:Clash.lnk'));
   assert.ok(keys.includes('runKey:Verge'));
   assert.ok(keys.includes('service:CoworkVMService'));
   assert.ok(keys.includes('service:vmms'), 'System32 下的 Hyper-V 服务也要命中');
   assert.equal(keys.filter(k => k === 'process:vmms.exe').length, 1, '同名进程只记一次');
   assert.ok(!keys.includes('runKey:GameViewer'), '未配置的规则不命中');
+  const withoutIndex = processes.findProtectedHits(CONFIG, { startup, rawServices: raw.services, procs: a.procs });
+  assert.ok(!withoutIndex.some(h => h.name === 'HarmlessTask'), '对照：只看脱敏文本确实会漏');
 });
 
 test('processes.startupEnabledFromByte + buildStartup：02/06 启用，01/03/07 禁用，无记录默认启用', () => {
@@ -625,6 +646,16 @@ test('devenv.shimTargets / packageRoot', () => {
   assert.equal(devenv.isStoreAlias('C:\\Users\\x\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe'), true);
 });
 
+test('devenv.packageFromShim：只读包装器前 64 KiB，超长文件不整份读入', async () => {
+  const dir = path.join(FX_ROOT, 'shim-bound');
+  mkfile(path.join(dir, 'node_modules', 'npm', 'package.json'), JSON.stringify({ name: 'npm', version: '11.0.0' }));
+  const shim = path.join(dir, 'npm.cmd');
+  fs.writeFileSync(shim, '"%~dp0node_modules\\npm\\bin\\npm-cli.js"\r\n' + 'x'.repeat(70000) + '\r\n"%~dp0late\\node_modules\\npm\\package.json"\r\n');
+  const r = await devenv.packageFromShim(shim, ['npm']);
+  assert.deepEqual([r.name, r.version], ['npm', '11.0.0']);
+  assert.ok(r.shimText.length <= 65536, `实际读取 ${r.shimText.length} 字节`);
+});
+
 test('devenv.findNpmDirs：有界深度、不下钻 junction、按真实路径去重', async () => {
   const root = path.join(FX_ROOT, 'walk');
   const store = path.join(root, 'store', 'npm-12', 'node_modules', 'npm');
@@ -673,12 +704,12 @@ test('devenv.run：打桩 runner 与夹具目录，WSL 只用 --list --verbose',
   junction(storeNpm, path.join(L, 'pnpm', 'global', 'v11', '615c', 'node_modules', 'npm'));
   const nodePnpm = mkfile(path.join(L, 'pnpm', 'bin', 'node.EXE'));
   const nodeCodex = mkfile(path.join(L, 'OpenAI', 'Codex', 'bin', 'hash1', 'node.exe'));
-  const git = path.join(PF, 'Git', 'cmd', 'git.exe');
-  const py311 = path.join(UP, 'Python311', 'python.exe');
+  const git = mkfile(path.join(PF, 'Git', 'cmd', 'git.exe'));
+  const py311 = mkfile(path.join(L, 'Programs', 'Python', 'Python311', 'python.exe'));
   const storePy = path.join(L, 'Microsoft', 'WindowsApps', 'python.exe');
-  const uvExe = path.join(UP, '.local', 'bin', 'uv.exe');
-  const winget = path.join(L, 'Microsoft', 'WindowsApps', 'winget.exe');
-  const pyExe = path.join(L, 'Programs', 'Python', 'Launcher', 'py.exe');
+  const uvExe = mkfile(path.join(UP, '.local', 'bin', 'uv.exe'));
+  const winget = mkfile(path.join(L, 'Microsoft', 'WindowsApps', 'winget.exe'));
+  const pyExe = mkfile(path.join(L, 'Programs', 'Python', 'Launcher', 'py.exe'));
   const wslExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wsl.exe');
 
   const devRaw = {
@@ -752,6 +783,11 @@ test('devenv.run：打桩 runner 与夹具目录，WSL 只用 --list --verbose',
   assert.deepEqual(data.pythons.map(p => [p.version, p.source]), [['3.11.9', 'py-launcher'], [null, 'path']]);
   assert.ok(ctx.limits.some(l => l.includes('未检查 WSL 内部')));
   assert.deepEqual(ctx.errors, []);
+  assert.equal((await devenv.toolTrust(pyExe)).ok, true, '已知安装基内的 .exe 可执行');
+  const outsideExe = mkfile(path.join(fx, 'outside', 'tool.exe'));
+  assert.equal((await devenv.toolTrust(outsideExe)).ok, false, '任意 PATH 目录的 exe 不执行');
+  const script = mkfile(path.join(PF, 'nodejs', 'tool.cmd'));
+  assert.equal((await devenv.toolTrust(script)).ok, false, '脚本入口不执行');
 
   // 安全断言：wsl.exe 只以 --list --verbose 调用，并设置 WSL_UTF8；Store 占位 python 不执行；.cmd 包装器不执行
   const wslCalls = calls.filter(c => /wsl\.exe$/i.test(c.file));

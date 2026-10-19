@@ -297,7 +297,17 @@ async function createPlan(actionId, params, deps = {}) {
   const body = await def.plan(env, p);
   const now = env.nowMs();
   const ttlSec = (env.config.thresholds && env.config.thresholds.planTtlSeconds) || 900;
-  const phrase = typeof def.confirm === 'function' ? def.confirm(p) : null;
+  let phrase = '';
+  if (typeof def.confirm === 'function') {
+    try {
+      const rawPhrase = def.confirm(p);
+      phrase = String(rawPhrase == null ? '' : rawPhrase).trim();
+    } catch { phrase = ''; }
+  }
+  // 变更型动作的确认短语不能是空串：空短语会让 requiresConfirm 变成 false，等于无需确认即可改机。
+  if (!NON_MUTATING_KINDS.has(def.kind) && !phrase) {
+    throw reject('NO_CONFIRM_PHRASE', `动作 ${def.id} 属于变更类型（${def.kind}），确认短语为空，已拒绝生成计划`);
+  }
   const plan = {
     ...body,
     requiresConfirm: !!phrase,
@@ -397,16 +407,29 @@ async function runExecution(env, def, plan, fresh, out) {
  * （文件可改，短语必须由动作定义决定）；现场指纹在执行前还会再核一次。
  */
 async function loadPlan(planId, deps = {}) {
-  const cached = plans.get(planId);
-  if (cached) return cached;
   if (!ID_RE.test(String(planId || ''))) return null;
   const dirs = dirsOf(deps);
-  const raw = await U.readJson(path.join(dirs.plans, `${planId}.json`));
+  const file = path.join(dirs.plans, `${planId}.json`);
+  const cached = plans.get(planId);
+  if (cached) {
+    // 盘上那份是唯一事实源：别的进程执行后已删除时，内存缓存不能让计划复活。
+    try { await fsp.access(file); return cached; }
+    catch { plans.delete(planId); return null; }
+  }
+  const raw = await U.readJson(file);
   if (!raw || raw.planId !== planId) return null;
   const def = catalog.get(raw.actionId);
   if (!def) return null;
-  const phrase = typeof def.confirm === 'function' ? def.confirm(raw.params || {}) : null;
-  const plan = { ...raw, requiresConfirm: !!phrase, confirmPhrase: phrase };
+  let phrase = '';
+  if (typeof def.confirm === 'function') {
+    try {
+      const rawPhrase = def.confirm(raw.params || {});
+      phrase = String(rawPhrase == null ? '' : rawPhrase).trim();
+    } catch { phrase = ''; }
+  }
+  // 变更型动作没有非空确认短语的计划不可执行（旧文件或异常定义都不放行）。
+  if (!NON_MUTATING_KINDS.has(def.kind) && !phrase) return null;
+  const plan = { ...raw, requiresConfirm: !!phrase, confirmPhrase: phrase || null };
   plans.set(planId, plan);
   return plan;
 }

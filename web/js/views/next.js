@@ -7,6 +7,7 @@ export function createNextView(ctx) {
     const a = analysis();
     const root = h('div');
     root.append(callout('', '每个动作都先生成计划：只读重查现场，列出确切对象、命令、保留项和回滚方式。需要确认的动作必须逐字输入确认短语；执行前服务端会再核对一次现场。', I.shield));
+    if (S.scan && S.scan.aborted) root.append(callout('warn', '本次巡检已取消，结果可能不完整；建议先重新巡检，再按建议执行动作。', I.warn));
     if (!a) { root.append(empty('没有可用的分析结果，请先完成一次巡检。')); return root; }
     root.append(fixPanel());
     const suggestionBox = s => {

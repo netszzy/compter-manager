@@ -129,6 +129,8 @@ function buildStartup(raw, env = process.env) {
   const limits = startupSourceLimits(raw, { runOnce, policyRun, winlogon, packagedTasks }, idx);
   return {
     startup: { startupFolder, runKeys, runOnce, policyRun, winlogon, packagedTasks, scheduledTasks, services },
+    // 仅供同一次采集内的勿动名单匹配使用；调用方不得把它放进 data/报告。
+    matchIndex,
     unknownServicePaths: unknownPath,
     startupLimits: limits,
   };
@@ -191,10 +193,22 @@ function startupSourceLimits(raw, lists, idx) {
 }
 
 /** 勿动名单命中。服务按全部服务匹配（Hyper-V 等位于 System32，不在上面的非 Windows 服务清单里）。 */
-function findProtectedHits(config, { startup, rawServices, procs }) {
+function findProtectedHits(config, { startup, rawServices, procs, matchIndex = [] }) {
   const rules = compileProtected(config);
   const hits = [];
   const seen = new Set();
+  // 启动项用脱敏/截断之前的原始串匹配：标识 token 可能正好被 *** 吃掉或落在截断之外。
+  const rawTexts = new Map();
+  for (const m of H.arr(matchIndex)) {
+    if (!m || !m.kind) continue;
+    const key = `${m.kind}|${String(m.name || '').toLowerCase()}`;
+    if (!rawTexts.has(key)) rawTexts.set(key, []);
+    rawTexts.get(key).push(...H.arr(m.texts).map(String).filter(Boolean));
+  }
+  const textsOf = (kind, name, fallback) => {
+    const raw = rawTexts.get(`${kind}|${String(name || '').toLowerCase()}`);
+    return raw && raw.length ? raw : fallback;
+  };
   const check = (kind, name, ...texts) => {
     for (const r of rules) {
       if (!texts.some(t => t && r.re.test(String(t)))) continue;
@@ -204,9 +218,9 @@ function findProtectedHits(config, { startup, rawServices, procs }) {
       hits.push({ kind, name: String(name), reason: r.reason });
     }
   };
-  for (const f of startup.startupFolder) check('startup', f.name, f.name, f.target);
-  for (const k of startup.runKeys) check('runKey', k.name, k.name);
-  for (const t of startup.scheduledTasks) check('task', t.name, t.name);
+  for (const f of startup.startupFolder) check('startup', f.name, ...textsOf('startup', f.name, [f.name, f.target]));
+  for (const k of startup.runKeys) check('runKey', k.name, ...textsOf('runKey', k.name, [k.name]));
+  for (const t of startup.scheduledTasks) check('task', t.name, ...textsOf('task', t.name, [t.name]));
   for (const s of H.arr(rawServices)) check('service', s.name, s.name, s.displayName);
   for (const p of H.arr(procs)) check('process', p.name, p.name);
   // 未覆盖：RunOnce / 策略 Run / Winlogon / 打包启动任务四类新增源没有对应的 protectedHits.kind

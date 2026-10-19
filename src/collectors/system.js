@@ -31,6 +31,8 @@ const STEP_LIMITS = {
 };
 
 const MEDIA_UNKNOWN = new Set(['', 'unspecified', 'unknown', '0']);
+// 缺失/非法值一律记 null（未知），不能折成 0 让下游读成「已知为空」。
+const numOrNull = v => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 
 /** 纯函数：PowerShell 原始结果 -> SystemData，并给出失败步骤对应的 error/limit。 */
 function buildSystemData(raw, nowMs = Date.now()) {
@@ -56,11 +58,12 @@ function buildSystemData(raw, nowMs = Date.now()) {
     : { name: null, cores: null, logicalProcessors: null };
 
   const mhz = v => (Number(v) > 0 ? Number(v) : null);
+  const kbToBytes = v => (numOrNull(v) == null ? null : numOrNull(v) * 1024);
   const memory = {
-    totalBytes: os.totalKB != null ? Number(os.totalKB) * 1024 : null,
-    freeBytes: os.freeKB != null ? Number(os.freeKB) * 1024 : null,
+    totalBytes: kbToBytes(os.totalKB),
+    freeBytes: kbToBytes(os.freeKB),
     modules: H.arr(raw.modules).map(m => ({
-      capacityBytes: Number(m.capacity) || 0,
+      capacityBytes: numOrNull(m.capacity),
       speedMHz: mhz(m.speed),
       configuredSpeedMHz: mhz(m.configured),
     })),
@@ -77,15 +80,15 @@ function buildSystemData(raw, nowMs = Date.now()) {
     .map(v => {
       const letter = normLetter(v.letter);
       if (!letter) return null;
-      const size = Number(v.size) || 0;
-      const free = Number(v.free) || 0;
+      const size = numOrNull(v.size);
+      const free = numOrNull(v.free);
       return {
         letter,
         label: H.nonEmpty(v.label),
         fileSystem: H.nonEmpty(v.fileSystem),
         sizeBytes: size,
         freeBytes: free,
-        freePct: size > 0 ? H.round((free / size) * 100, 1) : null,
+        freePct: size > 0 && free != null ? H.round((free / size) * 100, 1) : null,
         diskNumber: letterDisk.has(letter) ? letterDisk.get(letter) : null,
       };
     })
@@ -121,7 +124,7 @@ function buildSystemData(raw, nowMs = Date.now()) {
         model: H.nonEmpty(d.model) || '',
         busType: H.nonEmpty(d.busType),
         mediaType: mt == null || MEDIA_UNKNOWN.has(String(mt).toLowerCase()) ? null : String(mt),
-        sizeBytes: Number(d.size) || 0,
+        sizeBytes: numOrNull(d.size),
         letters: lettersByDisk.get(n) || [],
       };
     })
