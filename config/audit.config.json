@@ -674,11 +674,6 @@
     }
   ],
   "entryPolicy": {
-    "keepShadowed": [
-      {
-        "command": "dsh",
-        "reason": "MACHINE.md 2026-10-13：npm 版 dsh 与 E:\\cc\\bin\\dsh.cmd 是刻意保留的同版本兜底"
-      }
-    ]
+    "keepShadowed": []
   }
 }
