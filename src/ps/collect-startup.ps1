@@ -26,12 +26,20 @@ Step 'identity' 'WindowsPrincipal.IsInRole(Administrator)' {
 }
 Step 'startupFolder' 'GetFolderPath(Startup/CommonStartup); WScript.Shell.CreateShortcut（只读属性）' {
   $sh = New-Object -ComObject WScript.Shell
+  $errs = [System.Collections.Generic.List[object]]::new()
   try {
     $list = [System.Collections.Generic.List[object]]::new()
     foreach ($pair in @(@('user', 'Startup'), @('common', 'CommonStartup'))) {
       $dir = [Environment]::GetFolderPath($pair[1])
-      if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { continue }
-      foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -Force -ErrorAction SilentlyContinue)) {
+      if (-not $dir) { continue }
+      $items = $null
+      try { $items = @(Get-ChildItem -LiteralPath $dir -File -Force -ErrorAction Stop) }
+      catch {
+        $notFound = ($_.CategoryInfo.Category -eq 'ObjectNotFound') -or ($_.CategoryInfo.Reason -eq 'ObjectNotFound') -or ($_.Exception -is [Management.Automation.ItemNotFoundException])
+        if (-not $notFound) { $errs.Add([ordered]@{ scope = $pair[0]; path = $dir; reason = $_.Exception.GetType().Name }) }
+        continue
+      }
+      foreach ($f in $items) {
         if ($f.Name -ieq 'desktop.ini') { continue }
         $target = $f.FullName
         $arguments = $null
@@ -48,26 +56,34 @@ Step 'startupFolder' 'GetFolderPath(Startup/CommonStartup); WScript.Shell.Create
       }
     }
     $out.startupFolder = $list
+    $out.startupFolderErrors = $errs
   } finally {
     [void][Runtime.InteropServices.Marshal]::ReleaseComObject($sh)
   }
 }
-Step 'runKeys' 'Get-Item HKCU/HKLM/HKLM WOW6432Node ...\CurrentVersion\Run' {
+Step 'runKeys' 'Registry.OpenSubKey HKCU/HKLM/HKLM32 ...\CurrentVersion\Run（只读值名与值）' {
   $list = [System.Collections.Generic.List[object]]::new()
+  $errs = [System.Collections.Generic.List[object]]::new()
   $keys = @(
-    @('HKCU', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'),
-    @('HKLM', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'),
-    @('HKLM32', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run')
+    @('HKCU', [Microsoft.Win32.Registry]::CurrentUser, 'Software\Microsoft\Windows\CurrentVersion\Run'),
+    @('HKLM', [Microsoft.Win32.Registry]::LocalMachine, 'Software\Microsoft\Windows\CurrentVersion\Run'),
+    @('HKLM32', [Microsoft.Win32.Registry]::LocalMachine, 'Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run')
   )
   foreach ($k in $keys) {
-    $item = Get-Item -LiteralPath $k[1] -ErrorAction SilentlyContinue
-    if ($null -eq $item) { continue }
-    foreach ($n in $item.GetValueNames()) {
-      if ($n -eq '') { continue }
-      $list.Add([ordered]@{ hive = $k[0]; name = $n; command = [string]$item.GetValue($n) })
-    }
+    $item = $null
+    try { $item = $k[1].OpenSubKey($k[2], $false) }
+    catch { $errs.Add([ordered]@{ hive = $k[0]; path = $k[2]; reason = $_.Exception.GetType().Name }); continue }
+    if ($null -eq $item) { $errs.Add([ordered]@{ hive = $k[0]; path = $k[2]; reason = 'NotFound' }); continue }
+    try {
+      foreach ($n in @($item.GetValueNames())) {
+        if ($n -eq '') { continue }
+        $list.Add([ordered]@{ hive = $k[0]; name = $n; command = [string]$item.GetValue($n) })
+      }
+    } catch { $errs.Add([ordered]@{ hive = $k[0]; path = $k[2]; reason = $_.Exception.GetType().Name }) }
+    finally { $item.Close() }
   }
   $out.runKeys = $list
+  $out.runKeysErrors = $errs
 }
 # 源名取自对 Mole 0.14.0 的 StartupSource 枚举（15 个成员，声明序 0..14，见 docs/CONTRACT.md §2.2）。
 # 每个来源用 OpenSubKey(path, $false) 打开：抛异常=读不到（权限），返回 null=键不存在，

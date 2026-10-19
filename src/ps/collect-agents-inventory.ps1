@@ -5,12 +5,22 @@ $hives = @(
   @('HKLM', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'),
   @('HKLM32', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'))
 try {
-  $res.uninstall = @(foreach ($h in $hives) {
-    Get-ItemProperty -Path $h[1] -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName } | ForEach-Object {
-      [pscustomobject]@{ hive = $h[0]; name = [string]$_.DisplayName; version = [string]$_.DisplayVersion
-        location = [string]$_.InstallLocation; publisher = [string]$_.Publisher; icon = [string]$_.DisplayIcon }
+  $entries = [System.Collections.Generic.List[object]]::new()
+  foreach ($h in $hives) {
+    $items = $null
+    try { $items = @(Get-ItemProperty -Path $h[1] -ErrorAction Stop) }
+    catch {
+      $notFound = ($_.CategoryInfo.Category -eq 'ObjectNotFound') -or ($_.CategoryInfo.Reason -eq 'ObjectNotFound') -or ($_.Exception -is [Management.Automation.ItemNotFoundException])
+      if (-not $notFound) { $res.errors["uninstall-$($h[0])"] = "$($_.Exception.GetType().Name)：$($_.Exception.Message)" }
+      continue
     }
-  })
+    foreach ($x in $items) {
+      if (-not $x.DisplayName) { continue }
+      $entries.Add([pscustomobject]@{ hive = $h[0]; name = [string]$x.DisplayName; version = [string]$x.DisplayVersion
+        location = [string]$x.InstallLocation; publisher = [string]$x.Publisher; icon = [string]$x.DisplayIcon })
+    }
+  }
+  $res.uninstall = @($entries)
 } catch { $res.errors.uninstall = $_.Exception.Message; $res.uninstall = @() }
 try {
   $res.appx = @(Get-AppxPackage | ForEach-Object {
@@ -24,7 +34,7 @@ $res.exes = @(foreach ($p in @($in.exes)) {
   try {
     $item = Get-Item -LiteralPath $p -ErrorAction Stop
   } catch {
-    $notFound = ($_.CategoryInfo.Reason -eq 'ObjectNotFound') -or ($_.Exception -is [Management.Automation.ItemNotFoundException])
+    $notFound = ($_.CategoryInfo.Category -eq 'ObjectNotFound') -or ($_.CategoryInfo.Reason -eq 'ObjectNotFound') -or ($_.Exception -is [Management.Automation.ItemNotFoundException])
     if ($notFound) { [pscustomobject]@{ path = $p; present = $false } }
     else { [pscustomobject]@{ path = $p; present = $null; error = $_.Exception.GetType().Name } }
     continue
@@ -42,7 +52,7 @@ function Read-Lnk([string]$p) {
   $item = $null
   try { $item = Get-Item -LiteralPath $p -ErrorAction Stop }
   catch {
-    $notFound = ($_.CategoryInfo.Reason -eq 'ObjectNotFound') -or ($_.Exception -is [Management.Automation.ItemNotFoundException])
+    $notFound = ($_.CategoryInfo.Category -eq 'ObjectNotFound') -or ($_.CategoryInfo.Reason -eq 'ObjectNotFound') -or ($_.Exception -is [Management.Automation.ItemNotFoundException])
     if ($notFound) { $o.exists = $false } else { $o.exists = $null; $o.error = $_.Exception.GetType().Name }
   }
   if ($item -and -not $item.PSIsContainer) { $o.exists = $true }
@@ -67,15 +77,34 @@ $res.startupDirs = $sd
 $res.startup = @(foreach ($n in @($in.startupNames)) {
   foreach ($d in $sd) {
     $p = Join-Path $d $n
-    if (Test-Path -LiteralPath $p -PathType Leaf) { $x = Read-Lnk $p; [pscustomobject]@{ name = $n; path = $x.path; target = $x.target } }
+    $item = $null
+    try { $item = Get-Item -LiteralPath $p -ErrorAction Stop }
+    catch {
+      $notFound = ($_.CategoryInfo.Category -eq 'ObjectNotFound') -or ($_.CategoryInfo.Reason -eq 'ObjectNotFound') -or ($_.Exception -is [Management.Automation.ItemNotFoundException])
+      if (-not $notFound) { $res.errors["startup-$n"] = "$($_.Exception.GetType().Name)：$p" }
+      continue
+    }
+    if ($item.PSIsContainer) { continue }
+    $x = Read-Lnk $p
+    [pscustomobject]@{ name = $n; path = $x.path; target = $x.target; error = $x.error }
   }
 })
 if ($in.path) { $env:Path = $in.path }
 $res.commands = @(foreach ($c in @($in.commands)) {
-  [pscustomobject]@{ name = $c; paths = @(Get-Command -Name $c -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }) }
+  $paths = @()
+  try { $paths = @(Get-Command -Name $c -CommandType Application -All -ErrorAction Stop | ForEach-Object { $_.Source }) }
+  catch {
+    $notFound = ($_.CategoryInfo.Category -eq 'ObjectNotFound') -or ($_.CategoryInfo.Reason -eq 'CommandNotFoundException') -or ($_.Exception -is [Management.Automation.CommandNotFoundException])
+    if (-not $notFound) { $res.errors["command-$c"] = "$($_.Exception.GetType().Name)：$($_.Exception.Message)" }
+  }
+  [pscustomobject]@{ name = $c; paths = $paths }
 })
 $res.listening = @(foreach ($port in @($in.ports)) {
   try { $n = @(Get-NetTCPConnection -State Listen -LocalPort ([int]$port) -ErrorAction Stop).Count; [pscustomobject]@{ port = [int]$port; listening = ($n -gt 0) } }
-  catch { [pscustomobject]@{ port = [int]$port; listening = $null; error = $_.Exception.Message } }
+  catch {
+    # 端口没有监听时 Get-NetTCPConnection 也会抛「No matching ...」；这是“没有”，不是查询失败。
+    $noMatch = ($_.CategoryInfo.Category -eq 'ObjectNotFound') -or ($_.FullyQualifiedErrorId -match 'NotFound') -or ($_.Exception.Message -match 'No matching .*objects|No matching MSFT_NetTCPConnection')
+    [pscustomobject]@{ port = [int]$port; listening = $(if ($noMatch) { $false } else { $null }); error = $(if ($noMatch) { $null } else { $_.Exception.Message }) }
+  }
 })
 $res | ConvertTo-Json -Depth 6 -Compress

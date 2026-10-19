@@ -10,6 +10,10 @@
 - 采集边界：注册表 PATH 的 UNC 项不传给子进程；agents 不再继承 `NODE_OPTIONS`；增量复用拒绝无权限/类型变化的目标；构建目录未遍历完不当作「没有嵌套 .git」。
 - 服务与界面：HTTP body 必须是 JSON 对象、畸形 URL 返回 404、`--port`/空闲参数校验、ping 仅 GET；前端增加请求超时与切换巡检竞态保护，固定基线真正参与差异，未知值不再画成 0。
 - 报告：保护清单的 `dirty:null` 写「未知」；Markdown 行内代码去除换行；工程目录/构建目录未知大小与 `_npx` 说明统一。
+- agents 包索引：npm/pnpm 全局目录下的包链接先解析真实路径，只有仍落在安装基内才读取 package.json；越界/UNC/无法确认的链接不跟随并记 limit。
+- PowerShell 权限错误：启动项 Run 键、启动文件夹、卸载登记、命令解析、快捷方式引用、Docker 服务与目录查询改为区分关键错误与正常不存在，权限/IO 错误写入 errors/limits，不再静默变成空列表。
+- 报告纯函数：`renderMarkdown/renderSummary/renderHandoff/renderHandoffJson` 省略 config 时使用空对象，不再自行读取磁盘配置；配置加载只留在 CLI/服务/编排层。
+- 安装/卸载回滚：winget 安装后记录版本，npm 重装后记录版本；回滚前重新查询当前版本，版本不同（可能被用户升级）或无法核对时拒绝卸载/覆盖；重复安装回滚只允许在未安装时恢复原版本。
 
 ## 5.0.0（2026-10-19）
 

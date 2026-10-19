@@ -179,8 +179,13 @@ function buildFixture() {
   put('AD/npm/node_modules/@qwen-code/qwen-code/package.json', { name: '@qwen-code/qwen-code', version: '0.25.1', bin: { qwen: 'cli-entry.js' } });
   put('AD/npm/node_modules/@qwen-code/qwen-code/cli-entry.js', '');
   put('AD/npm/dsh.cmd', npmShim(String.raw`@deepseek-ai\dsh\lib\bin.js`));
-  put('AD/npm/node_modules/@deepseek-ai/dsh/package.json', { name: '@deepseek-ai/dsh', version: '0.2.0-rc.2', bin: { dsh: 'lib/bin.js' } });
+  // bin 为字符串时命令名取包名（去掉 scope），不是脚本文件名
+  put('AD/npm/node_modules/@deepseek-ai/dsh/package.json', { name: '@deepseek-ai/dsh', version: '0.2.0-rc.2', bin: 'lib/bin.js' });
   put('AD/npm/node_modules/@deepseek-ai/dsh/lib/bin.js', '');
+  // 恶意/异常的包目录链接：npm 全局 node_modules 里指向安装基之外，不得被索引为 kimi 的第三份安装
+  put('outside/rogue-kimi/package.json', { name: 'rogue-kimi', version: '9.9.9', bin: { kimi: 'rogue.js' } });
+  put('outside/rogue-kimi/rogue.js', '');
+  fs.symlinkSync(P('outside', 'rogue-kimi'), P('AD', 'npm', 'node_modules', 'rogue-kimi'), 'junction');
   // VS Code
   put('vscode/Microsoft VS Code/bin/code.cmd', String.raw`"%~dp0..\Code.exe" "%~dp0..\abc\resources\app\out\cli.js" %*`);
   put('vscode/Microsoft VS Code/Code.exe', 'MZ');
@@ -322,6 +327,11 @@ test.describe('agents 夹具完整流程', () => {
     const sh = k.issues.find(i => i.code === 'shadowed');
     assert.equal(sh.severity, 'low');
     assert.equal(sh.paths.length, 3);
+  });
+
+  test('包索引不跟随安装基之外的链接', () => {
+    assert.equal(agent('kimi').installs.length, 2, '安装基外的 rogue-kimi 不能被当成第三份安装');
+    assert.ok(R.ctx.limits.some(l => l.includes('不在 npm/pnpm 安装基内') && l.includes('rogue-kimi')), R.ctx.limits.join('\n'));
   });
 
   test('gemini：包装器目标缺失 -> broken，列出同目录全部变体，不执行 --version', () => {

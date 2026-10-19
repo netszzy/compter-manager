@@ -501,6 +501,18 @@ test('processes.buildStartup：四个新源单独成组，source 只用 Mole 的
   assert.equal(startup.packagedTasks[0].flags, null, '清单里没有 Flags 属性时保持未知，不编造');
 });
 
+test('启动项权限错误转成 limit：Run 键与启动文件夹不再静默为空', () => {
+  const raw = {
+    startupApproved: [], startupFolder: [], runKeys: [], runOnce: [], policyRun: [], winlogon: [],
+    packagedTasks: [], tasks: [], services: [],
+    runKeysErrors: [{ hive: 'HKLM', path: 'Software\\Microsoft\\Windows\\CurrentVersion\\Run', reason: 'UnauthorizedAccessException' }],
+    startupFolderErrors: [{ scope: 'user', path: 'C:\\Users\\u\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup', reason: 'UnauthorizedAccessException' }],
+  };
+  const { startupLimits } = processes.buildStartup(raw, { SystemRoot: 'C:\\Windows' });
+  assert.ok(startupLimits.some(l => l.includes('Run 键无法打开')), startupLimits.join('\n'));
+  assert.ok(startupLimits.some(l => l.includes('启动文件夹无法读取')), startupLimits.join('\n'));
+});
+
 test('processes.buildStartup：RunOnce 用 StartupApproved\\RunOnce，键没打开时只记 null 且不编造启用', () => {
   const raw = newSourcesRaw();
   const { startup, startupLimits } = processes.buildStartup(raw, { SystemRoot: 'C:\\Windows' });

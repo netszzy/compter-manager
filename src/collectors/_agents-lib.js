@@ -239,14 +239,17 @@ async function statExists(p) {
 /** 从盘符根逐段 lstat；遇到重解析点立即返回，不进入其目标（避免 junction 指向 UNC 时触网）。 */
 async function pathHasReparse(p) {
   const abs = W.resolve(String(p || ''));
-  if (!/^[A-Za-z]:\\/.test(abs)) return { reparse: false, missing: true };
+  if (!/^[A-Za-z]:\\/.test(abs)) return { reparse: false, missing: true, nonlocal: true };
   const root = W.parse(abs).root;
   let cur = root;
   const segs = abs.slice(root.length).split(/[\\/]+/).filter(Boolean);
   for (const seg of segs) {
     cur = W.join(cur, seg);
     let st;
-    try { st = await fsp.lstat(cur); } catch { return { reparse: false, missing: true, at: cur }; }
+    try { st = await fsp.lstat(cur); } catch (e) {
+      const vanished = e && (e.code === 'ENOENT' || e.code === 'ENOTDIR');
+      return { reparse: false, missing: true, error: vanished ? null : (e && e.code) || 'ERROR', at: cur };
+    }
     if (st.isSymbolicLink()) return { reparse: true, missing: false, at: cur };
   }
   return { reparse: false, missing: false, at: abs };

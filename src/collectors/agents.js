@@ -13,6 +13,7 @@ const U = require('../util');
 const L = require('./_agents-lib');
 const { PROCS } = require('./processes/constants.js');
 
+const arr = v => (Array.isArray(v) ? v : []);
 const VERSION_TIMEOUT_MS = 20000;
 const INVENTORY_TIMEOUT_MS = 90000;
 const FS_CONCURRENCY = 8;
@@ -156,16 +157,94 @@ function makeRunVersion(ctx, childEnv) {
  * 'absent' 目录确实不存在、'denied' 读不了（未知，不是「没有包」）、'ok' 正常、'truncated' 达到每根上限（下界）。
  * stats.scopeDenied 记 @scope 子目录列不出来的次数（同样是未知，不能当成「该作用域没有包」）。
  */
-async function scanNodeModules(nm, meta, out, limitFs, stats = { scopeDenied: 0 }) {
+const insideAny = (roots, p) => roots.some(r => {
+  try { return L.normKey(r) === L.normKey(p) || U.isInside(r, p); } catch { return false; }
+});
+
+/**
+ * 包索引只接受「真实路径仍在已知安装基内」的目录。
+ * node_modules 里的链接可以指向任意目录（甚至是 UNC），跟随它读 package.json 会把外部内容当成
+ * 本机全局安装，进而影响重复安装判断与卸载计划；这里在读取前先解析真实路径并失败关闭。
+ * allowedRoots 是 npm/pnpm 安装基及其真实路径。
+ * @returns {{ok:boolean, real?:string, reason?:string}}
+ */
+/**
+ * 解析路径时先逐段 lstat/readlink，遇到链接只在“目标仍是本地盘符路径”时才继续；
+ * 不能先用 realpath：junction 指向 UNC 时 realpath 本身就可能触发 SMB 认证。
+ */
+async function safeRealPath(p) {
+  let cur = W.resolve(p);
+  for (let i = 0; i < 8; i++) {
+    const rp = await L.pathHasReparse(cur);
+    if (rp.missing) return { ok: false, reason: rp.nonlocal ? 'nonlocal' : rp.error ? 'unreadable' : 'missing' };
+    if (!rp.reparse) {
+      const real = await U.realpathSafe(cur);
+      return real ? { ok: true, real } : { ok: false, reason: 'realpath-unconfirmed' };
+    }
+    let target;
+    try { target = await fsp.readlink(rp.at); } catch { return { ok: false, reason: 'link-unreadable' }; }
+    const abs = W.isAbsolute(target) ? target : W.resolve(W.dirname(rp.at), target);
+    if (!/^[A-Za-z]:[\\/]/.test(abs)) return { ok: false, reason: 'link-nonlocal' };
+    const rel = W.relative(rp.at, cur);
+    cur = rel ? W.join(abs, rel) : abs;
+  }
+  return { ok: false, reason: 'link-chain' };
+}
+
+async function trustedPackageDir(dir, allowedRoots) {
+  let st;
+  try { st = await fsp.lstat(dir); } catch (e) {
+    return { ok: false, reason: e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? 'missing' : 'unreadable' };
+  }
+  const link = st.isSymbolicLink();
+  if (!link && !st.isDirectory()) return { ok: false, reason: 'not-directory' };
+  const resolved = await safeRealPath(dir);
+  if (!resolved.ok) return { ok: false, reason: resolved.reason };
+  const real = resolved.real;
+  if (!/^[A-Za-z]:[\\/]/.test(real)) return { ok: false, reason: 'realpath-unconfirmed' };
+  if (!insideAny(allowedRoots, real)) return { ok: false, reason: link ? 'link-outside-bases' : 'dir-outside-bases' };
+  return { ok: true, real };
+}
+
+/**
+ * 扫一个 node_modules。返回值必须被调用方接住：
+ * 'absent' 目录确实不存在、'denied' 读不了（未知，不是「没有包」）、'ok' 正常、'truncated' 达到每根上限（下界）。
+ * stats.scopeDenied 记 @scope 子目录列不出来的次数（同样是未知，不能当成「该作用域没有包」）。
+ * 任何被跟随的目录都必须落在 allowedRoots（npm/pnpm 安装基的真实路径）内。
+ */
+async function scanNodeModules(nm, meta, out, limitFs, stats = { scopeDenied: 0 }, allowedRoots = []) {
+  // 先解析真实路径再碰文件系统：基目录本身可能是指向 UNC 的 junction，直接 lstat/readdir 会触发 SMB。
+  const rootResolved = await safeRealPath(nm);
+  if (!rootResolved.ok) {
+    if (rootResolved.reason === 'missing') return 'absent';
+    stats.untrustedRoot = (stats.untrustedRoot || 0) + 1;
+    return 'untrusted';
+  }
+  const rootReal = rootResolved.real;
+  if (!/^[A-Za-z]:[\\/]/.test(rootReal) || !insideAny(allowedRoots, rootReal)) {
+    stats.untrustedRoot = (stats.untrustedRoot || 0) + 1;
+    return 'untrusted';
+  }
+  let rootSt;
+  try { rootSt = await fsp.lstat(rootReal); } catch { return 'denied'; }
+  if (!rootSt.isDirectory()) return 'absent';
   let ents;
-  try { ents = await fsp.readdir(nm, { withFileTypes: true }); } catch (e) {
+  try { ents = await fsp.readdir(rootReal, { withFileTypes: true }); } catch (e) {
     return e.code === 'ENOENT' ? 'absent' : 'denied';
   }
+  const noteUntrusted = (p, reason) => {
+    if (reason === 'missing') return;
+    stats.untrusted = (stats.untrusted || 0) + 1;
+    stats.untrustedSample = stats.untrustedSample || [];
+    if (stats.untrustedSample.length < 3) stats.untrustedSample.push(`${p}（${reason}）`);
+  };
   const dirs = [];
   for (const e of ents) {
     if (e.name.startsWith('.') || !(e.isDirectory() || e.isSymbolicLink())) continue;
-    const p = W.join(nm, e.name);
+    const p = W.join(rootReal, e.name);
     if (e.name.startsWith('@')) {
+      const scope = await trustedPackageDir(p, allowedRoots);
+      if (!scope.ok) { noteUntrusted(p, scope.reason); continue; }
       let sub = [];
       try { sub = await fsp.readdir(p); } catch { stats.scopeDenied++; }
       for (const s of sub) if (!s.startsWith('.')) dirs.push(W.join(p, s));
@@ -173,13 +252,20 @@ async function scanNodeModules(nm, meta, out, limitFs, stats = { scopeDenied: 0 
     if (dirs.length >= MAX_PKGS_PER_ROOT) break;
   }
   await Promise.all(dirs.slice(0, MAX_PKGS_PER_ROOT).map(dir => limitFs(async () => {
-    const j = await U.readJson(W.join(dir, 'package.json'));
+    const trust = await trustedPackageDir(dir, allowedRoots);
+    if (!trust.ok) { noteUntrusted(dir, trust.reason); return; }
+    // package.json 本身是链接时不跟随：链接目标不受包目录真实路径的约束。
+    const pj = W.join(dir, 'package.json');
+    const pjSt = await fsp.lstat(pj).catch(() => null);
+    if (!pjSt || !pjSt.isFile() || pjSt.isSymbolicLink() || pjSt.size > 2 * 1024 * 1024) return;
+    const j = await U.readJson(pj);
     if (!j || typeof j.name !== 'string') return;
+    // npm 语义：bin 为字符串时，命令名是包名（去掉 scope），不是脚本文件名。
     const bins = typeof j.bin === 'string' ? [j.name.replace(/^@[^/]+\//, '')]
       : (j.bin && typeof j.bin === 'object' ? Object.keys(j.bin) : []);
     out.push({
       name: j.name, version: typeof j.version === 'string' ? j.version : null, bins: bins.map(lower),
-      dir, real: (await U.realpathSafe(dir)) || dir, ...meta,
+      dir, real: trust.real, ...meta,
     });
   })));
   return dirs.length >= MAX_PKGS_PER_ROOT ? 'truncated' : 'ok';
@@ -189,10 +275,19 @@ async function buildPackageIndex(bases, limitFs, ctx) {
   const out = [];
   const notes = [];
   const scanStats = { scopeDenied: 0 };
-  // 每个调用点都要接住返回状态：'denied'/'truncated' 都只能记成缺口，不能当成「这里没有包」。
+  // 安装基的「字面路径 + 真实路径」都算允许范围：基目录本身可以是指向另一本地目录的链接，
+  // 但 node_modules 里的包再链接到基外（例如公共目录或 UNC）时不跟随。
+  const allowedRoots = [];
+  for (const b of [bases && bases.npm, bases && bases.pnpm].filter(Boolean)) {
+    allowedRoots.push(b);
+    const resolved = await safeRealPath(b);
+    if (resolved.ok) allowedRoots.push(resolved.real);
+  }
+  // 每个调用点都要接住返回状态：'denied'/'truncated'/'untrusted' 都只能记成缺口，不能当成「这里没有包」。
   const scan = async (nm, meta) => {
-    const st = await scanNodeModules(nm, meta, out, limitFs, scanStats);
+    const st = await scanNodeModules(nm, meta, out, limitFs, scanStats, allowedRoots);
     if (st === 'denied') notes.push(`${nm} 无法读取，其中的包未纳入`);
+    else if (st === 'untrusted') notes.push(`${nm} 的真实路径不在 npm/pnpm 安装基内，整个根未跟随`);
     else if (st === 'truncated') notes.push(`${nm} 的包目录超过 ${MAX_PKGS_PER_ROOT} 个，只收录前 ${MAX_PKGS_PER_ROOT} 个（索引是下界）`);
     return st;
   };
@@ -204,15 +299,28 @@ async function buildPackageIndex(bases, limitFs, ctx) {
     await scan(W.join(prefix, 'node_modules'), { manager: 'npm', npmPrefix: prefix });
   }
   // pnpm 全局：<pnpm>\global\<v>\node_modules（旧布局）与 <pnpm>\global\<v>\<id>\node_modules（pnpm 11 每包隔离）
-  const g = W.join(bases.pnpm, 'global');
+  const gLexical = W.join(bases.pnpm, 'global');
+  const gResolved = await safeRealPath(gLexical);
   let versions = [];
-  try { versions = await fsp.readdir(g, { withFileTypes: true }); } catch (e) {
-    if (e.code !== 'ENOENT') notes.push(`${g} 无法读取，pnpm 全局包未纳入`);
+  if (!gResolved.ok) {
+    if (gResolved.reason !== 'missing') notes.push(`${gLexical} 的真实路径无法确认（${gResolved.reason}），pnpm 全局包未纳入`);
+  } else {
+    try { versions = await fsp.readdir(gResolved.real, { withFileTypes: true }); } catch (e) {
+      if (e.code !== 'ENOENT') notes.push(`${gLexical} 无法读取，pnpm 全局包未纳入`);
+    }
   }
+  const g = gResolved.ok ? gResolved.real : gLexical;
   let visited = 0, truncated = false, idDirsDenied = 0;
   for (const v of versions) {
     if (!(v.isDirectory() || v.isSymbolicLink())) continue;
     const vp = W.join(g, v.name);
+    const vTrust = await trustedPackageDir(vp, allowedRoots);
+    if (!vTrust.ok) {
+      scanStats.untrusted = (scanStats.untrusted || 0) + 1;
+      scanStats.untrustedSample = scanStats.untrustedSample || [];
+      if (scanStats.untrustedSample.length < 3) scanStats.untrustedSample.push(`${vp}（${vTrust.reason}）`);
+      continue;
+    }
     await scan(W.join(vp, 'node_modules'), { manager: 'pnpm', npmPrefix: null });
     let ids = [];
     try { ids = await fsp.readdir(vp, { withFileTypes: true }); } catch { idDirsDenied++; continue; }
@@ -223,8 +331,15 @@ async function buildPackageIndex(bases, limitFs, ctx) {
     for (const id of ids) {
       if (visited >= MAX_PNPM_GLOBAL_DIRS) { truncated = true; break; }
       const idPath = W.join(vp, id.name);
+      const idTrust = await trustedPackageDir(idPath, allowedRoots);
+      if (!idTrust.ok) {
+        scanStats.untrusted = (scanStats.untrusted || 0) + 1;
+        scanStats.untrustedSample = scanStats.untrustedSample || [];
+        if (scanStats.untrustedSample.length < 3) scanStats.untrustedSample.push(`${idPath}（${idTrust.reason}）`);
+        continue;
+      }
       // pnpm 11 的哈希名符号链接指向同级实目录，同一实目录只扫一次
-      const real = L.normKey((await U.realpathSafe(idPath)) || idPath);
+      const real = L.normKey(idTrust.real);
       if (seenReal.has(real)) continue;
       seenReal.add(real);
       visited++;
@@ -234,6 +349,10 @@ async function buildPackageIndex(bases, limitFs, ctx) {
   if (truncated) notes.push(`pnpm 全局目录超过 ${MAX_PNPM_GLOBAL_DIRS} 个，只检查了前 ${MAX_PNPM_GLOBAL_DIRS} 个（结果为下界）`);
   if (idDirsDenied) notes.push(`${idDirsDenied} 个 pnpm 全局版本目录列不出子项，其中的包未纳入`);
   if (scanStats.scopeDenied) notes.push(`${scanStats.scopeDenied} 个 @scope 目录列不出来，这些作用域里的包未纳入`);
+  if (scanStats.untrustedRoot) notes.push(`${scanStats.untrustedRoot} 个 node_modules 根的真实路径不在 npm/pnpm 安装基内，整个根未跟随`);
+  if (scanStats.untrusted) {
+    notes.push(`${scanStats.untrusted} 个包目录链接或真实路径不在 npm/pnpm 安装基内，未跟随、未纳入索引${scanStats.untrustedSample && scanStats.untrustedSample.length ? `（${scanStats.untrustedSample.join('；')}）` : ''}`);
+  }
   for (const n of notes) ctx.addLimit(`包安装索引：${n}`);
   return out;
 }
@@ -539,6 +658,12 @@ async function collect(d) {
       ctx.addError(`inventory-${k}`, v);
       ctx.addLimit(`盘点子项 ${k} 失败：${String(v).slice(0, 120)}；相关项的 found=false 不代表未安装`);
     }
+    // 单项查询失败（快捷方式/启动项/端口监听）不阻断整步，但必须进 limit，不能把「读不到」当成「没有」。
+    const soft = [];
+    for (const s of arr(invData.shortcuts)) if (s && s.error) soft.push(`快捷方式 ${s.path || '?'}（${s.error}）`);
+    for (const s of arr(invData.startup)) if (s && s.error) soft.push(`启动项 ${s.name || '?'}（${s.error}）`);
+    for (const x of arr(invData.listening)) if (x && x.error) soft.push(`端口 ${x.port == null ? '?' : x.port}（${x.error}）`);
+    if (soft.length) ctx.addLimit(`${soft.length} 项安装盘点查询失败，相关状态未知：${soft.slice(0, 3).join('；')}${soft.length > 3 ? ' 等' : ''}`);
   }
   const look = buildLookup(invData);
   await loadManifests(look, config, limitFs);

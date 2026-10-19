@@ -1,5 +1,5 @@
 'use strict';
-const { SEVERITY_LABEL, code, countedItems, ensureAnalysis, fmtNum, gib, isCanceled, isFixRescan, isNum, itemSize, loadConfigSafe, localTime, mdText, objs, sectionInfo, strs, sumPhrase, totalPhrase, triggerLabel, triggerOf } = require('./util.js');
+const { SEVERITY_LABEL, code, countedItems, ensureAnalysis, fmtNum, gib, isCanceled, isFixRescan, isNum, itemSize, localTime, mdText, objs, sectionInfo, strs, sumPhrase, totalPhrase, triggerLabel, triggerOf } = require('./util.js');
 
 // ---------- 交接说明 ----------
 
@@ -40,7 +40,7 @@ function baseline(scan) {
 
 function renderHandoff(scan, config) {
   if (scan && scan.loadError) return `巡检交接不可用：无法安全读取巡检 ${scan.id || ''}：${scan.loadError}。原始 scan.json 未被修改。`;
-  const cfg = config && typeof config === 'object' ? config : loadConfigSafe();
+  const cfg = config && typeof config === 'object' ? config : {};
   const a = ensureAnalysis(scan, cfg);
   const s = scan || {};
   const out = [];

@@ -22,10 +22,16 @@ Step 'events' 'Get-WinEvent System（近 {{EVENT_DAYS}} 天，Level 1-3，disk/N
 }
 Step 'gpu' 'nvidia-smi --query-gpu=${GPU_FIELDS.join(',')} --format=csv,noheader,nounits' {
   $exe = $null
-  $cmd = Get-Command nvidia-smi -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  $cmdError = $null
+  try { $cmd = Get-Command nvidia-smi -CommandType Application -ErrorAction Stop | Select-Object -First 1 }
+  catch {
+    $notFound = ($_.CategoryInfo.Category -eq 'ObjectNotFound') -or ($_.CategoryInfo.Reason -eq 'CommandNotFoundException') -or ($_.Exception -is [Management.Automation.CommandNotFoundException])
+    if (-not $notFound) { $cmdError = "$($_.Exception.GetType().Name)：$($_.Exception.Message)" }
+    $cmd = $null
+  }
   if ($cmd) { $exe = $cmd.Source }
   elseif (Test-Path -LiteralPath "$env:SystemRoot\System32\nvidia-smi.exe") { $exe = "$env:SystemRoot\System32\nvidia-smi.exe" }
-  $out.gpu = [ordered]@{ tool = $exe; lines = @(); code = $null; skipped = $null }
+  $out.gpu = [ordered]@{ tool = $exe; lines = @(); code = $null; skipped = $cmdError }
   if ($exe) {
     # PATH 前置目录可写时，任意同名程序都可能被执行；只信任 System32 / NVIDIA 安装目录。
     $full = [IO.Path]::GetFullPath($exe).ToLowerInvariant()

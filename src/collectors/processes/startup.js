@@ -145,9 +145,15 @@ function startupSourceLimits(raw, lists, idx) {
     if (d.other.length) limits.push(`${label} 键读取失败：${d.other.join('、')}，该来源的启动项未知`);
     if (d.missing.length) limits.push(`${label} 键不存在：${d.missing.join('、')}（该来源没有登记项，不是被禁用）`);
   };
+  pushKeyErrors('Run', 'runKeysErrors');
   pushKeyErrors('RunOnce', 'runOnceErrors');
   pushKeyErrors('策略 Run', 'policyRunErrors');
   pushKeyErrors('Winlogon', 'winlogonErrors');
+  const folderErrs = H.arr(raw.startupFolderErrors);
+  if (folderErrs.length) {
+    const denied = folderErrs.filter(e => e && e.reason !== 'NotFound').map(e => `${e.scope || '?'} ${e.path || '?'}（${e.reason || 'Unknown'}）`);
+    if (denied.length) limits.push(`启动文件夹无法读取：${denied.join('、')}，其中的启动项未知`);
+  }
 
   if (lists.runOnce.length && !idx.openedKnown) {
     limits.push('本次未记录 StartupApproved\\RunOnce 键是否存在，RunOnce 的启用状态全部记为未知');

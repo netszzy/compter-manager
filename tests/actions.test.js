@@ -497,16 +497,16 @@ test('entry.reinstall：失效包装器排在 PATH 前面时阻断；隔离后�
   const scan = clone(fx.scan);
   scan.sections.devenv = { status: 'ok', data: { tools: [{ id: 'node', found: true, path: path.join(dir, 'nodejs', 'node.exe') }, { id: 'npm', found: true, path: npmCmd }] }, evidence: [], limits: [], errors: [] };
   scan.sections.agents.data.pathDirs.push({ index: 3, dir: prefix, scope: 'user', exists: true });
-  let installed = false;
+  let installedVersion = null;
   const runShim = stubRunner(async (file, args) => {
     const line = args.join(' ');
     if (line === 'prefix -g') return { stdout: `${prefix}\n` };
-    if (line === 'ls -g @google/gemini-cli --depth=0 --json') {
-      return { stdout: JSON.stringify(installed ? { dependencies: { '@google/gemini-cli': { version: '0.9.0' } } } : {}) };
+    if (line.startsWith('ls -g') && line.includes('@google/gemini-cli')) {
+      return { stdout: JSON.stringify(installedVersion ? { dependencies: { '@google/gemini-cli': { version: installedVersion } } } : {}) };
     }
-    if (line === 'install -g @google/gemini-cli') { installed = true; await writeFile(path.join(prefix, 'gemini.cmd'), '@echo off'); return { stdout: 'added 1 package' }; }
+    if (line === 'install -g @google/gemini-cli') { installedVersion = '0.9.0'; await writeFile(path.join(prefix, 'gemini.cmd'), '@echo off'); return { stdout: 'added 1 package' }; }
     if (file.endsWith('gemini.cmd') && line === '--version') return { stdout: '0.9.0\n' };
-    if (line === 'uninstall -g @google/gemini-cli') { installed = false; return { stdout: 'removed 1 package' }; }
+    if (line === 'uninstall -g @google/gemini-cli') { installedVersion = null; return { stdout: 'removed 1 package' }; }
     return null;
   });
   const d = depsFor(dir, { scan, runShim });
@@ -523,10 +523,48 @@ test('entry.reinstall：失效包装器排在 PATH 前面时阻断；隔离后�
   assert.equal(p2.blocked, false, JSON.stringify(p2.prechecks));
   const rec = await A.executePlan(p2.planId, '重新安装 gemini', mkio(), d);
   assert.equal(rec.status, 'succeeded', JSON.stringify(rec.verify));
-  assert.deepEqual(rec.undo, { npm: npmCmd, uninstall: '@google/gemini-cli' });
+  assert.deepEqual(rec.undo, { npm: npmCmd, uninstall: '@google/gemini-cli', prefix, installedVersion: '0.9.0', versionError: null });
   const rb = await A.rollback(rec.id, `回滚 ${rec.id.slice(0, 6)}`, mkio(), d);
   assert.equal(rb.ok, true, rb.summary);
   assert.deepEqual(runShim.calls.at(-1).args, ['uninstall', '-g', '@google/gemini-cli']);
+
+  // 安装后用户升级了版本：回滚必须拒绝卸载，而不是删掉新版本
+  const p3 = await A.createPlan('entry.reinstall', { command: 'gemini' }, d);
+  const rec3 = await A.executePlan(p3.planId, '重新安装 gemini', mkio(), d);
+  assert.equal(rec3.status, 'succeeded');
+  installedVersion = '1.0.0';
+  const callsBefore = runShim.calls.length;
+  const rb2 = await A.rollback(rec3.id, `回滚 ${rec3.id.slice(0, 6)}`, mkio(), d);
+  assert.equal(rb2.ok, false);
+  assert.match(rb2.summary, /不同.*拒绝/);
+  assert.equal(runShim.calls.slice(callsBefore).filter(c => c.args[0] === 'uninstall').length, 0, '拒绝后不应执行卸载');
+  assert.equal(installedVersion, '1.0.0');
+});
+
+test('winget 安装回滚：安装后版本被升级时拒绝卸载', async () => {
+  const def = catalog.get('tools.install-wiztree');
+  let version = '26.00';
+  const calls = [];
+  const env = {
+    run: async (file, args) => {
+      calls.push([file, ...args]);
+      if (args[0] === 'list') {
+        return { code: 0, stdout: `WizTree  AntibodySoftware.WizTree  ${version}  26.10  winget\n`, stderr: '', error: null, timedOut: false, truncated: false, ms: 1 };
+      }
+      return { code: 0, stdout: '', stderr: '', error: null, timedOut: false, truncated: false, ms: 1 };
+    },
+  };
+  const plan = { commands: [{ display: 'winget install', file: process.execPath, args: ['install', '--id', 'AntibodySoftware.WizTree'] }] };
+  const io = { log: () => {} };
+  const rec = await def.execute(env, plan, io);
+  assert.equal(rec.ok, true);
+  assert.equal(rec.undo.installedVersion, '26.00');
+  version = '26.10';
+  const before = calls.length;
+  const rb = await def.rollback(env, { undo: rec.undo }, io);
+  assert.equal(rb.ok, false);
+  assert.match(rb.summary, /不同（可能已被升级）/);
+  assert.equal(calls.slice(before).filter(c => c[1] === 'uninstall').length, 0, '不应执行 winget uninstall');
 });
 
 test('entry.remove-duplicate：快捷方式引用这份安装时阻断，命令与回滚为 pnpm remove/add；安装不在 pnpm 全局根内时阻断', async () => {
@@ -589,6 +627,33 @@ test('entry.remove-duplicate：快捷方式引用这份安装时阻断，命令�
   assert.equal(p3.blocked, true);
   assert.ok(p3.prechecks.some(c => c.name.includes('pnpm 全局根') && !c.ok && c.blocking));
   await assert.rejects(A.createPlan('entry.remove-duplicate', { ...params, manager: 'yarn' }, d), /只支持 pnpm 或 npm/);
+});
+
+test('entry.remove-duplicate 回滚：旧记录从 --prefix 恢复查询位置，已安装不同版本时拒绝覆盖', async () => {
+  const def = catalog.get('entry.remove-duplicate');
+  const prefix = path.join(await caseDir('dup-rb'), 'prefix with space');
+  const spec = '@moonshot/kimi-cli@0.22.1';
+  const calls = [];
+  let current = null;
+  const env = {
+    run: async (file, args) => {
+      calls.push(args);
+      if (args[0] === 'ls') {
+        return { code: 0, stdout: JSON.stringify(current ? { dependencies: { '@moonshot/kimi-cli': { version: current } } } : {}), stderr: '', error: null, timedOut: false, truncated: false, ms: 1 };
+      }
+      return { code: 0, stdout: '', stderr: '', error: null, timedOut: false, truncated: false, ms: 1 };
+    },
+  };
+  const io = { log: () => {} };
+  // 旧记录没有 undo.prefix，只能从 addArgs 的 --prefix 恢复；路径含空格也必须能查询（这里走 .exe 直跑）。
+  const undo = { manager: 'npm', file: process.execPath, args: ['install', '-g', '--prefix', prefix, spec], packageName: '@moonshot/kimi-cli', version: '0.22.1' };
+  const ok = await def.rollback(env, { undo }, io);
+  assert.equal(ok.ok, true, ok.summary);
+  assert.ok(calls.some(a => a[0] === 'install' && a.includes(prefix)));
+  current = '0.23.0';
+  const blocked = await def.rollback(env, { undo }, io);
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.summary, /不同.*拒绝覆盖/);
 });
 
 test('entry.remove-duplicate：npm 以非默认 prefix 安装的副本用 npm uninstall -g --prefix，回滚用同一 prefix 重装', async () => {

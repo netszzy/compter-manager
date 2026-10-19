@@ -1,6 +1,6 @@
 'use strict';
 // 机器可读交接：给另一个 Agent 的稳定 JSON。字段只增不改；不嵌 HTML，不包含凭据/命令行。
-const { ensureAnalysis, loadConfigSafe, objs, strs, isNum } = require('./util.js');
+const { ensureAnalysis, objs, strs, isNum } = require('./util.js');
 
 const arr = v => (Array.isArray(v) ? v : []);
 const briefFinding = f => ({
@@ -14,7 +14,7 @@ const briefFinding = f => ({
 });
 
 function renderHandoffJson(scan, config, context = {}) {
-  const cfg = config && typeof config === 'object' ? config : loadConfigSafe();
+  const cfg = config && typeof config === 'object' ? config : {};
   const a = ensureAnalysis(scan, cfg);
   const s = scan || {};
   // loadError / 分析失败 / 取消：不能让交接 JSON 看起来像一份完整结论。

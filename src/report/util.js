@@ -92,10 +92,6 @@ function boldLead(text) {
   return cut != null && cut < s.length - 1 ? `**${s.slice(0, cut + 1)}** ${mdText(s.slice(cut + 1))}` : `**${s}**`;
 }
 
-function loadConfigSafe() {
-  try { return U.loadConfig(); } catch { return {}; }
-}
-
 function validAnalysis(a) {
   return !!(a && typeof a === 'object' && Array.isArray(a.findings) && a.cleanup && Array.isArray(a.cleanup.tiers));
 }
@@ -216,4 +212,4 @@ function header(scan, a) {
   return out;
 }
 
-module.exports = { CHAPTERS, STORAGE_SENSE_DOC, CATEGORY_LABEL, VERSION_SOURCE, objs, strs, isNum, str, esc, code, gib, mib, pad2, uniq, sizeAuto, SEG, PATH_RE, mdText, TRIGGER_LABEL, triggerOf, triggerLabel, isFixRescan, isCanceled, table, localTime, tzLabel, sameDay, boldLead, loadConfigSafe, validAnalysis, ensureAnalysis, notCollected, sectionBanner, toolOf, cfgTool, link, findingsOf, spaceLower, itemLower, itemSize, countedItems, totalPhrase, tierSum, sumPhrase, cleanupItem, header, fmtNum, fmtInt, fmtGiB, fmtMiB, measureState, sectionInfo, taskStateLabel, MANAGER_LABEL, BUILD_KIND_LABEL, STATUS_LABEL, SEVERITY_LABEL, formatBytes, CACHE_NOT_BACKUP };
+module.exports = { CHAPTERS, STORAGE_SENSE_DOC, CATEGORY_LABEL, VERSION_SOURCE, objs, strs, isNum, str, esc, code, gib, mib, pad2, uniq, sizeAuto, SEG, PATH_RE, mdText, TRIGGER_LABEL, triggerOf, triggerLabel, isFixRescan, isCanceled, table, localTime, tzLabel, sameDay, boldLead, validAnalysis, ensureAnalysis, notCollected, sectionBanner, toolOf, cfgTool, link, findingsOf, spaceLower, itemLower, itemSize, countedItems, totalPhrase, tierSum, sumPhrase, cleanupItem, header, fmtNum, fmtInt, fmtGiB, fmtMiB, measureState, sectionInfo, taskStateLabel, MANAGER_LABEL, BUILD_KIND_LABEL, STATUS_LABEL, SEVERITY_LABEL, formatBytes, CACHE_NOT_BACKUP };

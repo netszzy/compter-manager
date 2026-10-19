@@ -1,5 +1,5 @@
 'use strict';
-const { CHAPTERS, ensureAnalysis, header, loadConfigSafe, mdText } = require('./util.js');
+const { CHAPTERS, ensureAnalysis, header, mdText } = require('./util.js');
 const { chConclusions } = require('./chapters/conclusions.js');
 const { chSystem } = require('./chapters/system.js');
 const { chAgents } = require('./chapters/agents.js');
@@ -27,7 +27,8 @@ function safeChapter(index, fn) {
 
 function renderMarkdown(scan, config) {
   if (scan && scan.loadError) return `# 巡检报告不可用\n\n无法安全读取巡检 ${scan.id || ''}：${scan.loadError}。请用支持该 scan schema 的版本打开原始记录。\n`;
-  const cfg = config && typeof config === 'object' ? config : loadConfigSafe();
+  // 报告层是纯函数：省略 config 时用空对象，不读磁盘；调用方（CLI/服务）负责加载配置。
+  const cfg = config && typeof config === 'object' ? config : {};
   const a = ensureAnalysis(scan, cfg);
   const parts = [];
   try { parts.push(...header(scan, a)); } catch (e) { parts.push('# Windows 11 原生多 AI Agent 只读巡检报告', '', `报告头生成出错：${e.message}`, ''); }

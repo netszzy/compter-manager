@@ -449,6 +449,8 @@ async function referenceChecks(env, paths) {
     const hits = H.arr(r.data.hits);
     const lnk = hits.filter(h => h.kind === 'shortcut');
     const tasks = hits.filter(h => h.kind === 'task');
+    const se = H.arr(r.data.shortcutErrors);
+    if (se.length) pre.push(H.pc('快捷方式引用检查完整', false, `${se.length} 个快捷方式无法读取（${se.slice(0, 3).map(x => x.path || x.reason).join('；')}），不能确认没有被引用`));
     pre.push(H.pc('快捷方式没有引用这份安装', !lnk.length, lnk.length ? `命中：${lnk.map(h => h.path).join('；')}` : `检查了桌面、公共桌面与开始菜单的 ${r.data.shortcuts} 个快捷方式`));
     pre.push(H.pc('非 Microsoft 计划任务没有引用这份安装', !tasks.length && !r.data.taskError,
       r.data.taskError ? `无法读取计划任务：${r.data.taskError}` : (tasks.length ? `命中：${tasks.map(h => h.path).join('；')}` : `检查了 ${r.data.tasks} 个计划任务`)));
@@ -472,7 +474,9 @@ async function referenceChecks(env, paths) {
 const RESOLVE_SCRIPT = ps('action-resolve');
 async function resolveCommand(env, command) {
   const r = await env.pwshJson(RESOLVE_SCRIPT, { timeoutMs: 30000, env: { ...process.env, CM_CMD: command } });
-  return r.ok && r.data ? { ok: true, paths: H.arr(r.data.paths) } : { ok: false, paths: [], error: r.error };
+  if (!r.ok || !r.data) return { ok: false, paths: [], error: r.error };
+  if (r.data.error) return { ok: false, paths: H.arr(r.data.paths), error: String(r.data.error) };
+  return { ok: true, paths: H.arr(r.data.paths), error: null };
 }
 
 // ---------- 定义 ----------
@@ -714,6 +718,81 @@ const procNameOf = n => String(n || '').split(/[\\/]/).filter(Boolean).pop().rep
 
 
 
+// ---------- 安装版本核对（回滚前确认没有被用户升级） ----------
+
+const runEntry = (env, file, args, opts) => (/\.(cmd|bat)$/i.test(file)
+  ? env.runShim(file, args, opts) : env.run(file, args, opts));
+
+function versionFromDepsJson(text, pkg) {
+  let root;
+  try { root = JSON.parse(String(text || '')); } catch { return { parsed: false, version: null }; }
+  const seen = new Set();
+  const walk = o => {
+    if (!o || typeof o !== 'object' || seen.has(o)) return null;
+    seen.add(o);
+    const deps = o.dependencies;
+    if (deps && typeof deps === 'object' && deps[pkg] && typeof deps[pkg].version === 'string') return deps[pkg].version;
+    for (const v of Object.values(o)) {
+      const hit = Array.isArray(v) ? v.map(walk).find(Boolean) : walk(v);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  return { parsed: true, version: walk(root) || null };
+}
+
+/** 查询 npm/pnpm 全局安装的包版本；查询失败与「未安装」分开返回。 */
+async function queryManagerVersion(env, { manager, file, pkg, prefix = null } = {}) {
+  if (!file) return { ok: false, error: `缺少 ${manager || ''} 可执行文件` };
+  const args = manager === 'pnpm'
+    ? ['list', '-g', pkg, '--depth=0', '--json']
+    : ['ls', '-g', ...(prefix ? ['--prefix', prefix] : []), pkg, '--depth=0', '--json'];
+  let res;
+  try { res = await runEntry(env, file, args, { timeoutMs: 60000, cwd: home() }); } catch (e) {
+    return { ok: false, error: e && e.message ? e.message : String(e) };
+  }
+  if (res.timedOut) return { ok: false, error: '版本查询超时' };
+  if (res.error) return { ok: false, error: res.error };
+  const p = versionFromDepsJson(res.stdout, pkg);
+  // npm/pnpm 在包不存在时常返回 0/1，但仍给出可解析的 JSON；其它退出码或权限/网络错误按查询失败处理。
+  const stderr = String(res.stderr || '');
+  if (!p.parsed || (res.code !== 0 && res.code !== 1)
+    || (/EACCES|EPERM|ENOENT|EIO|ECONN|ENOTFOUND|ETIMEDOUT|ERR_INVALID/i.test(stderr) && !p.version)) {
+    return { ok: false, error: U.firstLine(stderr) || res.error || `退出码 ${res.code}` };
+  }
+  return { ok: true, installed: !!p.version, version: p.version };
+}
+
+function versionFromWingetList(stdout, id) {
+  const target = String(id || '').toLowerCase();
+  const boundary = c => c === undefined || /\s/.test(c);
+  // winget 在部分终端会输出 ANSI/进度控制序列，先剥掉再按列解析。
+  for (const line of U.stripAnsi(String(stdout || '')).split(/\r?\n/)) {
+    // 表格列之间通常是两个以上空格；先按列找独立 ID，找不到再退回字符边界匹配。
+    const cells = line.trim().split(/\s{2,}/);
+    const ci = cells.findIndex(c => c.toLowerCase() === target);
+    if (ci >= 0) return { found: true, version: cells[ci + 1] || null };
+    const low = line.toLowerCase();
+    let at = 0;
+    while ((at = low.indexOf(target, at)) >= 0) {
+      const end = at + target.length;
+      if (boundary(low[at - 1]) && boundary(low[end])) {
+        const rest = line.slice(end).trim();
+        const m = /^(\S+)/.exec(rest);
+        return { found: true, version: m ? m[1] : null };
+      }
+      at = end;
+    }
+  }
+  return { found: false, version: null };
+}
+
+async function queryWingetVersion(env, file, wingetId) {
+  const res = await runEntry(env, file, ['list', '--id', wingetId, '-e', '--accept-source-agreements', '--disable-interactivity'], { timeoutMs: 120000, cwd: home() });
+  if (res.code !== 0) return { ok: false, error: U.firstLine(res.stderr) || res.error || `退出码 ${res.code}` };
+  return { ok: true, ...versionFromWingetList(res.stdout, wingetId) };
+}
+
 function installDef({ id, toolId, name, wingetId, extraKeep }) {
   const args = ['install', '--id', wingetId, '-e', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'];
   const cfgExes = config => H.arr((H.configTool(config, toolId) || {}).exe).map(U.expandPath);
@@ -765,7 +844,19 @@ function installDef({ id, toolId, name, wingetId, extraKeep }) {
     async execute(env, plan, io) {
       const res = await H.runCommand(env, plan.commands[0], io, { timeoutMs: 30 * MIN });
       const ok = res.code === 0;
-      return { ok, summary: ok ? `已安装 ${name}` : `winget 安装失败（退出码 ${res.code}${res.timedOut ? '，超时' : ''}）`, details: { exitCode: res.code }, undo: ok ? { winget: plan.commands[0].file, uninstall: wingetId } : undefined };
+      // 记录安装后的版本，回滚时用它确认用户没有在期间升级；查询失败也保留错误，回滚会失败关闭。
+      let installedVersion = null, versionError = null;
+      if (ok) {
+        const q = await queryWingetVersion(env, plan.commands[0].file, wingetId).catch(e => ({ ok: false, error: e && e.message ? e.message : String(e) }));
+        if (q.ok && q.found) installedVersion = q.version;
+        else versionError = q.ok ? 'winget list 未列出该包' : q.error;
+        if (!installedVersion) io.log(`安装后未能确认 ${name} 的版本（${versionError || '版本列为空'}）；回滚前会再次核对`);
+      }
+      return {
+        ok, summary: ok ? `已安装 ${name}` : `winget 安装失败（退出码 ${res.code}${res.timedOut ? '，超时' : ''}）`,
+        details: { exitCode: res.code, installedVersion, versionError },
+        undo: ok ? { winget: plan.commands[0].file, uninstall: wingetId, installedVersion, versionError } : undefined,
+      };
     },
     async verify(env, plan) {
       const winget = plan.commands[0].file;
@@ -783,6 +874,15 @@ function installDef({ id, toolId, name, wingetId, extraKeep }) {
       if (u.uninstall !== wingetId) return { ok: false, summary: '记录中没有可卸载的包' };
       const winget = (u.winget && await U.exists(u.winget)) ? u.winget : await resolveTool(env, 'winget');
       if (!winget) return { ok: false, summary: '找不到 winget' };
+      const q = await queryWingetVersion(env, winget, wingetId).catch(e => ({ ok: false, error: e && e.message ? e.message : String(e) }));
+      if (!q.ok) return { ok: false, summary: `无法核对 ${wingetId} 的当前版本（${q.error}），拒绝自动卸载` };
+      if (!q.found) return { ok: true, summary: `${wingetId} 已不在安装列表，无需卸载` };
+      if (!u.installedVersion) {
+        return { ok: false, summary: `安装时未记录到可核对的版本（当前 ${q.version || '未知'}），拒绝自动卸载，请人工核对` };
+      }
+      if (q.version !== u.installedVersion) {
+        return { ok: false, summary: `当前版本 ${q.version || '未知'} 与安装时 ${u.installedVersion} 不同（可能已被升级），拒绝自动卸载` };
+      }
       const res = await H.runCommand(env, { display: `winget uninstall --id ${wingetId} -e`, file: winget, args: ['uninstall', '--id', wingetId, '-e'], cwd: home() }, io, { timeoutMs: 30 * MIN });
       return { ok: res.code === 0, summary: res.code === 0 ? `已卸载 ${name}` : `卸载失败（退出码 ${res.code}）` };
     },
@@ -890,5 +990,5 @@ function userPathIssues(scan) {
 
 
 module.exports = {
-  AI, AID, AM, CACHE_BACKUP, CMD_RE, EXEC_ID_RE, H, KIND_NAME, KIND_NAME, MIN, NO_SCAN, OK, P, PKG_RE, Q, R, REFS_SCRIPT, RESOLVE_SCRIPT, SCAN_ID_RE, START_SCRIPT, U, USER_PATH_READ, USER_PATH_WRITE, V, V, WT_REASON, aiRootDesc, aiScanRoot, badParams, body, busyCheck, cacheDef, cacheInfo, codexState, exeLaunchDef, expandVars, findDupInstall, firstExisting, fsCmd, fsp, guard, home, installDef, installOf, keptShadowed, launchCommand, liveGitFacts, localPath, lockCheck, markerOf, needleVariants, net, no, os, path, pathKey, pickCommand, planUserPath, portOpen, primaryInstall, probePaths, procNameOf, processCheck, processEndDef, ps, quarantineEntry, readAiLiveRoot, readRunFile, readUserPath, referenceChecks, referencedByLiveEntries, renameResultChecks, renderReportPair, reportPath, resolveCommand, resolveNpm, resolvePython, resolveTool, scanFreshCheck, scanIdParam, shadowedWrappers, shellOpenDef, startProcess, target, urlWhitelist, userPathIssues, verifyFiles, waitForProcess, walk, writeReport, writeUserPath,
+  AI, AID, AM, CACHE_BACKUP, CMD_RE, EXEC_ID_RE, H, KIND_NAME, KIND_NAME, MIN, NO_SCAN, OK, P, PKG_RE, Q, R, REFS_SCRIPT, RESOLVE_SCRIPT, SCAN_ID_RE, START_SCRIPT, U, USER_PATH_READ, USER_PATH_WRITE, V, V, WT_REASON, aiRootDesc, aiScanRoot, badParams, body, busyCheck, cacheDef, cacheInfo, codexState, exeLaunchDef, expandVars, findDupInstall, firstExisting, fsCmd, fsp, guard, home, installDef, installOf, keptShadowed, launchCommand, liveGitFacts, localPath, lockCheck, markerOf, needleVariants, net, no, os, path, pathKey, pickCommand, planUserPath, portOpen, primaryInstall, probePaths, procNameOf, processCheck, processEndDef, ps, quarantineEntry, queryManagerVersion, readAiLiveRoot, readRunFile, readUserPath, referenceChecks, referencedByLiveEntries, renameResultChecks, renderReportPair, reportPath, resolveCommand, resolveNpm, resolvePython, resolveTool, scanFreshCheck, scanIdParam, shadowedWrappers, shellOpenDef, startProcess, target, urlWhitelist, userPathIssues, verifyFiles, waitForProcess, walk, writeReport, writeUserPath,
 };

@@ -2,7 +2,7 @@
 // 5.0 报告摘要：只回答「这次有什么、比上次变了什么、先做什么、必须保留什么」。
 // 全部事实仍由 evidence.md 承载；这里不改写事实，只压缩阅读路径。
 const {
-  ensureAnalysis, header, loadConfigSafe, mdText, isNum, formatBytes, SEVERITY_LABEL,
+  ensureAnalysis, header, mdText, isNum, formatBytes, SEVERITY_LABEL,
 } = require('./util.js');
 const { LEDGER_STATUS_LABEL } = require('../../web/shared/labels.js');
 
@@ -17,7 +17,7 @@ function findingLine(f) {
 
 function renderSummary(scan, config, context = {}) {
   if (scan && scan.loadError) return `# 巡检报告不可用\n\n无法安全读取巡检 ${scan.id || ''}：${scan.loadError}。请用支持该 scan schema 的版本打开原始记录。\n`;
-  const cfg = config && typeof config === 'object' ? config : loadConfigSafe();
+  const cfg = config && typeof config === 'object' ? config : {};
   const a = ensureAnalysis(scan, cfg);
   const out = [];
   try { out.push(...header(scan, a)); } catch (e) { out.push('# Windows 11 原生多 AI Agent 只读巡检报告', '', `报告头生成出错：${e.message}`, ''); }

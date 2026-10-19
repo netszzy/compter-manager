@@ -155,6 +155,20 @@ test('scan.analysis 为空时内部先分析；已有分析时直接使用', () 
   assert.doesNotThrow(() => R.renderMarkdown(sample()));
 });
 
+test('报告层省略 config 时是纯函数：不读取磁盘配置', () => {
+  const U = require('../src/util');
+  const original = U.loadConfig;
+  U.loadConfig = () => { throw new Error('报告层不应读取配置'); };
+  try {
+    assert.doesNotThrow(() => R.renderMarkdown(sample()));
+    assert.doesNotThrow(() => R.renderSummary(sample()));
+    assert.doesNotThrow(() => R.renderHandoff(sample()));
+    assert.doesNotThrow(() => R.renderHandoffJson(sample()));
+  } finally {
+    U.loadConfig = original;
+  }
+});
+
 test('未知 scan schema 的报告只返回读取错误，不解释未知结构中的指标', () => {
   const s = sample();
   s.loadError = '不支持的 scan schema：9';

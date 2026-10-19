@@ -9,10 +9,18 @@ Step 'path' '注册表 Machine + User PATH（与新开终端一致；仅本地�
 }
 Step 'commands' 'Get-Command <name> -All -CommandType Application' {
   $cmds = [ordered]@{}
+  $errs = [ordered]@{}
   foreach ($n in @(__NAMES__)) {
-    $cmds[$n] = @(Get-Command -Name $n -All -CommandType Application -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+    $paths = @()
+    try { $paths = @(Get-Command -Name $n -All -CommandType Application -ErrorAction Stop | ForEach-Object { $_.Source }) }
+    catch {
+      $notFound = ($_.CategoryInfo.Category -eq 'ObjectNotFound') -or ($_.CategoryInfo.Reason -eq 'CommandNotFoundException') -or ($_.Exception -is [Management.Automation.CommandNotFoundException])
+      if (-not $notFound) { $errs[$n] = "$($_.Exception.GetType().Name)：$($_.Exception.Message)" }
+    }
+    $cmds[$n] = $paths
   }
   $out.commands = $cmds
+  $out.commandErrors = $errs
 }
 Step 'appx' 'Get-AppxPackage Microsoft.DesktopAppInstaller / MicrosoftCorporationII.WindowsSubsystemForLinux' {
   $mod = Get-Module -ListAvailable -Name Appx | Select-Object -First 1
@@ -51,22 +59,37 @@ Step 'lxss' 'HKCU Lxss 发行版登记（只读 DistributionName/BasePath/Versio
   }
 }
 Step 'docker' 'Get-Service com.docker.service; Uninstall 登记 DisplayName ^Docker Desktop' {
-  $svc = Get-Service -Name 'com.docker.service' -ErrorAction SilentlyContinue
+  $svc = $null
+  $svcError = $null
+  try { $svc = Get-Service -Name 'com.docker.service' -ErrorAction Stop }
+  catch {
+    $notFound = ($_.CategoryInfo.Category -eq 'ObjectNotFound') -or ($_.CategoryInfo.Reason -eq 'ObjectNotFound') -or ($_.Exception -is [Management.Automation.ItemNotFoundException]) -or
+      ($_.Exception -is [Microsoft.PowerShell.Commands.ServiceCommandException] -and $_.Exception.Message -match 'Cannot find any service')
+    if (-not $notFound) { $svcError = "$($_.Exception.GetType().Name)：$($_.Exception.Message)" }
+  }
   $names = [System.Collections.Generic.List[string]]::new()
+  $childErrors = [System.Collections.Generic.List[object]]::new()
   $roots = @(
     'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
     'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall',
     'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
   )
   foreach ($root in $roots) {
-    foreach ($k in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+    $items = $null
+    try { $items = @(Get-ChildItem -LiteralPath $root -ErrorAction Stop) }
+    catch {
+      $notFound = ($_.CategoryInfo.Category -eq 'ObjectNotFound') -or ($_.CategoryInfo.Reason -eq 'ObjectNotFound') -or ($_.Exception -is [Management.Automation.ItemNotFoundException])
+      if (-not $notFound) { $childErrors.Add([ordered]@{ path = $root; reason = $_.Exception.GetType().Name }) }
+      continue
+    }
+    foreach ($k in $items) {
       $dn = $k.GetValue('DisplayName')
       if ($dn -and ("$dn" -match '^Docker Desktop')) { $names.Add("$dn") }
     }
   }
   $status = $null
   if ($svc) { $status = "$($svc.Status)" }
-  $out.docker = [ordered]@{ service = $status; uninstall = $names }
+  $out.docker = [ordered]@{ service = $status; uninstall = $names; serviceError = $svcError; childErrors = $childErrors }
 }
 Step 'choco' 'choco.exe 文件版本' {
   $root = $env:ChocolateyInstall

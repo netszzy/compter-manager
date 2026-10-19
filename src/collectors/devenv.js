@@ -432,6 +432,15 @@ async function run(ctx) {
   if (pr.ok && Number(raw.pathSkipped) > 0) {
     ctx.addLimit(`注册表 PATH 中 ${Number(raw.pathSkipped)} 个条目不是本地盘符路径，未传给 Get-Command 与版本查询（避免访问网络路径）`);
   }
+  if (pr.ok) {
+    const cmdErrs = raw.commandErrors && typeof raw.commandErrors === 'object' ? Object.entries(raw.commandErrors) : [];
+    if (cmdErrs.length) {
+      ctx.addLimit(`${cmdErrs.length} 个命令入口无法用 Get-Command 解析（${cmdErrs.slice(0, 3).map(([n, e]) => `${n}：${String(e).slice(0, 60)}`).join('；')}${cmdErrs.length > 3 ? ' 等' : ''}），对应工具结论未知`);
+    }
+    const dk = raw.docker || {};
+    if (dk.serviceError) ctx.addLimit(`Docker 服务状态无法读取：${String(dk.serviceError).slice(0, 120)}`);
+    if (H.arr(dk.childErrors).length) ctx.addLimit(`${H.arr(dk.childErrors).length} 个卸载登记根无法读取，Docker 安装登记可能不全`);
+  }
 
   // 入口路径预先一次性解析（resolveOnPath 现在是异步的，避免在 Map 构造里同步 stat）。
   const pathsByName = new Map();

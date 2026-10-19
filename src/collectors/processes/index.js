@@ -71,9 +71,9 @@ async function run(ctx) {
       ctx.addError(s.name, s.error);
       ctx.addLimit(STARTUP_LIMITS[s.name] || `${s.name} 查询失败`);
     }
-    for (const f of H.arr(sr.data.startupFolder)) {
-      if (f.error) ctx.addError('startupFolder', `${f.name}: ${f.error}`);
-    }
+    const folderItemErrors = H.arr(sr.data.startupFolder).filter(f => f && f.error);
+    for (const f of folderItemErrors) ctx.addError('startupFolder', `${f.name}: ${f.error}`);
+    if (folderItemErrors.length) ctx.addLimit(`${folderItemErrors.length} 个启动文件夹快捷方式无法读取属性（${folderItemErrors.slice(0, 3).map(f => f.name).join('、')}${folderItemErrors.length > 3 ? ' 等' : ''}），其目标未知`);
     const b = buildStartup(sr.data);
     data.startup = b.startup;
     matchIndex = b.matchIndex || [];

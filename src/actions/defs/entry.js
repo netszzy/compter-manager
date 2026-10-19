@@ -1,7 +1,7 @@
 'use strict';
 // 动作定义：entry 族（Phase 3 自 catalog.js 按族迁出，正文未改）。
 const { def } = require('../registry');
-const { H, MIN, NO_SCAN, OK, PKG_RE, Q, U, V, badParams, body, busyCheck, findDupInstall, fsCmd, fsp, home, installOf, keptShadowed, no, path, pickCommand, primaryInstall, quarantineEntry, referenceChecks, referencedByLiveEntries, renameResultChecks, resolveCommand, resolveNpm, resolveTool, scanFreshCheck, shadowedWrappers, target } = require('../_shared');
+const { H, MIN, NO_SCAN, OK, PKG_RE, Q, U, V, badParams, body, busyCheck, findDupInstall, fsCmd, fsp, home, installOf, keptShadowed, no, path, pickCommand, primaryInstall, quarantineEntry, queryManagerVersion, referenceChecks, referencedByLiveEntries, renameResultChecks, resolveCommand, resolveNpm, resolveTool, scanFreshCheck, shadowedWrappers, target } = require('../_shared');
 def({
   id: 'entry.quarantine-wrapper', title: '隔离失效命令入口', suggestion: 'entry',
   paramsSpec: { command: '命令名，如 gemini' },
@@ -234,10 +234,20 @@ def({
   async execute(env, plan, io) {
     const res = await H.runCommand(env, plan.commands[0], io, { timeoutMs: 20 * MIN });
     const ok = res.code === 0;
+    let installedVersion = null, versionError = null;
+    if (ok) {
+      // 安装用的是 npm 当前配置的全局前缀；查询不需要再传 --prefix（含空格的路径也不能传给 .cmd shim）。
+      const q = await queryManagerVersion(env, { manager: 'npm', file: plan.commands[0].file, pkg: plan.facts.pkg })
+        .catch(e => ({ ok: false, error: e && e.message ? e.message : String(e) }));
+      if (q.ok && q.installed) installedVersion = q.version;
+      else versionError = q.ok ? 'npm ls 未列出该包' : q.error;
+    }
     return {
       ok, summary: ok ? `已安装 ${plan.facts.pkg}` : `npm install 失败（退出码 ${res.code}）`,
-      details: { exitCode: res.code },
-      undo: ok && !plan.facts.wasInstalled ? { npm: plan.commands[0].file, uninstall: plan.facts.pkg } : undefined,
+      details: { exitCode: res.code, installedVersion, versionError },
+      undo: ok && !plan.facts.wasInstalled
+        ? { npm: plan.commands[0].file, uninstall: plan.facts.pkg, prefix: plan.facts.prefix || null, installedVersion, versionError }
+        : undefined,
     };
   },
   async verify(env, plan) {
@@ -261,6 +271,16 @@ def({
     if (!u.uninstall || !PKG_RE.test(u.uninstall)) return { ok: false, summary: '记录中没有可卸载的包' };
     const npm = (u.npm && await U.exists(u.npm)) ? u.npm : await resolveNpm(env);
     if (!npm) return { ok: false, summary: '找不到 npm' };
+    const q = await queryManagerVersion(env, { manager: 'npm', file: npm, pkg: u.uninstall })
+      .catch(e => ({ ok: false, error: e && e.message ? e.message : String(e) }));
+    if (!q.ok) return { ok: false, summary: `无法核对 ${u.uninstall} 的当前版本（${q.error}），拒绝自动卸载` };
+    if (!q.installed) return { ok: true, summary: `${u.uninstall} 已不在 npm 全局列表，无需卸载` };
+    if (!u.installedVersion) {
+      return { ok: false, summary: `安装时未记录到可核对的版本（当前 ${q.version || '未知'}），拒绝自动卸载，请人工核对` };
+    }
+    if (q.version !== u.installedVersion) {
+      return { ok: false, summary: `当前版本 ${q.version || '未知'} 与安装时 ${u.installedVersion} 不同（可能已被升级），拒绝自动卸载` };
+    }
     const res = await H.runCommand(env, { display: `npm uninstall -g ${u.uninstall}`, file: npm, args: ['uninstall', '-g', u.uninstall], cwd: home() }, io, { timeoutMs: 10 * MIN });
     return { ok: res.code === 0, summary: res.code === 0 ? `已卸载 ${u.uninstall}` : `卸载失败（退出码 ${res.code}）` };
   },
@@ -360,7 +380,7 @@ def({
       backup: `不做文件备份；回滚通过 ${params.manager} 重新安装原版本（需联网，不等于逐字节恢复）`,
       rollback: show(addArgs),
       prechecks: pre,
-      facts: { version: inst.version, root: inst.root, primary: a.primary, addArgs, manager: params.manager },
+      facts: { version: inst.version, root: inst.root, primary: a.primary, addArgs, manager: params.manager, prefix: params.manager === 'npm' ? inst.npmPrefix : null },
     });
   },
   async execute(env, plan, io) {
@@ -373,7 +393,10 @@ def({
         : gone ? `已移除 ${plan.params.packageName} 的 ${plan.facts.manager} 副本` : `命令退出码 0，但 ${plan.facts.root} 仍在，未做任何回滚登记`,
       details: { exitCode: res.code, rootGone: gone },
       // 以现场为准：命令可能已经删掉目录但退出码非 0（后续步骤失败），仍要留下回滚依据。
-      undo: gone && plan.facts.version ? { manager: plan.facts.manager, file: plan.commands[0].file, args: plan.facts.addArgs } : undefined,
+      undo: gone && plan.facts.version ? {
+        manager: plan.facts.manager, file: plan.commands[0].file, args: plan.facts.addArgs,
+        packageName: plan.params.packageName, version: plan.facts.version, prefix: plan.facts.prefix || null,
+      } : undefined,
     };
   },
   async verify(env, plan) {
@@ -398,6 +421,20 @@ def({
     if (!m || !PKG_RE.test(m[1]) || (u.manager !== 'pnpm' && u.manager !== 'npm')) return { ok: false, summary: '记录中没有可恢复的原版本' };
     const file = (u.file && await U.exists(u.file)) ? u.file : await resolveTool(env, u.manager);
     if (!file) return { ok: false, summary: `找不到 ${u.manager}` };
+    // 用户可能在移除后安装了新版本；回滚只允许在「未安装」时恢复原版本，绝不覆盖已有安装。
+    // 旧记录的 undo 没有 prefix 字段，从 addArgs 的 --prefix 恢复，避免查错前缀后误判「未安装」。
+    const pi = args.indexOf('--prefix');
+    const queryPrefix = u.prefix || (pi >= 0 ? args[pi + 1] : null);
+    if (u.manager === 'npm' && !queryPrefix) {
+      return { ok: false, summary: '记录中没有 npm prefix，无法核对原安装位置，拒绝自动重装' };
+    }
+    const q = await queryManagerVersion(env, { manager: u.manager, file, pkg: m[1], prefix: queryPrefix })
+      .catch(e => ({ ok: false, error: e && e.message ? e.message : String(e) }));
+    if (!q.ok) return { ok: false, summary: `无法核对 ${m[1]} 的当前安装（${q.error}），拒绝自动重装` };
+    if (q.installed) {
+      if (q.version === m[2]) return { ok: true, summary: `当前已安装同版本 ${m[2]}，无需重装` };
+      return { ok: false, summary: `当前已安装 ${q.version || '未知'}，与待恢复的 ${m[2]} 不同（可能已被升级），拒绝覆盖` };
+    }
     const res = await H.runCommand(env, { display: `${u.manager} ${args.join(' ')}`, file, args, cwd: home() }, io, { timeoutMs: 10 * MIN });
     return { ok: res.code === 0, summary: res.code === 0 ? `已重新安装 ${spec}` : `重新安装失败（退出码 ${res.code}）` };
   },
