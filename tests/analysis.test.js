@@ -192,18 +192,18 @@ test('有改动的仓库：已跟踪改动与仅未跟踪分开，仅未跟踪�
   assert.ok(keep.items.some(x => x.includes('有已跟踪改动')));
 });
 
-test('清理分级：A 约 43.11 GiB，B 约 20.02 GiB，uv/pnpm/Temp/运行时不相加', () => {
+test('清理分级：A 约 44.85 GiB，B 约 20.02 GiB，uv/pnpm/Temp/运行时不相加', () => {
   const a = A.analyze(sample(), config);
   const [T_A, T_B, T_C] = a.cleanup.tiers;
   assert.deepEqual(a.cleanup.tiers.map(t => t.tier), ['A', 'B', 'C']);
-  assert.equal(U.toGiB(T_A.totalBytes), 43.11);
+  assert.equal(U.toGiB(T_A.totalBytes), 44.85);
   assert.equal(U.toGiB(T_B.totalBytes), 20.02);
-  assert.equal(U.toGiB(T_A.totalBytes + T_B.totalBytes), 63.13);
-  assert.deepEqual(T_A.items.map(i => [i.id, i.actionId]), [['npm-cacache', 'cache.npm-clean'], ['pip-cache', 'cache.pip-purge']]);
+  assert.equal(U.toGiB(T_A.totalBytes + T_B.totalBytes), 64.87);
+  assert.deepEqual(T_A.items.map(i => [i.id, i.actionId]), [['npm-cacache', 'cache.npm-clean'], ['npm-npx', 'cache.npm-clean'], ['pip-cache', 'cache.pip-purge']]);
   const bAct = T_B.items.map(i => i.actionId);
   assert.equal(bAct.filter(x => x === 'build.quarantine').length, 3);
   for (const id of ['codex.quarantine-old', 'cache.uv-prune', 'cache.pnpm-prune']) assert.ok(bAct.includes(id), id);
-  assert.equal(T_B.items.find(i => i.id === 'npm-npx').actionId, null, '_npx 不给动作');
+  assert.equal(T_A.items.find(i => i.id === 'npm-npx').actionId, 'cache.npm-clean', '_npx 与 _cacache 共用 npm cache clean');
   assert.ok(T_C.items.length > 0 && T_C.items.every(i => i.actionId === null), 'C 级一律无动作');
   for (const p of ['C:\\Users\\netsz\\.codex', 'E:\\codex\\vpn-wt-mode-heal', 'C:\\Windows\\Temp']) {
     assert.ok(T_C.items.some(i => i.path === p), `C 级应包含 ${p}`);
@@ -253,7 +253,7 @@ test('下一步建议：顺序、推荐与动作参数与源报告一致', () =>
   assert.equal(a.headline, '先复用你已经拥有的管理工具，修正失效入口、保护未提交工作；不要先做全局清理，也不必立即安装 Pane。');
   assert.ok(a.conclusions.length >= 3 && a.conclusions.length <= 6);
   assert.match(a.conclusions[0], /^没有紧迫的磁盘空间压力。C 盘剩余约 1,351 GiB/);
-  assert.ok(a.conclusions.some(c => c.includes('43.11 GiB')));
+  assert.ok(a.conclusions.some(c => c.includes('44.85 GiB')));
 });
 
 test('建议里的动作 id 与参数必须被动作目录接受，可用性判断一致', () => {
@@ -346,7 +346,7 @@ test('边界：部分完成、未知大小、下界与脏数据', () => {
   const npm = l.sections.space.data.targets.find(t => t.id === 'npm-cache');
   npm.complete = false; npm.parts[0].complete = false; npm.parts[0].truncatedReason = 'time-budget';
   const c = A.analyze(l, config);
-  assert.match(byId(c, 'cache-tier-a').title, /至少 43\.11 GiB/);
+  assert.match(byId(c, 'cache-tier-a').title, /至少 44\.85 GiB/);
   assert.ok(byId(c, 'scan-incomplete-npm-cache'));
 
   // 脏数据不抛异常

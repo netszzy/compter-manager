@@ -147,6 +147,11 @@ async function versionRoot(rootDesc, ctx, { config, env, procs, deadline, keepCo
     }
     return out;
   }
+  if (st.st.isSymbolicLink()) {
+    out.exists = null;
+    ctx.addLimit(`${rootDesc.tool} 版本根是链接/重解析点，未跟随：${root}`);
+    return out;
+  }
   out.exists = st.st.isDirectory();
   if (!out.exists) return out;
   const ents = await readdirSafe(root);
@@ -155,6 +160,8 @@ async function versionRoot(rootDesc, ctx, { config, env, procs, deadline, keepCo
     ctx.addLimit(`${rootDesc.tool} 版本根无法列出（${ents.error}）：${root}`);
     return out;
   }
+  const links = ents.filter(e => e.isSymbolicLink() && AI.isVersionCandidate(e.name)).map(e => e.name);
+  if (links.length) ctx.addLimit(`${rootDesc.tool} 版本根有 ${links.length} 个版本目录是链接，未跟随：${links.slice(0, 3).join('、')}${links.length > 3 ? ' 等' : ''}`);
   const candidates = ents.filter(e => e.isDirectory() && !e.isSymbolicLink() && AI.isVersionCandidate(e.name)).map(e => e.name);
   if (!candidates.length) return out;
 
@@ -203,7 +210,8 @@ async function versionRoot(rootDesc, ctx, { config, env, procs, deadline, keepCo
     const budget = Math.min(VERSION_MEASURE_MS, remaining);
     const m = await measure(p, { timeBudgetMs: budget, concurrency: config && config.spaceDefaults ? config.spaceDefaults.concurrency : undefined, signal: ctx.signal });
     row.allocatedBytes = m.allocatedBytes;
-    row.complete = m.complete;
+    // 有拒绝访问时字节数只是下界，不能算完整测量。
+    row.complete = m.complete && m.denied === 0;
     row.measured = true;
     row.truncatedReason = m.truncatedReason;
     if (!m.complete) truncated = true;
@@ -313,12 +321,14 @@ async function sessions(ctx, { config, env, deadline, cfg, now }) {
     match: name => /^rollout-.*\.jsonl$/i.test(name), maxFiles: cfg.maxFiles, maxDirs: cfg.maxDirs,
     deadline: Math.min(deadline, Date.now() + 4000), stats: mk(codexArchived, 'codex'), env, gateKind: 'codex-rollout', signal: ctx.signal,
   });
+  const blockedRoot = r => r.reason === 'root-is-reparse' || r.reason === 'not-a-directory';
   result.codex = {
     root: codexSessions, archivedRoot: codexArchived,
     files: c1.files + c2.files, bytes: c1.bytes + c2.bytes,
     staleFiles: c1.staleFiles + c2.staleFiles, staleBytes: c1.staleBytes + c2.staleBytes,
     active: c1, archived: c2, retentionDays: AI.retentionFor('codex', config),
-    complete: !(c1.truncated || c2.truncated), truncatedReason: c1.reason || c2.reason || null,
+    complete: !(c1.truncated || c2.truncated || blockedRoot(c1) || blockedRoot(c2)),
+    truncatedReason: c1.reason || c2.reason || null,
     denied: (c1.denied || 0) + (c2.denied || 0),
   };
   const ocRoot = path.win32.join(base, '.local', 'share', 'opencode');
@@ -340,6 +350,10 @@ async function sessions(ctx, { config, env, deadline, cfg, now }) {
   }
   if (claude.denied) ctx.addLimit(`Claude 会话目录有 ${claude.denied} 处无法读取，统计不含这些项`);
   if (result.codex.denied) ctx.addLimit(`Codex 会话目录有 ${result.codex.denied} 处无法读取，统计不含这些项`);
+  if (blockedRoot(claude)) ctx.addLimit(`Claude 会话根 ${claudeRoot} 是链接或不是目录（${claude.reason}），会话统计未知`);
+  if (blockedRoot(c1) || blockedRoot(c2)) {
+    ctx.addLimit(`Codex 会话根是链接或不是目录（${[c1.reason, c2.reason].filter(Boolean).join('、')}），会话统计未知`);
+  }
   ctx.addEvidence('AI 会话统计', { code: claude.truncated || !result.codex.complete ? 1 : 0, ms: Date.now() - started }, {
     command: 'readdir + lstat（只读元数据，不读 JSONL/SQLite 正文）',
     note: `Claude ${claude.files} 个文件，Codex ${result.codex.files} 个 rollout；超龄按文件 mtime 统计`,
@@ -363,6 +377,8 @@ function spaceTargetFor(root, config, env) {
 async function toolRoots(ctx, { config, env }) {
   const out = [];
   let envMissing = 0;
+  const unreadable = [];
+  const unlisted = [];
   for (const r of AI.TOOL_ROOTS) {
     const p = AI.resolveRoot(r, env);
     if (!p) { envMissing++; continue; }
@@ -375,15 +391,19 @@ async function toolRoots(ctx, { config, env }) {
       lastWrite: st.ok ? new Date(st.st.mtimeMs).toISOString() : null,
       entries: null, spaceTargetId: null, spaceCoverage: null,
     };
+    if (!st.ok && st.code !== 'ENOENT' && st.code !== 'ENOTDIR') unreadable.push(`${r.id}（${st.code}）`);
     if (st.ok && st.st.isDirectory()) {
       const ents = await readdirSafe(p);
       if (!ents.error) row.entries = ents.length;
+      else unlisted.push(`${r.id}（${ents.error}）`);
     }
     const sp = spaceTargetFor(p, config, env);
     if (sp) { row.spaceTargetId = sp.id; row.spaceCoverage = sp.coverage; }
     out.push(row);
   }
   if (envMissing) ctx.addLimit(`${envMissing} 个 AI 工具数据根无法从环境变量解析（缺少用户目录/AppData），未检查`);
+  if (unreadable.length) ctx.addLimit(`${unreadable.length} 个 AI 工具数据根无法读取（${unreadable.slice(0, 5).join('、')}${unreadable.length > 5 ? ' 等' : ''}），这些根的存在性与大小未知`);
+  if (unlisted.length) ctx.addLimit(`${unlisted.length} 个 AI 工具数据根无法列出（${unlisted.slice(0, 5).join('、')}${unlisted.length > 5 ? ' 等' : ''}），条目数未知`);
   return out;
 }
 

@@ -137,7 +137,7 @@ async function npmFixture(dir, { onClean } = {}) {
     if (line === 'config get cache') return { stdout: `${cache}\r\n` };
     if (line === 'cache clean --force') {
       if (onClean) await onClean();
-      await fsp.rm(cacache, { recursive: true, force: true });
+      await fsp.rm(cache, { recursive: true, force: true });
       return { stdout: 'npm warn using --force Recommended protections disabled.\n' };
     }
     if (line === '--version') return { stdout: '11.19.0\n' };
@@ -169,6 +169,9 @@ async function wrapperFixture(dir) {
         id: 'gemini', name: 'Gemini CLI', command: 'gemini', status: 'broken', primary: path.join(bin, 'gemini.cmd'),
         version: null, resolutions: [{
           path: path.join(bin, 'gemini.cmd'), dir: bin, ext: '.cmd', pathIndex: 1, shells: ['cmd'], kind: 'wrapper',
+          manager: 'pnpm', wrapperTarget: missing, targetExists: false, packageName: '@google/gemini-cli', packageVersion: null,
+        }, {
+          path: path.join(bin, 'gemini'), dir: bin, ext: '', pathIndex: 1, shells: ['bash'], kind: 'wrapper',
           manager: 'pnpm', wrapperTarget: missing, targetExists: false, packageName: '@google/gemini-cli', packageVersion: null,
         }], issues: [], installs: [],
       }],
@@ -217,16 +220,16 @@ test('cache.npm-clean：打桩 runner 断言确切命令与参数，执行后重
   const d = depsFor(dir, { scan: fx.scan, runShim: fx.runShim });
   const plan = await A.createPlan('cache.npm-clean', {}, d);
   assert.equal(plan.blocked, false, JSON.stringify(plan.prechecks));
-  assert.equal(plan.confirmPhrase, '清理 npm 内容缓存');
-  assert.equal(plan.expectedGainBytes, 131072, '取 _cacache 的 allocatedBytes，不含 _npx');
+  assert.equal(plan.confirmPhrase, '清理 npm 缓存');
+  assert.equal(plan.expectedGainBytes, 200000, 'npm cache clean 作用于整个缓存根（含 _npx）');
   assert.match(plan.backup, /可重新下载，不等于能逐字节恢复/);
   assert.deepEqual(plan.commands.map(c => [c.file, c.args]), [[fx.npmCmd, ['cache', 'clean', '--force']]]);
   const saved = await U.readJson(path.join(d.dirs.actions, 'plans', `${plan.planId}.json`));
   assert.equal(saved.actionId, 'cache.npm-clean');
-  assert.equal(saved.title, '清理 npm 内容缓存');
+  assert.equal(saved.title, '清理 npm 缓存');
 
   const io = mkio();
-  const rec = await A.executePlan(plan.planId, '清理 npm 内容缓存', io, d);
+  const rec = await A.executePlan(plan.planId, '清理 npm 缓存', io, d);
   assert.equal(rec.status, 'succeeded', JSON.stringify(rec.verify));
   const cleans = fx.runShim.calls.filter(c => c.args[0] === 'cache');
   assert.equal(cleans.length, 1);
@@ -234,7 +237,7 @@ test('cache.npm-clean：打桩 runner 断言确切命令与参数，执行后重
   assert.deepEqual(cleans[0].args, ['cache', 'clean', '--force']);
   assert.equal(d.run.calls.length, 0, '.cmd 入口只能经 runShim');
   assert.ok(!fs.existsSync(fx.cacache));
-  assert.ok(fs.existsSync(fx.npx), '_npx 不在范围内');
+  assert.ok(!fs.existsSync(fx.npx), 'npm cache clean 会连 _npx 一起删除');
   assert.ok(rec.verify.checks.some(c => c.name === '重新测量' && c.ok));
   assert.ok(io.lines.some(l => l.includes('$ npm cache clean --force')));
   const onDisk = await A.getExecution(rec.id, d);
@@ -243,7 +246,7 @@ test('cache.npm-clean：打桩 runner 断言确切命令与参数，执行后重
   assert.ok(onDisk.lines.length > 0);
   assert.deepEqual((await A.history(d)).map(r => r.id), [rec.id]);
   assert.equal(A.lockState().locked, false);
-  await assert.rejects(A.executePlan(plan.planId, '清理 npm 内容缓存', mkio(), d), /计划不存在/, '计划只能用一次');
+  await assert.rejects(A.executePlan(plan.planId, '清理 npm 缓存', mkio(), d), /计划不存在/, '计划只能用一次');
 });
 
 test('cache.go-clean：只清 GOCACHE，命令为 go clean -cache，核验目录缩小/消失', async () => {
@@ -284,7 +287,7 @@ test('确认短语不符被拒，且不执行任何命令、不留执行记录',
   const fx = await npmFixture(dir);
   const d = depsFor(dir, { scan: fx.scan, runShim: fx.runShim });
   const plan = await A.createPlan('cache.npm-clean', {}, d);
-  for (const bad of ['', '清理npm内容缓存', '清理 npm 内容缓存 ', '清理 NPM 内容缓存']) {
+  for (const bad of ['', '清理npm缓存', '清理 npm 缓存 ', '清理 NPM 缓存', '清理 npm 内容缓存']) {
     await assert.rejects(A.executePlan(plan.planId, bad, mkio(), d), e => e.code === 'CONFIRM_MISMATCH');
   }
   assert.equal(fx.runShim.calls.filter(c => c.args[0] === 'cache').length, 0);
@@ -300,7 +303,7 @@ test('过期计划被拒', async () => {
   const plan = await A.createPlan('cache.npm-clean', {}, d);
   assert.equal(Date.parse(plan.expiresAt) - Date.parse(plan.createdAt), BASE_CONFIG.thresholds.planTtlSeconds * 1000);
   now = Date.parse(plan.expiresAt) + 1;
-  await assert.rejects(A.executePlan(plan.planId, '清理 npm 内容缓存', mkio(), d), e => e.code === 'EXPIRED' && /过期/.test(e.message));
+  await assert.rejects(A.executePlan(plan.planId, '清理 npm 缓存', mkio(), d), e => e.code === 'EXPIRED' && /过期/.test(e.message));
   assert.ok(fs.existsSync(fx.cacache));
 });
 
@@ -327,7 +330,7 @@ test('blocked 计划被拒：包管理器正在运行', async () => {
   const busy = plan.prechecks.find(c => c.name.includes('没有正在运行'));
   assert.equal(busy.ok, false);
   assert.equal(busy.blocking, true);
-  await assert.rejects(A.executePlan(plan.planId, '清理 npm 内容缓存', mkio(), d), e => e.code === 'BLOCKED');
+  await assert.rejects(A.executePlan(plan.planId, '清理 npm 缓存', mkio(), d), e => e.code === 'BLOCKED');
   assert.equal(fx.runShim.calls.filter(c => c.args[0] === 'cache').length, 0);
   assert.equal(A.lockState().locked, false);
 
@@ -344,7 +347,7 @@ test('执行成功但核验未通过：状态 verify-failed，错误里列出未
   const runShim = stubRunner(async (file, args) => (args[0] === '--version' ? { code: 1, stderr: 'boom' } : fx.runShim(file, args)));
   const d = depsFor(dir, { scan: fx.scan, runShim });
   const plan = await A.createPlan('cache.npm-clean', {}, d);
-  const rec = await A.executePlan(plan.planId, '清理 npm 内容缓存', mkio(), d);
+  const rec = await A.executePlan(plan.planId, '清理 npm 缓存', mkio(), d);
   assert.equal(rec.status, 'verify-failed');
   assert.match(rec.error, /执行后核验未通过：npm 仍可运行/);
   assert.equal((await A.getExecution(rec.id, d)).status, 'verify-failed');
@@ -357,7 +360,7 @@ test('互斥锁：执行异常写入失败记录并释放锁；执行中另一�
   const fx = await npmFixture(dir, { onClean: async () => { throw new Error('模拟崩溃'); } });
   const d = depsFor(dir, { scan: fx.scan, runShim: fx.runShim });
   const p1 = await A.createPlan('cache.npm-clean', {}, d);
-  const r1 = await A.executePlan(p1.planId, '清理 npm 内容缓存', mkio(), d);
+  const r1 = await A.executePlan(p1.planId, '清理 npm 缓存', mkio(), d);
   assert.equal(r1.status, 'failed');
   assert.match(r1.error, /执行异常：模拟崩溃/);
   assert.equal((await A.getExecution(r1.id, d)).status, 'failed', '异常也写进记录');
@@ -374,11 +377,11 @@ test('互斥锁：执行异常写入失败记录并释放锁；执行中另一�
   const d2 = depsFor(dir2, { scan: fx2.scan, runShim: fx2.runShim });
   const pa = await A.createPlan('cache.npm-clean', {}, d2);
   const pb = await A.createPlan('cache.npm-clean', {}, d2);
-  const running = A.executePlan(pa.planId, '清理 npm 内容缓存', mkio(), d2);
+  const running = A.executePlan(pa.planId, '清理 npm 缓存', mkio(), d2);
   await inside;
   assert.equal(A.lockState().locked, true);
   assert.ok(fs.existsSync(path.join(d2.dirs.actions, '.lock')));
-  await assert.rejects(A.executePlan(pb.planId, '清理 npm 内容缓存', mkio(), d2), e => e.code === 'BUSY');
+  await assert.rejects(A.executePlan(pb.planId, '清理 npm 缓存', mkio(), d2), e => e.code === 'BUSY');
   release();
   assert.equal((await running).status, 'succeeded');
   assert.equal(A.lockState().locked, false);
@@ -391,10 +394,10 @@ test('互斥锁：执行异常写入失败记录并释放锁；执行中另一�
   const lockFile = path.join(d3.dirs.actions, '.lock');
   await writeFile(lockFile, JSON.stringify({ pid: process.ppid, token: 'other', title: '另一个实例' }));
   const pc = await A.createPlan('cache.npm-clean', {}, d3);
-  await assert.rejects(A.executePlan(pc.planId, '清理 npm 内容缓存', mkio(), d3), e => e.code === 'BUSY');
+  await assert.rejects(A.executePlan(pc.planId, '清理 npm 缓存', mkio(), d3), e => e.code === 'BUSY');
   assert.ok(fs.existsSync(fx3.cacache));
   await writeFile(lockFile, JSON.stringify({ pid: 2147483644, token: 'dead' }));
-  const rc = await A.executePlan(pc.planId, '清理 npm 内容缓存', mkio(), d3);
+  const rc = await A.executePlan(pc.planId, '清理 npm 缓存', mkio(), d3);
   assert.equal(rc.status, 'succeeded');
   assert.ok(!fs.existsSync(lockFile));
 
@@ -403,13 +406,13 @@ test('互斥锁：执行异常写入失败记录并释放锁；执行中另一�
   await writeFile(lockFile, JSON.stringify({ pid: process.ppid, procStart: 1000, token: 'reused', title: '崩溃前的实例' }));
   const d4 = { ...d3, processStartMs: async pid => (pid === process.ppid ? Date.now() - 60000 : null) };
   const pd = await A.createPlan('cache.npm-clean', {}, d4);
-  const rd = await A.executePlan(pd.planId, '清理 npm 内容缓存', mkio(), d4);
+  const rd = await A.executePlan(pd.planId, '清理 npm 缓存', mkio(), d4);
   assert.equal(rd.status, 'succeeded', 'PID 复用的旧锁不应锁死后续动作');
   // 启动时间一致：确实是另一个活着的实例，必须拒绝
   await writeFile(lockFile, JSON.stringify({ pid: process.ppid, procStart: 5000000, token: 'live', title: '另一个实例' }));
   const d5 = { ...d3, processStartMs: async () => 5000000 + 1200 };
   const pe = await A.createPlan('cache.npm-clean', {}, d5);
-  await assert.rejects(A.executePlan(pe.planId, '清理 npm 内容缓存', mkio(), d5), e => e.code === 'BUSY');
+  await assert.rejects(A.executePlan(pe.planId, '清理 npm 缓存', mkio(), d5), e => e.code === 'BUSY');
   fs.rmSync(lockFile, { force: true });
 });
 
@@ -422,7 +425,7 @@ test('计划一次性语义：盘上文件被另一进程删除后，内存缓�
   // 模拟另一个进程执行后删除计划文件
   fs.rmSync(path.join(d.dirs.actions, 'plans', `${plan.planId}.json`));
   assert.equal(await A.loadPlan(plan.planId, d), null);
-  await assert.rejects(A.executePlan(plan.planId, '清理 npm 内容缓存', mkio(), d), e => e.code === 'NO_PLAN');
+  await assert.rejects(A.executePlan(plan.planId, '清理 npm 缓存', mkio(), d), e => e.code === 'NO_PLAN');
   assert.ok(fs.existsSync(fx.cacache), '不得执行已被消费的计划');
 });
 
@@ -515,6 +518,7 @@ test('entry.reinstall：失效包装器排在 PATH 前面时阻断；隔离后�
   for (const a of p1.commands[0].args) assert.ok(H.SHIM_SAFE_ARG.test(a), `runShim 安全字符校验：${a}`);
 
   await fsp.rename(path.join(fx.bin, 'gemini.cmd'), path.join(fx.bin, `gemini.cmd${Q.WRAPPER_TAG}`));
+  await fsp.rename(path.join(fx.bin, 'gemini'), path.join(fx.bin, `gemini${Q.WRAPPER_TAG}`));
   const p2 = await A.createPlan('entry.reinstall', { command: 'gemini' }, d);
   assert.equal(p2.blocked, false, JSON.stringify(p2.prechecks));
   const rec = await A.executePlan(p2.planId, '重新安装 gemini', mkio(), d);

@@ -1,6 +1,7 @@
 'use strict';
 // 动作定义：git 族（Phase 3 自 catalog.js 按族迁出，正文未改）。
 const { def } = require('../registry');
+const { isNotRepoError } = require('../../core/git');
 const { H, NO_SCAN, OK, Q, U, WT_REASON, body, fsCmd, guard, localPath, lockCheck, markerOf, no, path, processCheck, target, walk } = require('../_shared');
 def({
   id: 'git.quarantine-marker', title: '隔离无效 .git 标记', suggestion: 'repair',
@@ -24,8 +25,13 @@ def({
     const st = await H.lstatSafe(marker);
     const pre = [H.pc('标记存在且不是链接', !!st && !st.isSymbolicLink(), !st ? `${marker} 不存在（可能已处理）` : st.isSymbolicLink() ? '是 junction/symlink，拒绝' : `${st.isDirectory() ? '目录' : '文件'} ${marker}`)];
     let res = null;
-    try { res = await env.git(dir, ['rev-parse', '--show-toplevel']); } catch (e) { res = { code: -1, stderr: e.message }; }
-    pre.push(H.pc('现场：Git 仍不能识别', !!res && res.code !== 0 && res.code !== -1, !res || res.code === -1 ? `无法运行 git：${(res && res.stderr) || '未知'}` : res.code === 0 ? `Git 已能识别为 ${String(res.stdout || '').trim()}，不需要隔离` : U.firstLine(res.stderr) || `退出码 ${res.code}`));
+    try { res = await env.git(dir, ['rev-parse', '--show-toplevel']); } catch (e) { res = { code: -1, stderr: e.message, error: e.message }; }
+    const notRepo = !!res && res.code !== 0 && isNotRepoError(res.stderr || res.error);
+    pre.push(H.pc('现场：Git 确认这里不是仓库', notRepo,
+      !res || res.code === -1 ? `无法运行 git：${(res && (res.stderr || res.error)) || '未知'}`
+        : res.code === 0 ? `Git 已能识别为 ${String(res.stdout || '').trim()}，不需要隔离`
+          : notRepo ? `${U.firstLine(res.stderr) || `退出码 ${res.code}`}`
+            : `Git 查询失败但不是「不是仓库」（${U.firstLine(res.stderr) || res.error || `退出码 ${res.code}`}），不能按无效标记处理`));
     const up = await guard.ancestorWithGit(dir);
     pre.push(H.pc('上层目录都没有 .git', !up, up ? `${up} 有 .git：改名会让 ${dir} 的文件出现在外层仓库里，拒绝` : '没有'));
     let w = null;
@@ -63,11 +69,14 @@ def({
     let res = null;
     try { res = await env.git(plan.facts.dir, ['rev-parse', '--show-toplevel']); } catch { res = null; }
     const top = res && res.code === 0 ? String(res.stdout || '').trim() : '';
-    const notRepo = !!res && (res.code !== 0 || !H.samePath(top.replace(/\//g, '\\'), plan.facts.dir));
+    const queryOk = !!res && (res.code === 0 || isNotRepoError(res.stderr || res.error));
+    const notRepo = queryOk && (res.code !== 0
+      ? true
+      : !H.samePath(top.replace(/\//g, '\\'), plan.facts.dir));
     return { ok: gone && there && notRepo, checks: [
       { name: '原 .git 已空出', ok: gone, detail: gone ? m.from : `${m.from} 仍存在` },
       { name: '隔离后的标记存在', ok: there, detail: m.to },
-      { name: '该目录没有变成仓库', ok: notRepo, detail: !res ? '无法运行 git 复核' : notRepo ? (top ? `解析到外层 ${top}` : '不是仓库') : `意外：Git 认为它是仓库 ${top}` },
+      { name: '该目录没有变成仓库', ok: notRepo, detail: !res ? '无法运行 git 复核' : !queryOk ? `Git 查询失败（${U.firstLine(res.stderr) || res.error || res.code}），不能确认` : notRepo ? (top ? `解析到外层 ${top}` : '不是仓库') : `意外：Git 认为它是仓库 ${top}` },
     ] };
   },
   async rollback(env, record, io) {

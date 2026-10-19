@@ -7,10 +7,12 @@ const { findingKey, normalizedPaths, pathDigest } = require('../rules/findingKey
 function sectionOk(scan, section) {
   if (!scan || scan.aborted) return false;
   const sec = scan.sections && scan.sections[section];
-  if (!sec) return false;
-  if (sec.reusedFrom || sec.freshness === 'user-reuse' || sec.freshness === 'volume-stable-reuse' || sec.freshness === 'mixed') return false;
+  if (!sec || sec.data == null) return false;
+  if (sec.reusedFrom || sec.freshness === 'user-reuse' || sec.freshness === 'volume-stable-reuse' || sec.freshness === 'mixed' || sec.freshness === 'unknown') return false;
   return sec.status === 'ok';
 }
+
+const analysisOk = scan => !!(scan && scan.analysis && !scan.analysis.error && Array.isArray(scan.analysis.findings));
 
 const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const delta = (a, b) => (num(a) == null || num(b) == null ? null : b - a);
@@ -45,8 +47,11 @@ function diffScans(from, to, { now = Date.now() } = {}) {
   const out = emptyDiff(from, to, now);
   const fromFindings = findMap(from);
   const toFindings = findMap(to);
-  const comparable = Object.fromEntries(SECTION_IDS.map(id => [id, sectionOk(from, id) && sectionOk(to, id)]));
+  // 分析失败时 findings 是空数组，不是「没有发现」；此时任何 removed 都是假象。
+  const analysesOk = (!from || analysisOk(from)) && analysisOk(to);
+  const comparable = Object.fromEntries(SECTION_IDS.map(id => [id, analysesOk && sectionOk(from, id) && sectionOk(to, id)]));
   out.comparable = comparable;
+  if (!analysesOk) out.limits.push('至少一侧巡检的分析未完成（analysis.error 或 findings 缺失），未判定发现增减');
   const notMeasured = new Map();
   const limitFor = section => notMeasured.set(`section:${section}`, `${section} 在本次或上次未实测，未判定增减`);
 
@@ -83,18 +88,20 @@ function diffScans(from, to, { now = Date.now() } = {}) {
   out.findings.notMeasured = out.findings.notMeasured.filter(f => (seen.has(f.key) ? false : (seen.add(f.key), true)));
   out.limits = [...out.limits, ...notMeasured.values()];
 
-  const cf = (from && from.analysis && from.analysis.counts) || {};
-  const ct = (to.analysis && to.analysis.counts) || {};
-  for (const key of [...new Set([...Object.keys(cf), ...Object.keys(ct)])].sort()) {
-    const a = num(cf[key]), b = num(ct[key]);
-    if (a == null && b == null) continue;
-    out.metrics.counts[key] = { before: a, after: b, delta: delta(a, b) };
+  const cf = analysesOk && from && from.analysis ? (from.analysis.counts || {}) : {};
+  const ct = analysesOk ? (to.analysis.counts || {}) : {};
+  if (analysesOk) {
+    for (const key of [...new Set([...Object.keys(cf), ...Object.keys(ct)])].sort()) {
+      const a = num(cf[key]), b = num(ct[key]);
+      if (a == null && b == null) continue;
+      out.metrics.counts[key] = { before: a, after: b, delta: delta(a, b) };
+    }
   }
 
   const vols = scan => {
-    const s = scan && scan.sections && scan.sections.system;
-    const d = s && s.status === 'ok' && !s.reusedFrom && s.data;
-    return d && Array.isArray(d.volumes) ? new Map(d.volumes.filter(v => v && v.letter).map(v => [String(v.letter).toUpperCase(), v])) : null;
+    if (!sectionOk(scan, 'system')) return null;
+    const d = scan.sections.system.data;
+    return Array.isArray(d.volumes) ? new Map(d.volumes.filter(v => v && v.letter).map(v => [String(v.letter).toUpperCase(), v])) : null;
   };
   const vf = vols(from), vt = vols(to);
   if (vf && vt) {
@@ -118,7 +125,7 @@ function diffScans(from, to, { now = Date.now() } = {}) {
       B: B ? { bytes: num(B.totalBytes), lowerBound: !!B.lowerBound } : null,
     };
   };
-  const cfa = cleanup(from), cta = cleanup(to);
+  const cfa = analysesOk ? cleanup(from) : null, cta = analysesOk ? cleanup(to) : null;
   if (cfa && cta) {
     const row = (a, b) => ({ before: a && a.bytes, after: b && b.bytes, delta: delta(a && a.bytes, b && b.bytes),
       lowerBoundBefore: !!(a && a.lowerBound), lowerBoundAfter: !!(b && b.lowerBound) });
@@ -139,9 +146,8 @@ function diffScans(from, to, { now = Date.now() } = {}) {
   };
 
   const health = scan => {
-    const s = scan && scan.sections && scan.sections.health;
-    const d = s && s.status === 'ok' && !s.reusedFrom && s.data;
-    if (!d) return null;
+    if (!sectionOk(scan, 'health')) return null;
+    const d = scan.sections.health.data;
     return {
       diskEventErrors: num(d.events && d.events.errors),
       diskEventWarnings: num(d.events && d.events.warnings),

@@ -29,7 +29,12 @@ def({
       pre.push(H.pc('现场：没有已跟踪文件', g.ok && g.tracked === 0, g.ok ? `git ls-files 返回 ${g.tracked} 个已跟踪文件` : g.detail));
       pre.push(H.pc('现场：命中忽略规则', g.ok && g.ignored, g.ok ? (g.ignored ? 'git check-ignore 命中' : `git check-ignore 未命中（退出码 ${g.ignoreCode}）`) : g.detail));
       w = await walk(dir, { budgetMs: 15000, sampleLimit: 500 });
-      pre.push(H.pc('目录内没有嵌套 .git', !w.gitMarkers.length, w.gitMarkers.length ? `发现：${w.gitMarkers.slice(0, 3).join('；')}` : `已遍历 ${w.files} 个文件${w.complete ? '' : '（未遍历完，是下界）'}`));
+      // 没遍历完/有拒绝访问时，「没发现嵌套 .git」不是结论：不能把未检查的部分当成没有。
+      const walked = w.complete && w.denied === 0;
+      pre.push(H.pc('目录内没有嵌套 .git（已完整遍历）', walked && !w.gitMarkers.length,
+        w.gitMarkers.length ? `发现：${w.gitMarkers.slice(0, 3).join('；')}`
+          : walked ? `已遍历 ${w.files} 个文件`
+            : `遍历未完成（${w.complete ? `拒绝访问 ${w.denied} 处` : '达到时间预算'}），未检查的部分不能当作没有 .git`));
       pre.push(await lockCheck(env, w.samples, w.complete ? null : '目录未遍历完成，只检查了已遍历部分'));
       pre.push(await processCheck(env, [dir], '该目录'));
       if (bd.kind === 'next-build') {
@@ -44,9 +49,10 @@ def({
     const dest = path.join(qroot, '<时间戳>', Q.encodePath(dir));
     const repoAbove = await env.guard.ancestorWithGit(path.join(qroot, 'x'));
     pre.push(H.pc('隔离容器不在任何 Git 仓库里', !repoAbove, repoAbove ? `${repoAbove} 有 .git，隔离进去会变成它的未跟踪内容` : qroot));
-    const [stSrc, stRoot] = await Promise.all([fsp.stat(path.dirname(dir)).catch(() => null), fsp.stat(path.parse(dir).root).catch(() => null)]);
+    // 同卷判断必须用实际容器根（CM_QUARANTINE_ROOT 可改到别的盘），不是源目录所在盘的根。
+    const [stSrc, stRoot] = await Promise.all([fsp.stat(path.dirname(dir)).catch(() => null), fsp.stat(path.parse(qroot).root).catch(() => null)]);
     pre.push(H.pc('隔离容器与原目录同卷（移动是瞬时改名，不复制）', !!stSrc && !!stRoot && stSrc.dev === stRoot.dev,
-      stSrc && stRoot ? (stSrc.dev === stRoot.dev ? `同卷 ${path.parse(dir).root}` : '原目录位于挂载在文件夹上的另一个卷，拒绝跨卷移动') : '无法读取卷信息'));
+      stSrc && stRoot ? (stSrc.dev === stRoot.dev ? `同卷 ${path.parse(qroot).root}` : `容器 ${qroot} 与原目录不在同一卷，拒绝跨卷移动`) : '无法读取卷信息'));
     return body({
       summary: `把 ${dir} 移到同卷、仓库外的隔离容器 ${qroot}（瞬时改名，不释放空间，可回滚）`,
       targets: [target(`${KIND_NAME[bd.kind] || '构建目录'}`, dir, bd.allocatedBytes, `仓库 ${bd.repo}`)],

@@ -4,6 +4,7 @@ const { BUILD_KIND_LABEL, CACHE_NOT_BACKUP, CHAPTERS, cleanupItem, code, fmtGiB,
 // ---------- 六、缓存、日志及可释放空间 ----------
 
 function sizeCell(m) {
+  if (m && m.exists === false) return '不存在';
   const ms = measureState(m);
   if (!ms.known) return ms.label;
   return ms.lowerBound ? `**至少 ${gib(ms.bytes)} GiB**` : `**${gib(ms.bytes)} GiB**`;
@@ -64,11 +65,15 @@ function chSpace(scan, a) {
     : !bdKnown.length ? '### 3. 构建目录：条件性候选大小未知（全部未测完或不可读）'
       : `### 3. 构建目录：另有${bdKnown.some(x => x.lowerBound) || bdUnknown ? '至少' : '约'} ${fmtGiB(bdTotal)} 的条件性候选${bdUnknown ? `（另有 ${bdUnknown} 个未测完，未计入）` : ''}`;
   out.push(bdHeading, '');
-  out.push(...table(['目录', '类型', '实际占用 GiB', 'Git 检查'], bds.map(b => [
-    code(b.path), BUILD_KIND_LABEL[b.kind] || b.kind || '构建目录', `${b.complete === false ? '至少 ' : ''}${gib(b.allocatedBytes)}`,
+  out.push(...table(['目录', '类型', '实际占用 GiB', 'Git 检查'], bds.map(b => {
+    const ms = measureState(b);
+    const size = b.exists === false ? '不存在' : ms.known ? `${ms.lowerBound ? '至少 ' : ''}${gib(ms.bytes)}` : ms.label;
+    return [
+    code(b.path), BUILD_KIND_LABEL[b.kind] || b.kind || '构建目录', size,
     [b.trackedFiles === 0 ? '无已跟踪文件' : `已跟踪文件 ${isNum(b.trackedFiles) ? b.trackedFiles : '未知'}`,
       b.ignored === true ? '命中忽略规则' : b.ignored === false ? '未命中忽略规则' : '忽略规则未知'].join('，'),
-  ]), [2]), '');
+    ];
+  }), [2]), '');
   if (bds.length) out.push('**命中忽略规则不等于可以立即删除。** 尤其 `.next` 可能是运行服务依赖的构建产物；Rust 构建目录也可能包含正在使用的程序。处理前仍需检查文件占用和重建条件。', '');
   const bs = objs(sp.buildSummary);
   if (bs.length) {
@@ -88,7 +93,7 @@ function chSpace(scan, a) {
 
   const cs = sp.codexStandalone;
   out.push('### 5. Codex 独立 CLI 版本目录', '');
-  if (!cs || typeof cs !== 'object') out.push('本次没有发现 Codex 独立 CLI 的版本目录。', '');
+  if (!cs || typeof cs !== 'object') out.push('本次未采集或未确认 Codex 独立 CLI 的版本目录（不代表没有旧版本）。', '');
   else {
     const vs = objs(cs.versions);
     const old = vs.filter(v => v.keep === false && !v.isCurrent);
@@ -117,14 +122,20 @@ function chSpace(scan, a) {
   if (!a) out.push('分析层本次不可用，无法给出收益分层。', '');
   else {
     const [A, B] = objs(a.cleanup.tiers);
-    const aText = objs(A && A.items).map(i => `${i.name} ${i.bytes == null ? '未知' : `${itemLower(scan, i) ? '至少 ' : ''}${gib(i.bytes)}`}`).join(' + ');
+    const aText = objs(A && A.items).map(i => `${i.name} ${i.bytes == null ? '未知' : `${itemLower(scan, i) ? '至少 ' : ''}${gib(i.bytes)} GiB`}`).join(' + ');
     // B 级只把计入合计的部分写进括号：构建目录合成一项，旧 Codex 与 AI 旧版本各一项。
     const bItems = objs(B && B.items);
-    const builds = bItems.filter(i => i.actionId === 'build.quarantine' && isNum(i.bytes));
+    const builds = bItems.filter(i => i.actionId === 'build.quarantine');
     const bParts = [];
-    if (builds.length) bParts.push(`${builds.length} 个构建目录 ${builds.some(i => itemLower(scan, i)) ? '至少 ' : ''}${gib(builds.reduce((s2, i) => s2 + i.bytes, 0))}`);
+    if (builds.length) {
+      const known = builds.filter(i => isNum(i.bytes));
+      const bytes = known.reduce((s2, i) => s2 + i.bytes, 0);
+      bParts.push(known.length
+        ? `${builds.length} 个构建目录 ${builds.some(i => itemLower(scan, i)) || known.length < builds.length ? '至少 ' : ''}${gib(bytes)} GiB${known.length < builds.length ? `（另有 ${builds.length - known.length} 个大小未知）` : ''}`
+        : `${builds.length} 个构建目录大小未知`);
+    }
     for (const i of bItems.filter(x => x.actionId === 'codex.quarantine-old' || x.actionId === 'ai.quarantine-old')) {
-      bParts.push(`${i.name} ${i.bytes == null ? '未知' : `${itemLower(scan, i) ? '至少 ' : ''}${gib(i.bytes)}`}`);
+      bParts.push(`${i.name} ${i.bytes == null ? '未知' : `${itemLower(scan, i) ? '至少 ' : ''}${gib(i.bytes)} GiB`}`);
     }
     const bText = bParts.join(' + ');
     const aP = totalPhrase(scan, A);

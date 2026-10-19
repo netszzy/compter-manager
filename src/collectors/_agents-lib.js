@@ -366,7 +366,7 @@ function extractVersion(stdout, stderr) {
 
 function cleanFileVersion(v) {
   const s = String(v || '').trim().replace(/\s*,\s*/g, '.');
-  if (!s || /^0+(\.0+)*$/.test(s) || s.includes('0.0.0.0')) return null;
+  if (!s || /^0+(\.0+)*$/.test(s) || s === '0.0.0.0') return null;
   return s;
 }
 

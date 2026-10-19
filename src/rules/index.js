@@ -18,7 +18,9 @@ function ruleVetoes(p, { folders = PG.knownFolders() } = {}) {
   const local = folders.localAppData;
   if (local) {
     const pre = local + '\\packages\\';
-    if (np.startsWith(pre)) {
+    if (np === local + '\\packages') {
+      hits.push({ kind: 'packaged', reason: '这是 UWP/MSIX 包数据容器本身，只能清包内子项，不能整块搬走/删除' });
+    } else if (np.startsWith(pre)) {
       const rest = np.slice(pre.length);
       if (rest && !rest.includes('\\')) hits.push({ kind: 'packaged', reason: `这是包的数据根目录 ${rest}，只能清包内子项，不能整包搬走/删除` });
     }

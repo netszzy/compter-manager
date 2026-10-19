@@ -133,7 +133,7 @@ function healthPart(scan, a) {
     const n = v => (isNum(v) ? fmtInt(v) : '-');
     out.push(...table(['物理盘', '盘符', '介质', '健康', '温度 °C', '通电小时', '读错误（不可纠正）', '写错误（不可纠正）', '启停／磁头停靠'], disks.map(d => {
       const r = d.reliability || null;
-      return [`#${isNum(d.number) ? d.number : '?'} ${esc(d.model || '未知')}`, strs(d.letters).join('/') || '-', [d.busType, d.mediaType].filter(Boolean).join(' ') || '-',
+      return [`#${isNum(d.number) ? d.number : '?'} ${d.model || '未知'}`, strs(d.letters).join('/') || '-', [d.busType, d.mediaType].filter(Boolean).join(' ') || '-',
         d.healthStatus || '未知', r ? n(r.temperatureC) : '读不到', r ? n(r.powerOnHours) : '读不到',
         r ? `${n(r.readErrorsTotal)}（${n(r.readErrorsUncorrected)}）` : '读不到', r ? `${n(r.writeErrorsTotal)}（${n(r.writeErrorsUncorrected)}）` : '读不到',
         r ? `${n(r.startStopCycles)}／${n(r.loadUnloadCycles)}` : '读不到'];
@@ -149,7 +149,7 @@ function healthPart(scan, a) {
     out.push(...table(['GPU', '驱动', '温度 °C', '使用率 %', '显存 MiB', '功耗 W'], gpus.map(g => [g.name || '未知', g.driver || '-', isNum(g.temperatureC) ? String(g.temperatureC) : '-',
       isNum(g.utilizationPct) ? String(g.utilizationPct) : '-', `${isNum(g.memoryUsedMiB) ? fmtInt(g.memoryUsedMiB) : '?'} / ${isNum(g.memoryTotalMiB) ? fmtInt(g.memoryTotalMiB) : '?'}`,
       isNum(g.powerW) ? fmtNum(g.powerW, 1) : '-'])), '');
-  } else out.push(h.gpuTool ? 'GPU：nvidia-smi 没有返回数据。' : 'GPU：没有找到 nvidia-smi，已跳过。', '');
+  } else out.push(h.gpuSkipped ? 'GPU：nvidia-smi 来源未验证，已跳过（GPU 状态未知）。' : h.gpuTool ? 'GPU：nvidia-smi 没有返回数据。' : 'GPU：没有找到 nvidia-smi，已跳过。', '');
   const bat = h.battery;
   if (bat && bat.present === true) {
     const bits = [];

@@ -23,6 +23,8 @@ def({
     const a = H.cliAgent(env.scan, params.command);
     const broken = H.arr(a && a.resolutions).filter(r => r.kind === 'wrapper' && r.targetExists === false);
     const dirs = H.uniqPaths(broken.map(r => r.dir || path.dirname(r.path)));
+    // 只处理巡检登记为失效包装器的路径；不能把目录里同名的用户脚本因为「解析出一个缺失目标」就一起改名。
+    const allowed = new Set(broken.map(r => U.norm(r.path)));
     const cands = [], skipped = [];
     for (const dir of dirs) {
       let names = [];
@@ -36,6 +38,8 @@ def({
         const tgt = res && res.wrapperTarget ? res.wrapperTarget : H.parseWrapperTarget(await fsp.readFile(file, 'utf8'), dir);
         if (!tgt) { skipped.push(`${file}（看不出目标，保留）`); continue; }
         if (await U.exists(tgt)) { skipped.push(`${file}（目标仍存在，保留）`); continue; }
+        // 只处理巡检登记为失效包装器的路径；不能把目录里同名的用户脚本因为「解析出一个缺失目标」就一起改名。
+        if (!allowed.has(U.norm(file))) { skipped.push(`${file}（不在巡检登记的失效入口中，保留）`); continue; }
         cands.push({ file, size: st.size, mtimeMs: Math.round(st.mtimeMs), target: tgt });
       }
     }
@@ -98,12 +102,14 @@ def({
     const shadow = shadowedWrappers(a);
     const prim = primaryInstall(a);
     const dirs = H.uniqPaths(shadow.map(r => r.dir || path.dirname(r.path)));
+    const allowed = new Set(shadow.map(r => U.norm(r.path)));
     const cands = [], skipped = [];
     for (const dir of dirs) {
       let names = [];
       try { names = await fsp.readdir(dir); } catch { skipped.push(`${dir}（无法读取目录）`); continue; }
       for (const name of names.filter(n => H.isWrapperName(n, params.command)).sort()) {
         const file = path.join(dir, name);
+        if (!allowed.has(U.norm(file))) { skipped.push(`${file}（不在巡检登记的旧入口中，保留）`); continue; }
         if (H.samePath(file, a.primary)) { skipped.push(`${file}（首选入口，保留）`); continue; }
         const st = await H.lstatSafe(file);
         if (!st || !st.isFile() || st.size > 256 * 1024) { skipped.push(`${file}（不是普通小文件）`); continue; }
@@ -176,13 +182,24 @@ def({
     const cfg = H.arr(env.config.cliAgents).find(x => x.command === params.command);
     const pkg = cfg.reinstall.package;
     const npm = await resolveNpm(env);
-    const pre = [H.pc('找到 npm', !!npm, npm || '未找到 npm.cmd')];
-    let prefix = null, installed = null;
+    const pre = [scanFreshCheck(env), H.pc('找到 npm', !!npm, npm || '未找到 npm.cmd')];
+    let prefix = null, installed = null, lsKnown = false;
     if (npm) {
       prefix = await H.query(env, npm, ['prefix', '-g'], { cwd: home() });
       pre.push(H.pc('npm 全局目录可查询', !!prefix, prefix || 'npm prefix -g 失败'));
       const ls = await env.runShim(npm, ['ls', '-g', pkg, '--depth=0', '--json'], { timeoutMs: 60000, cwd: home() });
-      try { const j = JSON.parse(ls.stdout || '{}'); installed = (j.dependencies && j.dependencies[pkg] && j.dependencies[pkg].version) || null; } catch { installed = null; }
+      try {
+        const j = JSON.parse(ls.stdout || '{}');
+        // npm ls 在包不存在时也可能返回 {}（或 dependencies:{}）；只有 error 才是查询失败。
+        if (j && typeof j === 'object' && !Array.isArray(j) && !j.error) {
+          lsKnown = true;
+          installed = (j.dependencies && j.dependencies[pkg] && j.dependencies[pkg].version) || null;
+        }
+      } catch { /* 下面按未知阻断 */ }
+      // 安装前状态未知时不能登记「回滚=卸载」：可能把用户原有的包删掉。
+      pre.push(H.pc('已确认安装前状态（回滚依据）', lsKnown,
+        lsKnown ? (installed ? `已安装 ${pkg}@${installed}（本次为覆盖升级，不提供自动回滚）` : '未安装（回滚时卸载本次新增）')
+          : `npm ls 结果无法解析（退出码 ${ls.code}），无法确认是否已安装`));
     }
     const agents = H.sec(env.scan, 'agents');
     const prefixDir = prefix ? H.arr(agents && agents.pathDirs).find(d => H.samePath(d.dir, prefix)) : null;
@@ -295,7 +312,7 @@ def({
     const a = H.cliAgent(env.scan, params.command);
     const inst = findDupInstall(a, params);
     const mgr = await resolveTool(env, params.manager);
-    const pre = [H.pc(`找到 ${params.manager}`, !!mgr, mgr || `未找到 ${params.manager} 入口`)];
+    const pre = [scanFreshCheck(env), H.pc(`找到 ${params.manager}`, !!mgr, mgr || `未找到 ${params.manager} 入口`)];
     const pst = await H.lstatSafe(a.primary);
     pre.push(H.pc('首选入口仍然存在', !!pst, pst ? `${a.primary}（${a.version || '版本未知'}）` : `${a.primary} 已不存在`));
     const pr = H.arr(a.resolutions).find(r => H.samePath(r.path, a.primary));
@@ -355,8 +372,8 @@ def({
       summary: res.code !== 0 ? `${plan.facts.manager} 卸载失败（退出码 ${res.code}）`
         : gone ? `已移除 ${plan.params.packageName} 的 ${plan.facts.manager} 副本` : `命令退出码 0，但 ${plan.facts.root} 仍在，未做任何回滚登记`,
       details: { exitCode: res.code, rootGone: gone },
-      // 只有确实移除了这份安装才登记回滚，否则「回滚」只会多装一份
-      undo: ok && plan.facts.version ? { manager: plan.facts.manager, file: plan.commands[0].file, args: plan.facts.addArgs } : undefined,
+      // 以现场为准：命令可能已经删掉目录但退出码非 0（后续步骤失败），仍要留下回滚依据。
+      undo: gone && plan.facts.version ? { manager: plan.facts.manager, file: plan.commands[0].file, args: plan.facts.addArgs } : undefined,
     };
   },
   async verify(env, plan) {

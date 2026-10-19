@@ -98,7 +98,9 @@ function validateCachePath(p, folders = knownFolders()) {
   if (!n.ok) return reject('unsupported_path_form');
   // 配置自洽性：用户目录本身必须落在用户根之下，否则整套判定不可信（拿不准就拒）。
   if (folders.usersRoot && folders.userProfile && !sameOrUnder(folders.userProfile, folders.usersRoot)) return reject('user_profile_outside_users_root');
-  if (folders.localAppData && n.path.startsWith(folders.localAppData + '\\packages\\') && !isPackagedWebViewCache(n.path, folders)) {
+  // Packages 容器本身也必须拒绝：它不满足 "Packages\<pfn>\..."，旧判定会让整容器通过。
+  if (folders.localAppData && (n.path === folders.localAppData + '\\packages'
+    || (n.path.startsWith(folders.localAppData + '\\packages\\') && !isPackagedWebViewCache(n.path, folders)))) {
     return reject('packaged_app_data');
   }
   const inRoot = CACHE_ROOTS(folders).some(r => strictlyUnder(n.path, r) || n.path === r);
@@ -196,9 +198,13 @@ function validatePackageData(p, { familyName, folders = knownFolders() } = {}) {
   if (!folders.localAppData) return reject('outside_cache_roots');
   const pkgRoot = folders.localAppData + '\\packages\\';
   if (!n.path.startsWith(pkgRoot)) return reject('not_a_package_family');
-  const fam = n.path.slice(pkgRoot.length).split('\\')[0];
-    if (!/^[A-Za-z0-9._-]+_[A-Za-z0-9._-]+(_[A-Za-z0-9._-]{2,})?$/.test(fam)) return reject('not_a_package_family');
-  if (familyName && U.norm(familyName) !== fam) return reject('not_this_packages_data');
+  const rest = n.path.slice(pkgRoot.length);
+  const fam = rest.split('\\')[0];
+  if (!/^[A-Za-z0-9._-]+_[A-Za-z0-9._-]+(_[A-Za-z0-9._-]{2,})?$/.test(fam)) return reject('not_a_package_family');
+  // 包家族根本身不能整块处置（契约：只能动包内子项）。
+  if (!rest.includes('\\')) return reject('packaged_app_data');
+  // familyName 是裸包家族名，不是路径；不能走 U.norm（会把裸名解析成相对路径）。
+  if (familyName && String(familyName).toLowerCase() !== fam.toLowerCase()) return reject('not_this_packages_data');
   return allow({ path: n.path, familyName: fam });
 }
 

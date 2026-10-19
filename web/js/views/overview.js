@@ -140,7 +140,7 @@ export function createOverviewView(ctx) {
           { key: 'title', label: '阶段', render: r => h('a', { href: `#/${(ROUTES.find(x => x.section === r.id) || {}).id || 'overview'}` }, r.title) },
           { key: 'status', label: '状态', render: r => r.s ? sectionStatusChip(r.s.status) : chip('无数据') },
           { key: 'dur', label: '耗时', num: true, render: r => r.s ? fmtDur(r.s.durationMs) : '' },
-          { key: 'freshness', label: '新鲜度', render: r => r.s ? freshnessChip(r.s.freshness || (r.s.reusedFrom ? 'user-reuse' : 'measured')) : '' },
+          { key: 'freshness', label: '新鲜度', render: r => r.s ? freshnessChip(r.s.freshness || (r.s.reusedFrom ? 'user-reuse' : 'unknown')) : '' },
           { key: 'reused', label: '来源', render: r => r.s && r.s.reusedFrom ? `沿用 ${r.s.reusedFrom}` : '本次巡检' },
           { key: 'limits', label: '覆盖限制', num: true, render: r => r.s ? String((r.s.limits || []).length) : '' },
           { key: 'errors', label: '错误', num: true, render: r => r.s ? String((r.s.errors || []).length) : '' },

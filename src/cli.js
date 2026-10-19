@@ -43,13 +43,15 @@ const COMMANDS = {
 const USAGE = '用法：node src/cli.js scan [--phases a,b] [--incremental|--full] [--elevated-reliability --confirm 采集磁盘可靠性计数] [--trigger cli|pc-audit] | list | report [id] | evidence [id] | handoff [id] | summary [id] | actions | plan <动作> | do <动作> --confirm <短语> | history | rollback <执行ID> --confirm <短语> | fix [--level safe|standard] [--dry-run|--confirm <短语>] [--policy] | trend [--limit N] | ledger list|init|set|reopen | diff [--from ID] [--to ID] [--baseline] [--json] | baseline set|show|clear\n';
 
 async function main() {
-  const [cmd, arg] = process.argv.slice(2);
+  const [cmd, rawArg] = process.argv.slice(2);
+  // `handoff --json` 里的 --json 不是巡检 id；以 -- 开头的参数一律留给命令自己解析。
+  const arg = rawArg && !String(rawArg).startsWith('--') ? rawArg : undefined;
   // 4.0 移除 playbook 兼容入口（D3）：给一句明确的替代命令，而不是栈回溯。
   if (cmd === 'playbook') {
     process.stderr.write('playbook 已在 4.0 移除；请改用 node src/cli.js fix --level safe（先加 --dry-run 预演）。\n');
     process.exit(2);
   }
-  const command = COMMANDS[cmd];
+  const command = Object.prototype.hasOwnProperty.call(COMMANDS, cmd) ? COMMANDS[cmd] : null;
   if (command) return command.run(cmd, arg);
   process.stderr.write(USAGE);
   process.exit(2);
@@ -59,6 +61,7 @@ async function main() {
 const USER_ERRORS = new Set(['BAD_PARAMS', 'UNAVAILABLE', 'NO_PLAN', 'EXPIRED', 'CONFIRM_MISMATCH',
   'DRIFT', 'BLOCKED', 'BUSY', 'UNKNOWN_ACTION', 'BAD_LEVEL', 'NO_EXPECT', 'UNKNOWN_PHASE',
   'NOT_FOUND', 'NO_RECORD', 'NO_UNDO', 'NOT_FINISHED', 'ROLLED_BACK', 'PURGED', 'NO_ROLLBACK',
+  'PLAN_NOT_CONSUMED',
   'NO_CONFIRM_PHRASE', 'GUARD_REJECTED', 'LEVEL_OFF', 'BAD_LEDGER_STATUS', 'UNKNOWN_LEDGER_KEY',
   'LEDGER_REASON_REQUIRED', 'LEDGER_REASON_TOO_LONG', 'BAD_REVIEW_DATE', 'REVIEW_TOO_FAR',
   'LEDGER_STILL_PRESENT', 'LEDGER_LOCK_TIMEOUT', 'BASELINE_NOT_FOUND', 'BASELINE_ABORTED', 'BAD_BASELINE']);

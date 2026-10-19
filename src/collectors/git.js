@@ -5,6 +5,7 @@
 const fsp = require('fs').promises;
 const path = require('path');
 const U = require('../util');
+const { isNotRepoError } = require('../core/git');
 const { measure } = require('../probes/fswalk');
 
 const GIT_CONCURRENCY = 6;
@@ -248,7 +249,7 @@ async function inspectRepo(repo, opts, stats, ctx) {
   const st = await U.git(repo.path, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=normal'], opts);
   stats.add('status', st);
   for (const n of st.filtersNeutralized || []) (stats.filters || (stats.filters = new Set())).add(n);
-  if (st.code === 0) {
+  if (st.code === 0 && !st.truncated) {
     const s = parseStatusV2(st.stdout);
     repo.statusOk = true;
     repo.head = s.oid;
@@ -269,12 +270,14 @@ async function inspectRepo(repo, opts, stats, ctx) {
     repo.untrackedEntries = null;
     repo.conflicts = null;
     repo.dirty = null;
-    noteRepoError(ctx, repo, `git status 失败：${U.firstLine(st.stderr) || st.error || st.code}`);
+    noteRepoError(ctx, repo, st.truncated
+      ? 'git status 输出超过 16 MiB 上限，已截断；状态与计数按未知处理，不能当作干净仓库'
+      : `git status 失败：${U.firstLine(st.stderr) || st.error || st.code}`);
   }
   const beforeErrors = repo.errors.length;
   repo.stashCount = await stashCount(repo.path, opts, stats, repo.errors);
   for (const msg of repo.errors.slice(beforeErrors)) ctx.addError(`git:${repo.path}`, msg);
-  return st.code === 0;
+  return st.code === 0 && !st.truncated;
 }
 
 // ---------- 采集器 ----------
@@ -335,7 +338,15 @@ async function run(ctx) {
   ctx.progress(10, `解析 ${disc.candidates.length} 个 .git 标记`);
   await Promise.all(disc.candidates.map(dir => limit(async () => {
     const r = await revParse(dir, gitOpts, stats);
-    if (!r.ok) { invalidMarkers.push({ path: dir, reason: await markerReason(dir, r.reason) }); return; }
+    if (!r.ok) {
+      if (isNotRepoError(r.reason)) invalidMarkers.push({ path: dir, reason: await markerReason(dir, r.reason) });
+      else {
+        const why = `存在 .git 标记，但 Git 查询失败且不能确认该目录不是仓库：${r.reason}`;
+        ctx.addError(`git:${dir}`, why);
+        ctx.addLimit(`${dir}：${why}；未纳入无效标记，也不能当作正常仓库`);
+      }
+      return;
+    }
     await addRepo(r, dir);
   })));
 
@@ -371,14 +382,14 @@ async function run(ctx) {
         const trust = worktreeTrust(wt.path, roots);
         if (!trust.ok) {
           // 仓库自述的路径：只列出，不 lstat / realpath / rev-parse / measure，避免向远端发起认证或遍历配置之外目录。
-          repo.worktrees.push({ ...rest, followed: false });
+          repo.worktrees.push({ ...rest, exists: null, followed: false });
           ctx.addLimit(`worktree 路径超出配置根目录，未跟随：${wt.path}（${trust.reason}，来自 ${repo.path} 的 git worktree list）`);
           continue;
         }
         const rp = await pathHasReparse(wt.path);
         if (rp.reparse) {
           // 只 lstat 到重解析点本身，不进入目标：本地 junction 也可能指向 UNC。
-          repo.worktrees.push({ ...rest, followed: false });
+          repo.worktrees.push({ ...rest, exists: null, followed: false });
           ctx.addLimit(`worktree 路径是重解析点，未跟随：${wt.path}（${rp.at}，来自 ${repo.path} 的 git worktree list）`);
           continue;
         }
@@ -406,7 +417,14 @@ async function run(ctx) {
       const real = (await U.realpathSafe(x.path)) || x.path;
       if (repos.has(U.norm(real))) return;
       const r = await revParse(x.path, gitOpts, stats);
-      if (!r.ok) { invalidMarkers.push({ path: x.path, reason: `worktree list 登记的路径 Git 不认：${r.reason}` }); return; }
+      if (!r.ok) {
+        if (isNotRepoError(r.reason)) invalidMarkers.push({ path: x.path, reason: `worktree list 登记的路径 Git 不认：${r.reason}` });
+        else {
+          ctx.addError(`git:${x.path}`, `worktree list 登记路径查询失败，但不是「不是仓库」：${r.reason}`);
+          ctx.addLimit(`${x.path}：worktree 登记路径无法复核（${r.reason}），未纳入无效标记`);
+        }
+        return;
+      }
       const repo = await addRepo(r, r.path);
       if (!repo.isLinkedWorktree && !expanded.has(U.norm(repo.path))) added.push(repo);
     })));

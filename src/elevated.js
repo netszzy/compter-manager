@@ -46,11 +46,12 @@ async function runElevated({ ps1Path, outFile, scanId, signal, timeoutMs = 30000
 
     const result = await new Promise(resolve => {
       const started = Date.now();
-      let child, timer, onAbort, stdout = '', stderr = '', timedOut = false, done = false;
+      let child, timer, hardTimer, onAbort, stdout = '', stderr = '', timedOut = false, done = false;
       const finish = (code, error = null) => {
         if (done) return;
         done = true;
         clearTimeout(timer);
+        if (hardTimer) clearTimeout(hardTimer);
         if (signal) signal.removeEventListener('abort', onAbort);
         const inner = /^\s*\d+\s*$/.test(stdout) ? Number(stdout.trim()) : null;
         const exitCode = inner == null ? (code == null ? -1 : code) : inner;
@@ -64,8 +65,12 @@ async function runElevated({ ps1Path, outFile, scanId, signal, timeoutMs = 30000
         });
       };
       const stop = () => {
+        if (timedOut) return;
         timedOut = true;
-        U.killTree(child && child.pid);
+        Promise.resolve(U.killTree(child && child.pid)).then(() => {
+          // UAC 包装进程结束后，提权子进程仍可能存活；close 永远不来时按超时收尾，别让巡检挂死。
+          if (!done) hardTimer = setTimeout(() => finish(-1, '提权可靠性采集未在杀进程后结束'), 5000);
+        });
       };
       onAbort = () => stop();
       try {

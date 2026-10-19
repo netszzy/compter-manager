@@ -114,7 +114,8 @@ async function measure(p, rule, fsx, now, opts = {}) {
     deadline = Date.now() + BUDGET.timeBudgetMs, sampleLimit = BUDGET.sampleLimit,
   } = opts;
   const out = { bytes: 0, files: 0, staleBytes: 0, staleFiles: 0, unreadable: 0, samples: [], truncated: false, limits: [], lim: new Map() };
-  const minAgeMs = rule.minAgeDays == null ? 0 : rule.minAgeDays * 86400000;
+  const ageFilter = rule.minAgeDays != null;
+  const minAgeMs = ageFilter ? rule.minAgeDays * 86400000 : 0;
   const keep = (rule.keepDirectories || []).map(d => d.toLowerCase());
   const fileRes = rule.filePatterns && rule.filePatterns.length ? rule.filePatterns.map(wildcardRe) : null;
   const matchFile = name => !fileRes || fileRes.some(re => re.test(name));
@@ -147,7 +148,8 @@ async function measure(p, rule, fsx, now, opts = {}) {
     if (!matchFile(path.basename(cur))) continue;
     const size = Number(st.size);
     if (out.samples.length < sampleLimit) out.samples.push(cur);
-    const stale = minAgeMs > 0 && (now - Number(st.mtimeMs)) >= minAgeMs;
+    // 0 天是有效的「所有文件都匹配」，不能和「未启用年龄过滤」混为一谈。
+    const stale = !ageFilter || (now - Number(st.mtimeMs)) >= minAgeMs;
     out.bytes += size; out.files++;
     if (stale) { out.staleBytes += size; out.staleFiles++; }
   }
@@ -197,8 +199,12 @@ async function assess(rule, opts = {}) {
   };
   const deadline = Date.now() + (budgets && budgets.timeBudgetMs != null ? budgets.timeBudgetMs : BUDGET.timeBudgetMs);
   for (const p of kept) {
-    const exists = await fsx.lstat(p, { bigint: true }).then(() => true, () => false);
-    if (!exists) continue;
+    try { await fsx.lstat(p, { bigint: true }); } catch (e) {
+      // 只有「确实不存在」可以跳过；权限/IO 错误是未知，必须让结果标成下界。
+      if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) continue;
+      absorb('unreadable', { n: 1, samples: [p] });
+      continue;
+    }
     const m = await measure(p, rule, fsx, now, { ...(budgets || {}), deadline });
     for (const [code, g] of m.lim) absorb(code, g);
     if (m.unreadable) absorb('unreadable', { n: m.unreadable, samples: [] });
@@ -214,7 +220,8 @@ async function assess(rule, opts = {}) {
     });
     totalBytes += bytes; totalFiles += files;
   }
-  const lowerBound = [...limAgg.keys()].some(code => TRUNCATING_CODES.includes(code));
+  // expand 的通配目录列举失败同样是「没看完」，不能只写 limit 却把 bytes 当精确值。
+  const lowerBound = limits.length > 0 || [...limAgg.keys()].some(code => TRUNCATING_CODES.includes(code));
   allLimits = allLimits.concat(formatLimits(limAgg, rule.id));
 
   if (status !== 'blocked' && !measured.length) status = 'empty';

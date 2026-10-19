@@ -51,8 +51,24 @@ function configIssues(cfg) {
   }
   for (const key of Object.keys(cfg)) if (!(key in TOP_LEVEL)) issues.push(`未识别的键 ${key}（拼写错误？）`);
 
-  if (isObj(cfg.app) && cfg.app.keepRuns != null && !(Number.isInteger(cfg.app.keepRuns) && cfg.app.keepRuns > 0)) {
-    issues.push('app.keepRuns 应为正整数');
+  if (isObj(cfg.app)) {
+    if (cfg.app.keepRuns != null && !(Number.isInteger(cfg.app.keepRuns) && cfg.app.keepRuns > 0)) {
+      issues.push('app.keepRuns 应为正整数');
+    }
+    if (cfg.app.port != null && !(Number.isInteger(cfg.app.port) && cfg.app.port >= 1 && cfg.app.port <= 65535)) {
+      issues.push('app.port 应为 1–65535 的整数');
+    }
+    if (cfg.app.idleExitSeconds != null && !(Number.isFinite(cfg.app.idleExitSeconds) && cfg.app.idleExitSeconds > 0)) {
+      issues.push('app.idleExitSeconds 应为正数');
+    }
+  }
+  // 正则写坏会让勿动名单/进程归组静默失效，必须在加载时拒绝。
+  for (const [key, src] of [['protectedNames', 'pattern'], ['processGroups', 'nameRegex']]) {
+    if (!Array.isArray(cfg[key])) continue;
+    for (const [i, item] of cfg[key].entries()) {
+      if (!isObj(item) || item[src] == null) continue;
+      try { new RegExp(item[src], 'i'); } catch { issues.push(`${key}[${i}].${src} 不是合法正则`); }
+    }
   }
   if (isObj(cfg.thresholds)) {
     for (const [k, v] of Object.entries(cfg.thresholds)) if (typeof v !== 'number' || !Number.isFinite(v)) issues.push(`thresholds.${k} 应为数字（当前 ${typeOf(v)}）`);

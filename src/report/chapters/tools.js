@@ -39,7 +39,8 @@ function chTools(scan, a, cfg) {
   if (has('version-center')) {
     const x = vc.extra || {};
     const port = isNum(x.port) ? x.port : null;
-    out.push(`${x.shortcut ? `快捷方式 ${code(x.shortcut)}${x.shortcutTarget ? ` 指向 ${code(x.shortcutTarget)}` : ''}。` : `位置 ${code(vc.path)}。`}${port ? `默认监听本机 **${port}** 端口；检查时该端口${x.listening ? '有服务监听' : '没有服务监听'}。` : ''}`, '');
+    const listen = x.listening === true ? '有服务监听' : x.listening === false ? '没有服务监听' : '监听状态未知';
+    out.push(`${x.shortcut ? `快捷方式 ${code(x.shortcut)}${x.shortcutTarget ? ` 指向 ${code(x.shortcutTarget)}` : ''}。` : `位置 ${code(vc.path)}。`}${port ? `默认监听本机 **${port}** 端口；检查时该端口${listen}。` : ''}`, '');
     out.push(`后续步骤：使用现有快捷方式 → 打开${port ? ` http://127.0.0.1:${port}/` : '版本中心页面'} → 先「刷新」查看 CLI 与桌面两个分区 → 优先核对入口有问题的 Agent 的实际版本 → 不点击「升级全部 CLI」，先逐项确认升级对象和安装来源 → 桌面应用继续用原快捷方式启动，不绕过内部启动器。`, '');
   } else out.push(ag ? '本次没有发现 Agent 版本中心；入口与版本可先在本工具「Agent」页核对。' : 'Agent 区块本次未采集，无法确认。', '');
 

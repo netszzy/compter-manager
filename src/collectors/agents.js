@@ -11,6 +11,7 @@ const W = require('path').win32;
 const { ps } = require('../core/ps');
 const U = require('../util');
 const L = require('./_agents-lib');
+const { PROCS } = require('./processes/constants.js');
 
 const VERSION_TIMEOUT_MS = 20000;
 const INVENTORY_TIMEOUT_MS = 90000;
@@ -128,6 +129,8 @@ function makeRunVersion(ctx, childEnv) {
     let r, command = `"${res.path}" --version`;
     try {
       if (res.ext === '.exe' || res.ext === '.com') r = await U.run(res.path, ['--version'], opts);
+      // 无扩展名但内容已确认是二进制（enrich 把 kind 改成 native）的入口，可以直接执行；其余无扩展名入口仍拒绝。
+      else if (!res.ext && res.kind === 'native') r = await U.run(res.path, ['--version'], opts);
       else if (res.ext === '.cmd' || res.ext === '.bat') r = await U.runShim(res.path, ['--version'], opts);
       else if (res.ext === '.ps1') {
         command = `& '${res.path}' --version`;
@@ -269,7 +272,11 @@ async function collect(d) {
   }
   const pathext = L.parsePathext(pathextRaw || envGet(env, 'PATHEXT'));
   const pathDirs = L.buildPathDirs(machine, user, U.expandPath);
-  const freshPath = pathDirs.map(p => p.dir).join(';');
+  // 子进程与 Get-Command 的 PATH 只保留本地盘符目录：UNC/设备路径会把一次只读查询变成 SMB 认证尝试。
+  const localDirs = pathDirs.filter(p => /^[A-Za-z]:\\/.test(p.dir));
+  const skippedDirs = pathDirs.length - localDirs.length;
+  if (skippedDirs) ctx.addLimit(`${skippedDirs} 个 PATH 目录不是本地盘符路径，未传给子进程与命令查找：${pathDirs.filter(p => !/^[A-Za-z]:\\/.test(p.dir)).slice(0, 3).map(p => p.dir).join('、')}`);
+  const freshPath = localDirs.map(p => p.dir).join(';');
 
   // 2. 每个 PATH 目录只列一次
   const listing = new Map();
@@ -771,6 +778,8 @@ async function toolEntry(t, look, vcInfo, ctx) {
 
 async function run(ctx) {
   const childEnv = { ...process.env };
+  // 防止用户的 NODE_OPTIONS（如 --require）在 --version 查询时预加载脚本；与 devenv 口径一致。
+  delete childEnv.NODE_OPTIONS;
   const data = await collect({
     ctx, config: ctx.config, bases: defaultBases(process.env), env: process.env,
     // --version 子进程用注册表的新 PATH（与新开终端一致），并去掉大小写不同的重复 Path 键
@@ -778,7 +787,8 @@ async function run(ctx) {
       const r = await readRegistryEnv(ctx);
       if (r.ok) {
         for (const k of Object.keys(childEnv)) if (k.toLowerCase() === 'path') delete childEnv[k];
-        childEnv.Path = L.buildPathDirs(r.machine, r.user, U.expandPath).map(p => p.dir).join(';');
+        childEnv.Path = L.buildPathDirs(r.machine, r.user, U.expandPath)
+          .map(p => p.dir).filter(p => /^[A-Za-z]:\\/.test(p)).join(';');
       }
       return r;
     },
@@ -789,7 +799,10 @@ async function run(ctx) {
   try {
     const aiCtx = Object.create(ctx);
     aiCtx.progress = (pct, message) => ctx.progress(92 + Math.round((Number(pct) || 0) * 0.08), message);
-    data.ai = await require('./aiData').collect(aiCtx, { config: ctx.config });
+    // processes 区块先于 agents 采集；完整进程清单通过 Symbol 键只在本轮内存传递，不落盘。
+    const procsData = ctx.sections && ctx.sections.processes && ctx.sections.processes.data;
+    const procs = procsData && Array.isArray(procsData[PROCS]) ? procsData[PROCS] : [];
+    data.ai = await require('./aiData').collect(aiCtx, { config: ctx.config, procs });
   } catch (e) {
     ctx.addError('ai-data', e);
     ctx.addLimit('AI 数据治理采集失败：本节没有数据，不代表本机没有 AI 旧版本或超龄会话');

@@ -8,9 +8,10 @@
 
 const { RULES: CLEAN_RULES } = require('./cleanRules');
 
-// 分项 id → 动作 id（_npx 等故意没有动作：它属于 B 级、只按管理器命令处理）。
+// 分项 id → 动作 id。npm 的 manager 命令删除整个缓存根，所以 _npx 与 _cacache 都归同一个动作。
 const TARGET_ACTION = {
   'npm-cacache': 'cache.npm-clean',
+  'npm-npx': 'cache.npm-clean',
   'pip-cache': 'cache.pip-purge',
   'uv-cache': 'cache.uv-prune',
   'go-build-cache': 'cache.go-clean',

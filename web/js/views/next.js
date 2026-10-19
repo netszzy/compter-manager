@@ -111,7 +111,8 @@ export function createNextView(ctx) {
       root.append(callout('good', `本次巡检之后已成功执行 ${done.length} 项：${names.join('、')}${more}。下方相同动作标为「已执行」；巡检结论不会回写，需要刷新请重新巡检。`, I.ok));
     }
     if (!a) { root.append(empty('没有可用的分析结果，请先完成一次巡检。')); return root; }
-    root.append(fixPanel());
+    const fix = fixPanel();
+    if (fix) root.append(fix);
     const suggestionBox = s => {
       const box = h('div', { class: `suggestion ${s.recommended ? 'recommended' : ''}` });
       box.append(h('div', { class: 'suggestion-head' },

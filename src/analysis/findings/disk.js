@@ -8,9 +8,8 @@ const { byTrackedDesc } = require('../facts.js');
 // 跌破告警线一半，或剩余低于这个绝对量，就不只是"提醒"，而是必须优先处理的空间风险。
 const DISK_CRITICAL_FREE_GIB = 10;
 function diskSeverity(v, th) {
-  const warnPct = Number(th.diskFreeWarnPct), warnGiB = Number(th.diskFreeWarnGiB);
-  const halfPct = Number.isFinite(warnPct) ? warnPct / 2 : 7.5;
-  const halfGiB = Number.isFinite(warnGiB) ? warnGiB / 2 : 30;
+  const L = DP.lines(th);
+  const halfPct = L.warnPct / 2, halfGiB = L.warnGiB / 2;
   if ((isNum(v.pct) && v.pct < halfPct) || (isNum(v.freeGiB) && v.freeGiB < halfGiB)
     || (isNum(v.freeGiB) && v.freeGiB < DISK_CRITICAL_FREE_GIB)) return 'high';
   return 'medium';
@@ -19,7 +18,8 @@ function diskSeverity(v, th) {
 function diskFindings(d, th, add) {
   if (!d) return;
   // 阈值本身被配坏时不能静默：diskPolicy 已回退默认口径，这里把回退说出去。
-  const thNotes = DP.lines(th).notes || [];
+  const thLines = DP.lines(th);
+  const thNotes = thLines.notes || [];
   if (thNotes.length) {
     add({
       id: 'disk-threshold-invalid', severity: 'medium', category: 'coverage', section: 'system',
@@ -33,8 +33,8 @@ function diskFindings(d, th, add) {
       id: `disk-low-${v.letter}`, severity: diskSeverity(v, th), category: 'space', section: 'system',
       title: `${v.letter} 剩余空间偏低：约 ${fmtGiB(v.freeBytes)}（${v.pct}%）`,
       detail: v.held
-        ? `上一次已在告警，本次回到告警线（${th.diskFreeWarnPct}% 或 ${th.diskFreeWarnGiB} GiB）之上但还没到恢复线（${v.recoverPctGiB.pct}% 且 ${v.recoverPctGiB.gib} GiB，两条要同时满足；当前 ${v.freeGiB} GiB），所以先保持提示、不反复抖动。先按实际分配口径定位大目录，再按批次申请清理，不按「看起来很大」直接删除。`
-        : `低于提示阈值（可用比例低于 ${th.diskFreeWarnPct}% 或可用低于 ${th.diskFreeWarnGiB} GiB）。先按实际分配口径定位大目录，再按批次申请清理，不按「看起来很大」直接删除。`,
+        ? `上一次已在告警，本次回到告警线（${thLines.warnPct}% 或 ${thLines.warnGiB} GiB）之上但还没到恢复线（${v.recoverPctGiB.pct}% 且 ${v.recoverPctGiB.gib} GiB，两条要同时满足；当前 ${v.freeGiB} GiB），所以先保持提示、不反复抖动。先按实际分配口径定位大目录，再按批次申请清理，不按「看起来很大」直接删除。`
+        : `低于提示阈值（可用比例低于 ${thLines.warnPct}% 或可用低于 ${thLines.warnGiB} GiB）。先按实际分配口径定位大目录，再按批次申请清理，不按「看起来很大」直接删除。`,
       paths: [`${v.letter}\\`],
     });
   }
@@ -106,7 +106,8 @@ function gitFindings(g, add) {
     const wtStates = g.linkedDirty.map(r => measureState(r));
     const wtKnown = wtStates.filter(s => s.known);
     const total = sumKnown(wtStates.map(s => s.bytes));
-    const wtLower = wtKnown.length < wtStates.length || wtKnown.some(s => s.lowerBound);
+    const wtLower = g.linkedDirty.length < linkedDirtyN
+      || wtKnown.length < wtStates.length || wtKnown.some(s => s.lowerBound);
     const listed = g.linkedDirty.map((r, i) => `${r.path}（${changeText(r)}，${aboutMiB(wtStates[i].bytes, wtStates[i].lowerBound)}）`);
     const notes = [];
     if (g.linkedDirty.length < linkedDirtyN) notes.push(`明细列出 ${g.linkedDirty.length} 个，统计为 ${linkedDirtyN} 个`);

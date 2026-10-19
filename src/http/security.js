@@ -28,7 +28,17 @@ function readBody(req, limit = 256 * 1024) {
     req.on('end', () => {
       const s = Buffer.concat(chunks).toString('utf8');
       if (!s) return resolve({});
-      try { resolve(JSON.parse(s)); } catch { reject(Object.assign(new Error('JSON 格式错误'), { status: 400 })); }
+      try {
+        const body = JSON.parse(s);
+        // 路由假定 body 是普通对象；null/数组/字符串会让 body.xxx 变成 500。
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return reject(Object.assign(new Error('请求体必须是 JSON 对象'), { status: 400 }));
+        }
+        resolve(body);
+      } catch (e) {
+        if (e && e.status) return reject(e);
+        reject(Object.assign(new Error('JSON 格式错误'), { status: 400 }));
+      }
     });
     req.on('error', reject);
   });

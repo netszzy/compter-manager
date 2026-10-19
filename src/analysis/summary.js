@@ -24,11 +24,18 @@ function buildConclusions(facts, cleanup, S) {
       const tail = tight && tight !== c && tight !== big ? `；${driveName(tight.letter)}相对更满，但仍剩约 ${fmtInt(tight.freeGiB)} GiB` : '';
       out.push(`${gap ? `已测卷无压力；${gap}。` : '没有紧迫的磁盘空间压力。'}${parts.join('，')}${tail}。`);
     } else {
+      const low = d.low.filter(v => !v.held);
+      const held = d.low.filter(v => v.held);
       const aVols = uniq(cleanup.tiers[0].items.map(i => volumeOf(i.path)));
-      const helps = !aVols.length || d.low.some(v => aVols.includes(v.letter));
-      out.push(`${d.low.map(v => `${v.letter} 剩余约 ${fmtInt(v.freeGiB)} GiB（${v.pct}%）`).join('，')}，低于提示阈值；${helps
-        ? '可以按批次推进第一轮缓存清理，但仍需逐项批准。'
-        : '第一轮缓存候选不在这些盘上，清理缓存缓解不了，应先按实际分配口径定位该盘的大目录。'}${gap ? `另有 ${gap}。` : ''}`);
+      if (low.length) {
+        const helps = !aVols.length || low.some(v => aVols.includes(v.letter));
+        out.push(`${low.map(v => `${v.letter} 剩余约 ${fmtInt(v.freeGiB)} GiB（${v.pct}%）`).join('，')}，低于提示阈值；${helps
+          ? '可以按批次推进第一轮缓存清理，但仍需逐项批准。'
+          : '第一轮缓存候选不在这些盘上，清理缓存缓解不了，应先按实际分配口径定位该盘的大目录。'}${gap ? `另有 ${gap}。` : ''}`);
+      }
+      if (held.length) {
+        out.push(`${held.map(v => `${v.letter} 剩余约 ${fmtInt(v.freeGiB)} GiB（${v.pct}%）`).join('，')} 已回到告警线之上，但仍处于保持区间（未到恢复线），继续保留提示；这是迟滞口径，不等于再次跌破。${gap ? `另有 ${gap}。` : ''}`);
+      }
     }
   } else if (gap) {
     out.push(`磁盘容量本次无法判定：${gap}。未判定不等于没有压力。`);

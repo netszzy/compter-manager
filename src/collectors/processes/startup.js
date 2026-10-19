@@ -58,7 +58,7 @@ function buildStartup(raw, env = process.env) {
       scope: SCOPE_BY_HIVE[hive] || null, source, name,
       command: show(r.command || '', COMMAND_MAX),
       // RunOnce 的禁用标志写在 StartupApproved\RunOnce（机器 32 位项同样落在 HKLM 那一个键上）。
-      enabled: lookupEnabledStrict(idx, hive, 'RunOnce', name),
+      enabled: lookupEnabledStrict(idx, hive === 'HKLM32' ? 'HKLM' : hive, 'RunOnce', name),
     };
   });
   const policyRun = H.arr(raw.policyRun).map(r => {

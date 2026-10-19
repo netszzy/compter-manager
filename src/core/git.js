@@ -14,6 +14,11 @@ const GIT_READONLY_ARGS = [
 ];
 const GIT_ENV = () => ({ ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat' });
 
+// 只有这些输出才说明「这个目录确实不是 Git 仓库/标记无效」。
+// dubious ownership、权限拒绝、配置损坏等失败都意味着查询没完成，不能据此隔离 .git。
+const NOT_REPO_RE = /not a git repository|does not appear to be a git repository|not a gitdir|invalid gitfile format|bad gitdir/i;
+const isNotRepoError = text => NOT_REPO_RE.test(String(text || ''));
+
 // 只允许实际用到的查询类子命令（没用到就不放行）；任何写操作在这里就被拒绝。
 // log/diff/show 会执行 textconv、外部 diff，故不在白名单内。
 const GIT_READONLY_SUBCOMMANDS = new Set([
@@ -62,4 +67,4 @@ function git(dir, args, opts = {}) {
   });
 }
 
-module.exports = { git, GIT_READONLY_ARGS, GIT_READONLY_SUBCOMMANDS, gitFilterOverrides };
+module.exports = { git, GIT_READONLY_ARGS, GIT_READONLY_SUBCOMMANDS, gitFilterOverrides, NOT_REPO_RE, isNotRepoError };

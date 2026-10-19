@@ -1,7 +1,7 @@
 // 视图：进程（Phase 5 自 app.js 迁出，正文未改）。
 // 所有依赖经 ctx 注入：视图之间不互相调用，只读共享状态对象。
 export function createProcessesView(ctx) {
-  const { I, S, TASK_STATE_LABEL, analysis, callout, chip, dat, drawerBusy, fmtBytes, fmtPct, fmtTime, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table } = ctx;
+  const { I, S, TASK_STATE_LABEL, analysis, callout, chip, dat, isDrawerBusy, fmtBytes, fmtPct, fmtTime, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table } = ctx;
 
   function viewProcesses() {
     const root = h('div', null, sectionMeta('processes'));
@@ -25,7 +25,7 @@ export function createProcessesView(ctx) {
       const p = endMap.get(r.pid);
       if (!p) return h('span', { class: 'muted small' }, '—');
       const b = (label, params, cls) => {
-        const btn = h('button', { class: `btn small ${cls || ''}`, disabled: !isLatest() || drawerBusy }, label);
+        const btn = h('button', { class: `btn small ${cls || ''}`, disabled: !isLatest() || isDrawerBusy() }, label);
         btn.addEventListener('click', () => startAction(params.force ? 'process.force-end' : 'process.end', params, `${label} ${r.name} (${r.pid})`));
         return btn;
       };

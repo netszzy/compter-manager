@@ -25,10 +25,19 @@ Step 'gpu' 'nvidia-smi --query-gpu=${GPU_FIELDS.join(',')} --format=csv,noheader
   $cmd = Get-Command nvidia-smi -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($cmd) { $exe = $cmd.Source }
   elseif (Test-Path -LiteralPath "$env:SystemRoot\System32\nvidia-smi.exe") { $exe = "$env:SystemRoot\System32\nvidia-smi.exe" }
-  $out.gpu = [ordered]@{ tool = $exe; lines = @(); code = $null }
+  $out.gpu = [ordered]@{ tool = $exe; lines = @(); code = $null; skipped = $null }
   if ($exe) {
-    $lines = @(& $exe '--query-gpu=${GPU_FIELDS.join(',')}' '--format=csv,noheader,nounits' 2>$null)
-    $out.gpu = [ordered]@{ tool = $exe; lines = @($lines | ForEach-Object { "$_" }); code = $LASTEXITCODE }
+    # PATH 前置目录可写时，任意同名程序都可能被执行；只信任 System32 / NVIDIA 安装目录。
+    $full = [IO.Path]::GetFullPath($exe).ToLowerInvariant()
+    $sys32 = (Join-Path $env:SystemRoot 'System32').ToLowerInvariant() + '\'
+    $nvdir = (Join-Path $env:ProgramFiles 'NVIDIA Corporation').ToLowerInvariant() + '\'
+    $trusted = @($sys32, $nvdir)
+    if (-not ($trusted | Where-Object { $full.StartsWith($_) })) {
+      $out.gpu.skipped = "nvidia-smi 来源未验证：$exe"
+    } else {
+      $lines = @(& $exe '--query-gpu=${GPU_FIELDS.join(',')}' '--format=csv,noheader,nounits' 2>$null)
+      $out.gpu = [ordered]@{ tool = $exe; lines = @($lines | ForEach-Object { "$_" }); code = $LASTEXITCODE; skipped = $null }
+    }
   }
 }
 Step 'battery' 'Get-CimInstance Win32_Battery + root\wmi BatteryFullChargedCapacity/BatteryCycleCount/BatteryStatus' {

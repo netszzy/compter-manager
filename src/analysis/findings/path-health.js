@@ -60,7 +60,13 @@ function healthFacts(h, th) {
     return {
       d, r, hdd, name,
       unhealthy: !!d.healthStatus && !/^healthy$/i.test(str(d.healthStatus)),
-      uncorrected: r ? (r.readErrorsUncorrected || 0) + (r.writeErrorsUncorrected || 0) : 0,
+      // 已知一项就相加已知部分（用于触发发现）；缺一项时合计是下界，不能当成完整值。
+      uncorrectedKnown: !!(r && (isNum(r.readErrorsUncorrected) || isNum(r.writeErrorsUncorrected))),
+      uncorrectedComplete: !!(r && isNum(r.readErrorsUncorrected) && isNum(r.writeErrorsUncorrected)),
+      uncorrected: r && (isNum(r.readErrorsUncorrected) || isNum(r.writeErrorsUncorrected))
+        ? (isNum(r.readErrorsUncorrected) ? r.readErrorsUncorrected : 0)
+          + (isNum(r.writeErrorsUncorrected) ? r.writeErrorsUncorrected : 0)
+        : null,
       oldHdd: hdd && r && isNum(r.powerOnHours) && r.powerOnHours >= th.hddPowerOnWarnHours,
       hot: r && isNum(r.temperatureC) && r.temperatureC >= (hdd ? th.hddTempWarnC : th.ssdTempWarnC),
     };
@@ -71,10 +77,12 @@ function healthFacts(h, th) {
 
 function healthFindings(hf, th, add) {
   if (!hf) return;
-  for (const x of hf.disks) {
-    if (x.unhealthy || x.uncorrected > 0) {
+  for (const [diskIdx, x] of hf.disks.entries()) {
+    // 物理盘号读不到时不能都生成 ...-null，否则多块盘会互相覆盖台账键。
+    const diskKey = x.d.number != null ? x.d.number : (arr(x.d.letters)[0] || `idx${diskIdx}`);
+    if (x.unhealthy || (isNum(x.uncorrected) && x.uncorrected > 0)) {
       add({
-        id: `disk-unhealthy-${x.d.number}`, severity: 'high', category: 'hardware', section: 'health',
+        id: `disk-unhealthy-${diskKey}`, severity: 'high', category: 'hardware', section: 'health',
         title: `${x.name} ${x.unhealthy ? `健康状态为 ${x.d.healthStatus}` : ''}${x.unhealthy && x.uncorrected ? '，且' : ''}${x.uncorrected ? `有 ${fmtInt(x.uncorrected)} 次不可纠正读写错误` : ''}`,
         detail: '先把这块盘上的重要数据复制到另一块物理盘（同盘分区不算备份），再考虑更换；在此之前不要在这块盘上做大批量清理或整理。',
         paths: arr(x.d.letters).map(l => `${l}\\`),
@@ -83,7 +91,7 @@ function healthFindings(hf, th, add) {
     if (x.oldHdd) {
       const yrs = Math.round(x.r.powerOnHours / 8760 * 10) / 10;
       add({
-        id: `disk-old-hdd-${x.d.number}`, severity: 'medium', category: 'hardware', section: 'health',
+        id: `disk-old-hdd-${diskKey}`, severity: 'medium', category: 'hardware', section: 'health',
         title: `${x.name} 通电约 ${fmtInt(x.r.powerOnHours)} 小时（约 ${yrs} 年），建议确认重要数据有备份`,
         detail: `机械盘通电时间超过 ${fmtInt(th.hddPowerOnWarnHours)} 小时后故障率明显上升；${isNum(x.r.loadUnloadCycles) ? `磁头停靠 ${fmtInt(x.r.loadUnloadCycles)} 次、` : ''}${isNum(x.r.startStopCycles) ? `启停 ${fmtInt(x.r.startStopCycles)} 次。` : ''}不能只靠同盘的另一个分区做备份。`,
         paths: arr(x.d.letters).map(l => `${l}\\`),
@@ -91,22 +99,24 @@ function healthFindings(hf, th, add) {
     }
     if (x.hot) {
       add({
-        id: `disk-hot-${x.d.number}`, severity: 'medium', category: 'hardware', section: 'health',
+        id: `disk-hot-${diskKey}`, severity: 'medium', category: 'hardware', section: 'health',
         title: `${x.name} 温度 ${x.r.temperatureC}°C 偏高`,
         detail: `${x.hdd ? '机械盘' : '固态盘'}长期高于 ${x.hdd ? th.hddTempWarnC : th.ssdTempWarnC}°C 会缩短寿命；检查机箱风道与散热。`,
         paths: [],
       });
     }
   }
-  const noRel = hf.disks.filter(x => !x.r);
+  const noRel = hf.disks.filter(x => !x.r || !x.uncorrectedComplete);
   if (noRel.length) {
     const withStatus = noRel.filter(x => str(x.d.healthStatus));
     const healthyN = withStatus.filter(x => /^healthy$/i.test(str(x.d.healthStatus))).length;
     const allHealthy = withStatus.length === noRel.length && healthyN === noRel.length;
+    const allMissing = noRel.every(x => !x.r);
     const readErrors = uniq(noRel.map(x => str(x.d.reliabilityError)).filter(x => x && !/控制器没有提供可靠性计数|没有返回这块盘的可靠性计数/.test(x)));
+    const reason = allMissing ? '读不到温度、通电时间与读写错误计数' : '可靠性计数不完整（温度/通电时间/读写错误至少一项读不到）';
     const title = allHealthy
-      ? `${fmtInt(noRel.length)} 块盘健康状态为 Healthy，但读不到温度、通电时间与读写错误计数`
-      : `${fmtInt(noRel.length)} 块盘读不到温度、通电时间与读写错误计数`;
+      ? `${fmtInt(noRel.length)} 块盘健康状态为 Healthy，但${reason}`
+      : `${fmtInt(noRel.length)} 块盘${reason}`;
     const elev = hf.elevatedReliability;
     let detail = hf.isAdmin === false && elev && elev.attempted && !elev.ok
       ? `本次提权采集${elev.error === 'cancelled' ? '已取消' : '失败'}，计数仍未知。健康状态来自 Get-PhysicalDisk，不需要管理员。`

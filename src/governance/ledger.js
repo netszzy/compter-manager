@@ -20,8 +20,11 @@ function localDate(now = Date.now()) {
 }
 
 function isDate(value) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return false;
-  return Number.isFinite(Date.parse(`${value}T00:00:00`));
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ''));
+  if (!m) return false;
+  // Date.parse('2026-02-31') 会归一化成 3 月 3 日；回构并比较三段，拒绝不存在的日历日。
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]);
 }
 
 function reviewDays(config, severity) {
@@ -35,7 +38,8 @@ function sectionMeasured(scan, section) {
   if (!scan || scan.aborted) return false;
   const sec = scan.sections && scan.sections[section];
   if (!sec) return false;
-  if (sec.reusedFrom || sec.freshness === 'user-reuse' || sec.freshness === 'volume-stable-reuse' || sec.freshness === 'mixed') return false;
+  if (sec.reusedFrom || sec.freshness === 'user-reuse' || sec.freshness === 'volume-stable-reuse'
+    || sec.freshness === 'mixed' || sec.freshness === 'unknown') return false;
   return sec.status === 'ok';
 }
 
@@ -67,7 +71,7 @@ function entrySnapshot(finding, scan, at, maxPathsSample, prev) {
  * - 当前不存在的发现：只有所属区块本次实测成功时才转 resolved；否则只记录 lastNotMeasuredScanId。
  * - 路径摘要或严重度变化会把 needsReview 置真；高风险接受项因此回到默认视图。
  */
-function applyScan(ledger, scan, { now = Date.now(), maxPathsSample = 20 } = {}) {
+function applyScan(ledger, scan, { now = Date.now(), maxPathsSample = 20, config = {} } = {}) {
   const base = ledger && ledger.entries && typeof ledger.entries === 'object' ? ledger.entries : {};
   const entries = Object.fromEntries(Object.entries(base).map(([k, v]) => [k, { ...v }]));
   const at = scan.finishedAt || new Date(now).toISOString();
@@ -86,6 +90,14 @@ function applyScan(ledger, scan, { now = Date.now(), maxPathsSample = 20 } = {})
     }
     const next = entrySnapshot(finding, scan, at, maxPathsSample, prev);
     const changed = prev.severity !== next.severity || prev.pathsDigest !== next.pathsDigest || prev.pathCount !== next.pathCount;
+    // 严重度升高后，旧的接受日期可能超出新等级的最长复核间隔（例如 low 接受 365 天后升为 high）。
+    if (next.status === 'accepted' && next.reviewAt && next.severity !== prev.severity) {
+      const maxReview = localDate(now + reviewDays(config, next.severity) * 86400000);
+      if (next.reviewAt > maxReview) {
+        next.reviewAt = maxReview;
+        next.needsReview = true;
+      }
+    }
     if (next.status === 'new' && prev.firstSeenScanId !== scan.id) {
       next.status = 'known';
       next.statusChangedAt = at;

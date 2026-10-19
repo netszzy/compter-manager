@@ -41,7 +41,7 @@ export function createSpaceView(ctx) {
       { key: 'logicalBytes', label: '逻辑大小', num: true, render: r => r.exists === false ? '' : measureView(r, 'logicalBytes').text },
       { key: 'externalHardlinkBytes', label: '外部硬链接', num: true, render: r => r.externalHardlinkBytes == null ? '' : fmtBytes(r.externalHardlinkBytes) },
       { key: 'files', label: '文件数', num: true, render: r => fmtNum(r.files) },
-      { key: 'freshness', label: '新鲜度', render: r => freshnessChip(r.freshness || 'measured') },
+      { key: 'freshness', label: '新鲜度', render: r => freshnessChip(r.freshness || 'unknown') },
       { key: 'complete', label: '完整性', render: r => completenessChip(r) },
     ], d.targets || [], {
       id: 'targets', rowKey: r => r.id,
@@ -62,7 +62,7 @@ export function createSpaceView(ctx) {
       { key: 'trackedFiles', label: '已跟踪文件', num: true, render: r => r.trackedFiles == null ? '未知' : String(r.trackedFiles) },
       { key: 'ignored', label: '忽略规则', render: r => r.ignored == null ? '未知' : r.ignored ? chip('命中', 'ok') : chip('未命中', 'high') },
       { key: 'repo', label: '所属仓库', render: r => pathText(r.repo) },
-      { key: 'freshness', label: '新鲜度', render: r => freshnessChip(r.freshness || 'measured') },
+      { key: 'freshness', label: '新鲜度', render: r => freshnessChip(r.freshness || 'unknown') },
     ], d.buildDirs || [], { id: 'builds' })));
     if (d.buildDiscovery && (d.buildDiscovery.roots || []).length) {
       root.append(h('div', { class: 'section' }, sectionHead('构建目录按根发现', `${d.buildDiscovery.roots.length} 个配置根；沿用根上的新 target/.next 可能未纳入`), table([

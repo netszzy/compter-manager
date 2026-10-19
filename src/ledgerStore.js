@@ -40,12 +40,17 @@ async function readLedger() {
     throw e;
   }
   try {
-    return { ledger: normalizeLedger(JSON.parse(text.replace(/^\uFEFF/, ''))), recovered: false };
+    const parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
+    // 未知 schema / 形状不对按损坏处理并备份；不能静默清空后覆盖原文件。
+    if (!parsed || parsed.schema !== 1 || !parsed.entries || typeof parsed.entries !== 'object' || Array.isArray(parsed.entries)) {
+      throw new Error(`unsupported ledger schema: ${parsed && parsed.schema}`);
+    }
+    return { ledger: normalizeLedger(parsed), recovered: false };
   } catch {
-    // 损坏状态不能静默丢：保留一份带时间戳的副本，再以空台账继续；界面/CLI 会显示 recovered。
+    // 损坏状态不能静默丢：先复制一份带时间戳的副本（复制失败就不继续，否则下一次写会覆盖原文件）。
     const backup = path.join(U.DIRS.state, `ledger.corrupt-${U.stamp()}.json`);
     await fsp.mkdir(U.DIRS.state, { recursive: true });
-    await fsp.rename(FILE(), backup).catch(() => {});
+    await fsp.copyFile(FILE(), backup);
     return { ledger: L.emptyLedger(), recovered: true, backup };
   }
 }
@@ -100,10 +105,10 @@ async function applyScan(scan, config) {
   const cfg = defaults(config);
   if (!cfg.enabled) return null;
   return withLock(async () => {
-    const { ledger } = await readLedger();
-    const out = L.applyScan(ledger, scan, { maxPathsSample: cfg.maxPathsSample });
+    const { ledger, recovered, backup } = await readLedger();
+    const out = L.applyScan(ledger, scan, { maxPathsSample: cfg.maxPathsSample, config });
     await writeLedger(out.ledger);
-    return { summary: out.summary, added: out.added, resolved: out.resolved, reopened: out.reopened };
+    return { summary: out.summary, added: out.added, resolved: out.resolved, reopened: out.reopened, recovered, backup: backup || null };
   });
 }
 
@@ -121,13 +126,13 @@ async function current() {
 
 async function decide(key, patch, { scan = null, config = {} } = {}) {
   return withLock(async () => {
-    const { ledger } = await readLedger();
+    const { ledger, recovered, backup } = await readLedger();
     const out = L.applyDecision(ledger, String(key || ''), patch || {}, { config, scan });
     await writeLedger(out.ledger);
     await appendLog({ action: 'decision', key: out.entry.key, status: out.entry.status,
       reason: out.entry.reason || null, reviewAt: out.entry.reviewAt || null,
-      scanId: scan && scan.id ? scan.id : null });
-    return out;
+      scanId: scan && scan.id ? scan.id : null, recovered: !!recovered, backup: backup || null });
+    return { ...out, recovered, backup: backup || null };
   });
 }
 
@@ -136,11 +141,11 @@ async function init(scan, { config = {}, confirmText = '' } = {}) {
     throw Object.assign(new Error(`初始化台账必须逐字确认「${LEDGER_INIT_CONFIRM}」`), { code: 'CONFIRM_MISMATCH' });
   }
   return withLock(async () => {
-    const { ledger } = await readLedger();
+    const { ledger, recovered, backup } = await readLedger();
     const out = L.initFromScan(scan, ledger, { maxPathsSample: defaults(config).maxPathsSample });
     await writeLedger(out.ledger);
-    await appendLog({ action: 'init', scanId: scan.id, count: Object.keys(out.ledger.entries).length });
-    return out;
+    await appendLog({ action: 'init', scanId: scan.id, count: Object.keys(out.ledger.entries).length, recovered: !!recovered, backup: backup || null });
+    return { ...out, recovered, backup: backup || null };
   });
 }
 

@@ -76,7 +76,9 @@ function outsideContainerRoot(dir) {
   const sysRoots = [process.env.SystemRoot, process.env.windir, process.env.ProgramFiles,
     process.env['ProgramFiles(x86)'], process.env.ProgramW6432, process.env.ProgramData]
     .filter(Boolean).map(p => path.resolve(p).toLowerCase());
-  if (!/^[A-Za-z]:[\\/]/.test(resolved) || sysRoots.some(s => resolved.toLowerCase().startsWith(s + '\\'))) {
+  // 与系统目录「相等」也要拒绝：只写 startsWith(s + '\\') 会放行 C:\ProgramData 本身。
+  if (!/^[A-Za-z]:[\\/]/.test(resolved)
+    || sysRoots.some(s => resolved.toLowerCase() === s || resolved.toLowerCase().startsWith(s + '\\'))) {
     process.stderr.write(`CM_QUARANTINE_ROOT 形态不合法或落在系统目录，已改用 ${fallback}\n`);
     return fallback;
   }
@@ -144,12 +146,18 @@ async function quarantineInto(dirs, root, stamp, factsByPath = {}, log = () => {
 async function restoreMoves(moves, log = () => {}) {
   const list = Array.isArray(moves) ? moves : [];
   if (!list.length) return { ok: false, summary: '记录里没有可回滚的隔离条目', restored: [] };
-  for (const m of list) {
-    if (!(await lstatSafe(m.to))) return { ok: false, summary: `隔离目录已不存在，无法回滚：${m.to}`, restored: [] };
-    if (await lstatSafe(m.from)) return { ok: false, summary: `原路径已被占用（可能已重新生成），拒绝回滚：${m.from}`, restored: [] };
-  }
+  // 半途失败后重试：已经恢复过的条目（to 不存在、from 已存在）跳过，不再让整次回滚因预检失败而卡死。
+  const pending = [];
   const restored = [];
-  for (const m of [...list].reverse()) {
+  for (const m of list) {
+    const to = await lstatSafe(m.to);
+    const from = await lstatSafe(m.from);
+    if (!to && from) { restored.push(m.from); continue; }
+    if (!to && !from) return { ok: false, summary: `隔离目录和原路径都不存在，无法判断状态：${m.to}`, restored };
+    if (to && from) return { ok: false, summary: `原路径已被占用（可能已重新生成），拒绝回滚：${m.from}`, restored };
+    pending.push(m);
+  }
+  for (const m of [...pending].reverse()) {
     try {
       await assertSameVolume(m.to, path.dirname(m.from));
       await renameNoReplace(m.to, m.from);
@@ -161,7 +169,7 @@ async function restoreMoves(moves, log = () => {}) {
     log(`已恢复：${m.to} → ${m.from}`);
   }
   for (const c of containersOf(list)) await removeEmptyDir(c, log);
-  return { ok: true, summary: `已恢复 ${restored.length} 个目录`, restored };
+  return { ok: true, summary: `已恢复 ${restored.length} 个目录${pending.length < list.length ? `（其中 ${list.length - pending.length} 项此前已恢复）` : ''}`, restored };
 }
 
 // 容器目录 <root>\.cm-quarantine\<stamp> 与其父目录 .cm-quarantine。
@@ -210,13 +218,18 @@ async function disableFiles(files, log = () => {}) {
 async function restoreRenames(renames, log = () => {}) {
   const list = Array.isArray(renames) ? renames : [];
   if (!list.length) return { ok: false, summary: '记录里没有可回滚的改名', restored: [] };
-  for (const r of list) {
-    if (!String(r.to).endsWith(WRAPPER_TAG)) return { ok: false, summary: `记录异常，拒绝回滚：${r.to}`, restored: [] };
-    if (!(await lstatSafe(r.to))) return { ok: false, summary: `已隔离的文件不存在，无法回滚：${r.to}`, restored: [] };
-    if (await lstatSafe(r.from)) return { ok: false, summary: `原名已被占用，拒绝回滚：${r.from}`, restored: [] };
-  }
+  const pending = [];
   const restored = [];
   for (const r of list) {
+    if (!String(r.to).endsWith(WRAPPER_TAG)) return { ok: false, summary: `记录异常，拒绝回滚：${r.to}`, restored };
+    const to = await lstatSafe(r.to);
+    const from = await lstatSafe(r.from);
+    if (!to && from) { restored.push(r.from); continue; }
+    if (!to && !from) return { ok: false, summary: `已隔离文件和原名都不存在，无法判断状态：${r.to}`, restored };
+    if (to && from) return { ok: false, summary: `原名已被占用，拒绝回滚：${r.from}`, restored };
+    pending.push(r);
+  }
+  for (const r of pending) {
     try {
       await renameNoReplace(r.to, r.from);
     } catch (e) {
@@ -225,7 +238,7 @@ async function restoreRenames(renames, log = () => {}) {
     restored.push(r.from);
     log(`已恢复：${r.from}`);
   }
-  return { ok: true, summary: `已恢复 ${restored.length} 个入口文件`, restored };
+  return { ok: true, summary: `已恢复 ${restored.length} 个入口文件${pending.length < list.length ? `（其中 ${list.length - pending.length} 项此前已恢复）` : ''}`, restored };
 }
 
 // ---------- 永久删除 ----------

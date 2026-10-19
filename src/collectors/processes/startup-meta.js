@@ -80,6 +80,9 @@ function approvedIndex(raw) {
 function lookupEnabled(idx, hive, kind, name) {
   if (!idx.collected) return null;
   if (idx.denied.has(`${hive}:${kind}`)) return null;
+  // 新数据记录了具体子键是否打开：没打开就不能把「没有记录」当成启用。
+  // 旧巡检没有 opened 字段时保持兼容，仍按宽松口径读取。
+  if (idx.openedKnown && !idx.opened.has(`${hive}:${kind}`)) return null;
   const key = `${hive}|${kind}|${String(name).toLowerCase()}`;
   if (!idx.map.has(key)) return true;
   return startupEnabledFromByte(idx.map.get(key));

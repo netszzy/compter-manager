@@ -1,7 +1,7 @@
 'use strict';
 const U = require('../../util');
 const H = require('../_sys-helpers');
-const { CPU_WINDOW_SEC } = require('./constants.js');
+const { CPU_WINDOW_SEC, PROCS } = require('./constants.js');
 const { MOLE_STARTUP_SOURCES, PS_PROCESSES, PS_STARTUP, STARTUP_LIMITS, packagedEnabledFromState, startupEnabledFromByte } = require('./startup-meta.js');
 const { analyzeProcesses, isUnderWindowsDir, serviceImagePath } = require('./sampling.js');
 const { buildStartup, findProtectedHits } = require('./startup.js');
@@ -39,6 +39,9 @@ async function run(ctx) {
       sampledAt: a.sampledAt, logicalProcessors: a.logicalProcessors, excludedPids: a.excludedPids,
       groups: a.groups, top: a.top, totals: a.totals,
     });
+    // 只在本轮内存里供 agents/AI 数据采集判断「版本目录是否正在运行」；Symbol 键不会写进 scan.json，
+    // 契约里的进程数据仍只有 top，也不含 CommandLine。
+    data[PROCS] = a.procs;
     ctx.addLimit(`进程 CPU 是约 ${CPU_WINDOW_SEC} 秒窗口的快照，不代表长期负载；工作集可能包含共享页`);
     if (a.coverage.noExe || a.coverage.noCpu) {
       ctx.addLimit(`${a.coverage.noExe} 个进程读不到可执行路径、${a.coverage.noCpu} 个读不到 CPU 时间（系统或受保护进程，未提权），这些进程只按名称归组，CPU 记为未知`);

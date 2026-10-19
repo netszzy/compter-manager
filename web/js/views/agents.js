@@ -1,7 +1,7 @@
 // 视图：Agent（Phase 5 自 app.js 迁出，正文未改）。
 // 所有依赖经 ctx 注入：视图之间不互相调用，只读共享状态对象。
 export function createAgentsView(ctx) {
-  const { agentStatusChip, chip, dat, drawerBusy, fmtBytes, fmtNum, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table } = ctx;
+  const { agentStatusChip, chip, dat, isDrawerBusy, fmtBytes, fmtNum, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table } = ctx;
 
   function resolutionTable(list) {
     return table([
@@ -113,7 +113,7 @@ export function createAgentsView(ctx) {
           { key: 'act', label: '操作', render: r => {
             if (r.id === 'codex-standalone') return h('span', { class: 'small muted' }, '在空间页');
             if (!r.pinVerified || !(r.oldCount > 0)) return '';
-            const btn = h('button', { class: 'btn small', disabled: !isLatest() || drawerBusy }, '隔离旧版本');
+            const btn = h('button', { class: 'btn small', disabled: !isLatest() || isDrawerBusy() }, '隔离旧版本');
             btn.addEventListener('click', () => startAction('ai.quarantine-old', { rootId: r.id }, `隔离 ${r.tool} 旧版本`));
             return btn;
           } },

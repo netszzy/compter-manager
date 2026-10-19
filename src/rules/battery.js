@@ -67,7 +67,9 @@ function statusLabel(status) {
 
 /** 从状态码判断是否在充电；未知状态返回 null（不猜）。 */
 function statusCharging(status) {
-  return isNum(status) ? CHARGING_STATUS.has(status) : null;
+  if (!isNum(status)) return null;
+  if (!(status >= 1 && status <= 9)) return null; // 10/11 是厂商扩展，不能猜成未充电
+  return CHARGING_STATUS.has(status);
 }
 
 /** 发现分级：健康度 <60 高、<80 中；循环次数 >=1000 只在没有更高等级时给低。 */

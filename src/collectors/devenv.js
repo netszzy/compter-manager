@@ -336,7 +336,8 @@ async function nodeCandidates(pathNodes, d) {
 
 /** PowerShell 失败时的兜底：按本进程 PATH + PATHEXT 自行解析（异步 stat，不阻塞事件循环；结果与旧的同步版一致）。 */
 async function resolveOnPath(name, env = process.env) {
-  const dirs = String(envGet(env, 'PATH') || '').split(';').map(s => s.trim()).filter(Boolean);
+  const dirs = String(envGet(env, 'PATH') || '').split(';').map(s => s.trim())
+    .filter(s => /^[A-Za-z]:\\/.test(s));
   const exts = String(envGet(env, 'PATHEXT') || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
   const out = [];
   for (const dir of dirs) {
@@ -428,6 +429,9 @@ async function run(ctx) {
   if (!(pr.ok && steps.get('appx') && steps.get('appx').ok)) ctx.addLimit('未能读取 App Installer / WSL 的 Appx 包版本');
   if (!(pr.ok && steps.get('docker') && steps.get('docker').ok)) ctx.addLimit('Docker 服务与安装登记未能查询，Docker 结论只基于 PATH 和目录');
   if (!(pr.ok && steps.get('choco') && steps.get('choco').ok)) ctx.addLimit('Chocolatey 安装目录未能查询，结论只基于 PATH');
+  if (pr.ok && Number(raw.pathSkipped) > 0) {
+    ctx.addLimit(`注册表 PATH 中 ${Number(raw.pathSkipped)} 个条目不是本地盘符路径，未传给 Get-Command 与版本查询（避免访问网络路径）`);
+  }
 
   // 入口路径预先一次性解析（resolveOnPath 现在是异步的，避免在 Map 构造里同步 stat）。
   const pathsByName = new Map();
@@ -647,7 +651,12 @@ async function run(ctx) {
   {
     const listed = wsl.distros.length;
     const withBase = wsl.distros.filter(x => x && x.basePath).length;
-    wsl.distrosUnconfirmed = lxssState !== 'ok' ? (wsl.installed || listed > 0) : withBase < listed;
+    const lxssBases = lxss.map(x => x && x.basePath).filter(Boolean).map(p => U.norm(String(p).replace(/^\\\\\?\\/, '')));
+    // wsl.exe 可能失败/返回空清单，而 HKCU\Lxss 仍登记着发行版数据目录；这种「有登记但没出现在清单里」也算未确认。
+    const unmatchedLxss = lxssBases.some(b => !wsl.distros.some(d => d && d.basePath && U.norm(d.basePath) === b));
+    wsl.distrosUnconfirmed = lxssState !== 'ok'
+      ? (wsl.installed || listed > 0 || lxssBases.length > 0)
+      : (withBase < listed || unmatchedLxss || (lxssBases.length > 0 && listed === 0));
     if (lxssState === 'unknown') {
       ctx.addLimit('Lxss 注册表未读到（查询失败或整段 PowerShell 失败），发行版数据目录未知，保护闸门缺少依据');
     } else if (lxssState === 'missing') {
@@ -655,6 +664,7 @@ async function run(ctx) {
     }
     if (listed && withBase === 0) ctx.addLimit('Lxss 注册表未读到，发行版数据目录未知，保护闸门缺少依据');
     else if (listed && withBase < listed) ctx.addLimit(`${listed - withBase} 个 WSL 发行版没有对应的 Lxss BasePath 登记，其数据目录未纳入保护闸门依据`);
+    if (unmatchedLxss) ctx.addLimit('Lxss 登记的发行版数据目录没有全部出现在 wsl.exe 清单中（wsl.exe 可能失败或只列出部分），保护闸门按未确认处理');
     if (lxssDenied.length) ctx.addLimit(`Lxss 登记中有 ${lxssDenied.length} 项读取失败（${H.truncate(lxssDenied.join('、'), 200)}），对应发行版的数据目录未知`);
   }
 

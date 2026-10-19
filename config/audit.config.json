@@ -448,10 +448,10 @@
           "id": "npm-npx",
           "name": "npx 缓存 _npx",
           "rel": "_npx",
-          "tier": "B"
+          "tier": "A"
         }
       ],
-      "manager": "npm cache clean --force（仅删除 _cacache，不含 _npx）",
+      "manager": "npm cache clean --force（删除整个缓存，含 _cacache 与 _npx）",
       "doc": "https://docs.npmjs.com/cli/v11/commands/npm-cache/"
     },
     {

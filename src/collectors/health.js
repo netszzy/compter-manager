@@ -25,6 +25,7 @@ const STEP_LIMITS = {
   partitions: 'Get-Partition 查询失败：物理盘与盘符的对应未知',
   events: `System 日志查询失败：近 ${EVENT_DAYS} 天磁盘类错误计数未知`,
   gpu: 'nvidia-smi 查询失败：GPU 状态未知',
+  gpuSkip: 'nvidia-smi 来源未验证，已跳过 GPU 查询：GPU 状态未知',
   battery: '电池状态查询失败：电池健康与充放电状态未知',
 };
 
@@ -37,8 +38,12 @@ const SMART_U32_UNKNOWN = 4294967295;
 const numU8 = v => { const n = num(v); return n === null || n === SMART_U8_UNKNOWN ? null : n; };
 const numU16 = v => { const n = num(v); return n === null || n === SMART_U16_UNKNOWN ? null : n; };
 const numU32 = v => { const n = num(v); return n === null || n === SMART_U32_UNKNOWN ? null : n; };
-const numWear = v => { const n = numU8(v); return n === SMART_U16_UNKNOWN ? null : n; };
-const LEVEL_NAME = { 1: 'critical', 2: 'error', 3: 'warning' };
+const numWear = v => {
+  const n = num(v);
+  return n === null || n === SMART_U8_UNKNOWN || n === SMART_U16_UNKNOWN ? null : n;
+};
+// 契约里的 level 只有 error/warning；Windows Level 1（Critical）归入 error。
+const LEVEL_NAME = { 1: 'error', 2: 'error', 3: 'warning' };
 
 /**
  * 电池原始读数 → 稳定结构。语义取自 findings/08 §7（容量健康、功率流向、充电判定）。
@@ -139,15 +144,16 @@ function buildHealthData(raw) {
     const byLevel = lv => groups.filter(g => lv.includes(g.level)).reduce((s, g) => s + g.count, 0);
     events = {
       days: num(ev.days) || EVENT_DAYS, providers: EVENT_PROVIDERS.slice(),
-      errors: byLevel(['critical', 'error']), warnings: byLevel(['warning']), groups,
+      errors: byLevel(['error']), warnings: byLevel(['warning']), groups,
       latest: H.arr(ev.latest).map(e => ({ time: H.isoNorm(e.time), provider: String(e.provider || ''), id: num(e.id), level: LEVEL_NAME[num(e.level)] || String(e.level), message: H.truncate(H.nonEmpty(e.message) || '', 200) })),
     };
   }
 
   const g = raw.gpu || null;
   const gpuTool = g && g.tool ? String(g.tool) : null;
-  const gpus = gpuTool && (g.code === 0 || g.code == null) ? parseGpuCsv(g.lines) : [];
+  const gpus = gpuTool && !g.skipped && (g.code === 0 || g.code == null) ? parseGpuCsv(g.lines) : [];
   if (gpuTool && g.code != null && g.code !== 0) problems.push({ step: 'gpu', error: `nvidia-smi 退出码 ${g.code}`, limit: STEP_LIMITS.gpu });
+  if (g && g.skipped) problems.push({ step: 'gpu', error: String(g.skipped), limit: STEP_LIMITS.gpuSkip });
 
   const battery = buildBattery(raw.battery);
   // 电池步骤整体失败已经由上面的 steps 循环记过；只有"步骤成功但 present 为空"才在这里补一条。
@@ -155,7 +161,7 @@ function buildHealthData(raw) {
     problems.push({ step: 'battery', error: battery.error || '电池状态未知', limit: STEP_LIMITS.battery });
   }
 
-  return { data: { isAdmin, elevatedReliability: raw.elevatedReliability || null, disks, events, gpus, gpuTool, battery }, problems, relFailed: [] };
+  return { data: { isAdmin, elevatedReliability: raw.elevatedReliability || null, disks, events, gpus, gpuTool, gpuSkipped: !!(g && g.skipped), battery }, problems, relFailed: [] };
 }
 
 function applyReliability(disks, reliabilityArray) {

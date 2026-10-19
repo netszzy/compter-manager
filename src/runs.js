@@ -57,7 +57,8 @@ async function latestScan() {
   // 最新一条损坏/不支持的 schema 不能挡住更早的有效巡检。
   for (const meta of runs) {
     const scan = await loadScan(meta.id);
-    if (scan && !scan.loadError) return scan;
+    // 取消的巡检是中断残局，不能当作动作可用性与保护闸门的「最新现场」。
+    if (scan && !scan.loadError && scan.aborted !== true) return scan;
   }
   return null;
 }
@@ -70,33 +71,34 @@ async function latestScan() {
 async function referencedRunIds(history) {
   const ids = new Set();
   const add = v => { const s = String(v || ''); if (RUN_ID_RE.test(s)) ids.add(s); };
-  try {
-    for (const row of await history.read({ includeAborted: true })) add(row && row.id);
-  } catch { /* 历史读不出时只按其余凭证保护，不阻断轮换 */ }
+  // 引用来源读不到时不能当作「没有引用」继续删；只有 ENOENT 才算确实不存在。
+  const readJsonStrict = async file => {
+    let text;
+    try { text = await fsp.readFile(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+    return JSON.parse(text.replace(/^\uFEFF/, ''));
+  };
+  const readdirStrict = async dir => {
+    try { return await fsp.readdir(dir); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  };
+  for (const row of await history.read({ includeAborted: true, strict: true })) add(row && row.id);
   // 固定基线的巡检即使早于 keepRuns 也不能删：删了就无法解释「与基线相比」。
-  try {
-    const baseline = await U.readJson(path.join(U.DIRS.state, 'baseline.json'));
-    add(baseline && baseline.scanId);
-  } catch { /* 基线读不出时只按其余凭证保护 */ }
+  const baseline = await readJsonStrict(path.join(U.DIRS.state, 'baseline.json'));
+  add(baseline && baseline.scanId);
   for (const dir of [U.DIRS.actions, path.join(U.DIRS.actions, 'plans')]) {
-    let names = [];
-    try { names = await fsp.readdir(dir); } catch { continue; }
-    for (const n of names) {
+    for (const n of await readdirStrict(dir)) {
       if (!/\.json$/i.test(n)) continue;
-      const rec = await U.readJson(path.join(dir, n));
+      const rec = await readJsonStrict(path.join(dir, n));
       if (!rec || typeof rec !== 'object') continue;
       add(rec.scanId);
       add(rec.plan && rec.plan.scanId);
       add(rec.params && rec.params.scanId);
     }
   }
-  let names = [];
-  try { names = await fsp.readdir(U.DIRS.reports); } catch { names = []; }
-  for (const n of names) {
+  for (const n of await readdirStrict(U.DIRS.reports)) {
     const m = RUN_ID_RE.exec(n);
     if (m) add(m[0]);                       // 导出文件名里就带巡检编号
     if (!/\.json$/i.test(n)) continue;
-    const rec = await U.readJson(path.join(U.DIRS.reports, n));
+    const rec = await readJsonStrict(path.join(U.DIRS.reports, n));
     if (!rec || typeof rec !== 'object') continue;
     add(rec.beforeScanId);
     add(rec.afterScanId);
@@ -110,7 +112,11 @@ async function pruneRuns(keep) {
   try { names = (await fsp.readdir(U.DIRS.runs)).filter(n => RUN_ID_RE.test(n)).sort(); } catch { return { deleted: 0, held: 0 }; }
   const excess = Math.max(0, names.length - keep);
   if (excess <= 0) return { deleted: 0, held: 0 };
-  const held = await referencedRunIds(require('./history'));
+  let held;
+  try { held = await referencedRunIds(require('./history')); } catch (e) {
+    // 引用来源读不出时本轮不删任何巡检：宁可晚点轮换，也不能删掉仍被历史/凭证引用的记录。
+    return { deleted: 0, held: 0, error: e && e.message ? e.message : String(e) };
+  }
   let deleted = 0, keptByReference = 0;
   for (const name of names.slice(0, excess)) {
     // 被历史趋势或变更凭证引用的 run 不能删：删掉就没有人能对上那次结论与那次变更的来源。

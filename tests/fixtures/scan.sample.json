@@ -2445,7 +2445,7 @@
                 "id": "npm-npx",
                 "name": "npx 缓存 _npx",
                 "path": "C:\\Users\\netsz\\AppData\\Local\\npm-cache\\_npx",
-                "tier": "B"
+                "tier": "A"
               }
             ],
             "children": [

@@ -77,9 +77,11 @@ function pathStampOk(unit) {
   try { st = fs.lstatSync(unit.path); }
   catch (e) {
     if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return { ok: false, reason: 'target-missing' };
-    return { ok: true };
+    // 权限/占用/IO 错误无法确认路径没变，不能沿用旧测量。
+    return { ok: false, reason: 'target-unreadable' };
   }
   if (st.isSymbolicLink()) return { ok: false, reason: 'target-is-link' };
+  if (!st.isDirectory()) return { ok: false, reason: 'target-not-directory' };
   const hasBase = Number.isFinite(unit.pathMtimeMs) || Number.isFinite(unit.pathBirthtimeMs);
   if (!hasBase) return { ok: true };
   const mtimeChanged = Number.isFinite(unit.pathMtimeMs) && st.mtimeMs !== unit.pathMtimeMs;

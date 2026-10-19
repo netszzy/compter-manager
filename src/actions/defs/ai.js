@@ -52,7 +52,11 @@ def({
     pre.push(H.pc('当前版本可确认', !!live.ok && !!pin && pin.verified === true, live.error || (pin ? (pin.reason || pin.current || '未确认') : '没有 pin 结果')));
     const keepCount = Number(env.config && env.config.ai && env.config.ai.versionKeep) || 2;
     const plan = pin && pin.verified ? AI.planKeep(live.names, pin.current, keepCount) : [];
-    const old = plan.filter(v => !v.keep && !v.isCurrent).map(v => v.name);
+    // 采集层已把运行中/在保留窗口内的版本标成 keep；现场重算时不能把它们重新算成旧版本。
+    const scanProtected = new Set(H.arr(scanRoot && scanRoot.versions)
+      .filter(v => v && (v.running === true || v.keep === true))
+      .map(v => String(v.name).toLowerCase()));
+    const old = plan.filter(v => !v.keep && !v.isCurrent && !scanProtected.has(String(v.name).toLowerCase())).map(v => v.name);
     pre.push(H.pc('有可隔离旧版本', old.length > 0, old.length ? old.join('、') : '没有'));
     const measures = {};
     const samples = [];
@@ -68,7 +72,8 @@ def({
       }
     }
     if (old.length) {
-      pre.push(await processCheck(env, old.map(n => path.join(root, n)), '这些旧版本目录'));
+      // 运行中的版本绝不能被隔离；进程路径读不到时按未定阻断（拿不准就拒绝）。
+      pre.push(await processCheck(env, old.map(n => path.join(root, n)), '这些旧版本目录', { blockingUnknown: true }));
       pre.push(await lockCheck(env, samples, null));
     }
     const container = path.join(root, Q.QUAR_TAG, '<时间戳>');

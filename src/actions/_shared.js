@@ -84,7 +84,7 @@ async function busyCheck(env, kind, label) {
     : '没有检测到相关进程');
 }
 
-async function processCheck(env, dirs, label) {
+async function processCheck(env, dirs, label, { blockingUnknown = false } = {}) {
   const r = await env.guard.processesUnder(dirs);
   if (!r.ok) return H.pc(`没有进程从${label}运行`, false, `无法查询进程：${r.error}`);
   const note = r.unknownExe ? `（另有 ${r.unknownExe} 个进程的程序路径无权读取，未纳入判断）` : '';
@@ -92,8 +92,8 @@ async function processCheck(env, dirs, label) {
     return H.pc(`没有进程从${label}运行`, false, `正在运行：${r.processes.map(p => `${p.name}(${p.pid})`).join('、')}${note}`);
   }
   // 读不到程序路径的多是提权进程，它们可能正从该目录运行：不能声称"没有进程在运行"。
-  // 也不因此阻断（真在用则改名会自然失败），按「未定」显示成警告。
-  if (r.conclusive === false) return H.pc(`未能完全确认没有进程从${label}运行`, false, `未发现${note}`, false);
+  // 隔离「正在运行的版本」风险更高，调用方可以要求未定时直接阻断（拿不准就拒绝）。
+  if (r.conclusive === false) return H.pc(`未能完全确认没有进程从${label}运行`, false, `未发现${note}`, blockingUnknown);
   return H.pc(`没有进程从${label}运行`, true, `未发现${note}`);
 }
 
@@ -456,11 +456,15 @@ async function referenceChecks(env, paths) {
   const vc = H.configTool(env.config, 'version-center');
   const cfgFile = vc && vc.root ? path.join(U.expandPath(vc.root), 'agents.config.json') : null;
   if (cfgFile) {
-    let text = null;
-    try { text = await fsp.readFile(cfgFile, 'utf8'); } catch { /* 不存在则不构成引用 */ }
+    let text = null, readError = null;
+    try { text = await fsp.readFile(cfgFile, 'utf8'); } catch (e) {
+      if (e && e.code !== 'ENOENT') readError = e.code || e.message;
+    }
     const low = text ? text.toLowerCase() : '';
     const found = text != null && needles.some(n => low.includes(n.toLowerCase()));
-    pre.push(H.pc('版本中心配置没有引用这份安装', !found, text == null ? `${cfgFile} 不存在` : (found ? `${cfgFile} 中包含这份安装的路径` : `已检查 ${cfgFile}`)));
+    pre.push(H.pc('版本中心配置没有引用这份安装', !readError && !found,
+      readError ? `无法读取 ${cfgFile}（${readError}），不能确认没有被引用`
+        : text == null ? `${cfgFile} 不存在` : (found ? `${cfgFile} 中包含这份安装的路径` : `已检查 ${cfgFile}`)));
   }
   return pre;
 }
@@ -553,14 +557,18 @@ async function referencedByLiveEntries(a, candidateFiles, exclude) {
     if (/\.exe$/i.test(r.path)) continue;
     const st = await H.lstatSafe(r.path);
     if (!st || !st.isFile() || st.size > 256 * 1024) continue;
-    const t = (await fsp.readFile(r.path, 'utf8').catch(() => '')).toLowerCase().replace(/\//g, '\\');
-    texts.push({ path: r.path, dir: path.dirname(r.path), t });
+    let t = '', unreadable = false;
+    try { t = (await fsp.readFile(r.path, 'utf8')).toLowerCase().replace(/\//g, '\\'); } catch (e) {
+      if (e && e.code !== 'ENOENT') unreadable = true;
+    }
+    texts.push({ path: r.path, dir: path.dirname(r.path), t, unreadable });
   }
   for (const f of candidateFiles) {
     const full = f.toLowerCase();
     const base = path.basename(f).toLowerCase();
-    const hit = texts.find(x => x.t.includes(full) || (H.samePath(x.dir, path.dirname(f)) && x.t.includes(base)));
-    if (hit) refs.set(f, hit.path);
+    const hit = texts.find(x => x.t.includes(full) || (H.samePath(x.dir, path.dirname(f)) && x.t.includes(base)))
+      || texts.find(x => x.unreadable);
+    if (hit) refs.set(f, hit.unreadable ? `${hit.path}（无法读取，按引用保留）` : hit.path);
   }
   return refs;
 }
@@ -725,9 +733,17 @@ function installDef({ id, toolId, name, wingetId, extraKeep }) {
     async plan(env) {
       const winget = await resolveTool(env, 'winget');
       const present = await firstExisting(cfgExes(env.config));
+      // 安装前必须用 winget 现场确认包未安装；巡检的 installed=false 可能来自读不到证据。
+      let listed = false, listKnown = false;
+      if (winget) {
+        const res = await env.run(winget, ['list', '--id', wingetId, '-e', '--accept-source-agreements', '--disable-interactivity'], { timeoutMs: 120000, cwd: home() });
+        listKnown = res.code === 0;
+        listed = listKnown && String(res.stdout).toLowerCase().includes(wingetId.toLowerCase());
+      }
       const pre = [
         H.pc('找到 winget', !!winget, winget || '未找到 winget.exe'),
-        H.pc(`${name} 尚未安装`, !present, present ? `已存在 ${present}` : '配置中的安装位置都不存在'),
+        H.pc(`${name} 尚未安装`, !present && listKnown && !listed,
+          present ? `已存在 ${present}` : !listKnown ? 'winget list 查询失败，无法确认是否已安装' : listed ? `winget 已登记 ${wingetId}` : '配置位置不存在，winget 未登记'),
         await busyCheck(env, 'winget', 'winget'),
         await busyCheck(env, 'msiexec', 'Windows Installer 安装（msiexec/UAC 确认）'),
       ];

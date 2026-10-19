@@ -61,6 +61,14 @@ def({
           undo: { userPath: { kind: f.kind, value: f.raw, written: f.value, backup: file } },
         };
       }
+      if (!after.ok) {
+        // 写入结果不确定：备份已在盘上，登记 undo 让用户至少能把原值写回。
+        io.log(`无法回读 PATH 确认写入结果（${after.error || '未知'}）；按「可能已写入」登记回滚信息`);
+        return {
+          ok: false, summary: `${w.reason}；无法回读确认是否已写入，已保留原值备份与回滚入口`, details: { backup: file, written: null },
+          undo: { userPath: { kind: f.kind, value: f.raw, written: f.value, backup: file } },
+        };
+      }
       return { ok: false, summary: w.reason, details: { backup: file } };
     }
     io.log(`已写入用户级 PATH，删除 ${f.removed.length} 个条目${w.broadcast === false ? '（广播 WM_SETTINGCHANGE 未成功：新开的程序仍会拿到新值，已打开的窗口要重开才看得到）' : ''}`);

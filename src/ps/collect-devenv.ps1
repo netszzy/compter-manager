@@ -1,9 +1,11 @@
 
-Step 'path' '注册表 Machine + User PATH（与新开终端一致）' {
+Step 'path' '注册表 Machine + User PATH（与新开终端一致；仅本地盘符目录）' {
   $m = [Environment]::GetEnvironmentVariable('Path', 'Machine')
   $u = [Environment]::GetEnvironmentVariable('Path', 'User')
-  $joined = (@($m, $u) | Where-Object { $_ }) -join ';'
-  if ($joined) { $env:Path = [Environment]::ExpandEnvironmentVariables($joined) }
+  $joined = [Environment]::ExpandEnvironmentVariables((@($m, $u) | Where-Object { $_ }) -join ';')
+  $parts = @($joined -split ';' | Where-Object { $_ -match '^[A-Za-z]:\\' })
+  $out.pathSkipped = @($joined -split ';' | Where-Object { $_ -and $_ -notmatch '^[A-Za-z]:\\' }).Count
+  if ($parts.Count) { $env:Path = ($parts -join ';') }
 }
 Step 'commands' 'Get-Command <name> -All -CommandType Application' {
   $cmds = [ordered]@{}

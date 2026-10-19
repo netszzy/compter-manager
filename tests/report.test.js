@@ -37,7 +37,7 @@ test('报告包含九个章节且顺序与源报告一致', () => {
 
 test('关键数字（GiB/MiB 两位小数、千分位）与路径都出现在报告里', () => {
   const md = R.renderMarkdown(sample(), config);
-  for (const s of ['43.11 GiB', '20.02 GiB', '63.13 GiB', '17.52 GiB', '2.51 GiB', '22.66 MiB', '16.91 GiB', '26.20 GiB',
+  for (const s of ['44.85 GiB', '20.02 GiB', '64.87 GiB', '17.52 GiB', '2.51 GiB', '22.66 MiB', '16.91 GiB', '26.20 GiB',
     '1,351.45', '1,443.07', '258.68', '26300.9711', '2,415.70', '至少 9.62 GiB', '至少 8.74 GiB',
     '74 个独立工作副本', '44 个有改动或未跟踪条目', '明细中 10 个有已跟踪改动', '另有 34 个只在汇总里', '0.162.0-alpha.17.2']) {
     assert.ok(md.includes(s), `缺少 ${s}`);
@@ -123,7 +123,7 @@ test('第八节分级来自 analysis.cleanup，第九节列出证据与覆盖限
   const s = sample();
   const md = R.renderMarkdown(s, config);
   const ch8 = chapter(md, 7);
-  assert.match(ch8, /\*\*A 级：可先申请批准\*\*（计入合计约 43\.11 GiB）/);
+  assert.match(ch8, /\*\*A 级：可先申请批准\*\*（计入合计约 44\.85 GiB）/);
   assert.match(ch8, /\*\*B 级：需项目级确认后处理\*\*（计入合计约 20\.02 GiB）/);
   assert.match(ch8, /\*\*C 级：默认不动\*\*/);
   for (const id of ['cache.npm-clean', 'cache.pip-purge', 'build.quarantine', 'codex.quarantine-old']) assert.ok(ch8.includes('`' + id + '`'), id);
@@ -240,7 +240,7 @@ test('交接说明：授权边界、本机基线、必须保留、空间候选�
   for (const p of ['E:\\codex\\vpn-wt-mode-heal', 'C:\\Users\\netsz\\.codex\\worktrees\\google-gemini-routing\\vpn', 'J:\\ai-media\\studio']) {
     assert.ok(h.includes(p), p);
   }
-  assert.match(h, /A 级，计入约 43\.11 GiB/);
+  assert.match(h, /A 级，计入约 44\.85 GiB/);
   assert.match(h, /B 级，计入约 20\.02 GiB/);
   assert.match(h, /不是保证释放量/);
   for (const l of ['A. 第一轮缓存清理', 'B. 入口治理（推荐）', 'C. 补充诊断工具', 'D. Pane 无敏感数据试点']) assert.ok(h.includes(l), l);

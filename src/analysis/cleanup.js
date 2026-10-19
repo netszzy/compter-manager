@@ -6,12 +6,13 @@ const { basename, fmtGiB, fmtInt, isNum, measureState, objs, uniq } = require('.
 
 // ---------- 清理分级 ----------
 
-function emptyCleanup() {
+function emptyCleanup(unknown = false) {
+  const total = unknown ? null : 0;
   return {
     tiers: [
-      { tier: 'A', title: 'A 级：可先申请批准', items: [], totalBytes: 0, lowerBound: false, unknownItems: 0 },
-      { tier: 'B', title: 'B 级：需项目级确认后处理', items: [], totalBytes: 0, lowerBound: false, unknownItems: 0 },
-      { tier: 'C', title: 'C 级：默认不动', items: [], totalBytes: 0, lowerBound: false, unknownItems: 0 },
+      { tier: 'A', title: 'A 级：可先申请批准', items: [], totalBytes: total, lowerBound: !!unknown, unknownItems: 0 },
+      { tier: 'B', title: 'B 级：需项目级确认后处理', items: [], totalBytes: total, lowerBound: !!unknown, unknownItems: 0 },
+      { tier: 'C', title: 'C 级：默认不动', items: [], totalBytes: total, lowerBound: !!unknown, unknownItems: 0 },
     ],
     notAdded: [],
   };
@@ -29,7 +30,8 @@ function countInto(tier, ms) {
 }
 function finishTier(tier) {
   if (tier.unknownItems && !tier.knownItems) tier.totalBytes = null;
-  else if (tier.unknownItems) tier.lowerBound = true;
+  // 契约：有下界项或未知项时 lowerBound=true；全部未知时同时成立。
+  if (tier.unknownItems) tier.lowerBound = true;
   delete tier.knownItems;
   return tier;
 }
@@ -59,7 +61,9 @@ function reasonsFor(u, ms) {
   if (u.category === 'runtime') why.push('包含当前运行时及旧／临时目录，口径未确认，不能整体删除');
   if (u.category === 'wsl') why.push('WSL 虚拟磁盘与发行版数据，不是普通缓存');
   if (u.id === 'npm-npx') why.push('不宜与内容缓存一起盲删');
-  if (TARGET_ACTION[u.id] && u.tier === 'B') why.push(`只用原管理器命令处理${u.manager ? `（${u.manager}）` : ''}，按实际占用复核`);
+  // 旧巡检里的 manager 文案可能是旧口径（例如 npm cache clean 曾宣称不含 _npx）；
+  // 具体命令以动作计划现场展示为准，这里不复制历史快照里的说明。
+  if (TARGET_ACTION[u.id] && u.tier === 'B') why.push('只用原管理器命令处理，按实际占用复核');
   return why;
 }
 
@@ -73,7 +77,8 @@ function knownItemContext(facts) {
 }
 
 function buildCleanup(facts, cfg) {
-  const out = emptyCleanup();
+  // 空间区块缺失时，分级合计是未知而不是 0；只有确实扫描过、没有候选才是 0。
+  const out = emptyCleanup(!facts.space);
   const [A, B, C] = out.tiers;
   const sp = facts.space;
   const g = facts.git;

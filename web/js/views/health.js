@@ -1,7 +1,7 @@
 // 视图：硬件健康（Phase 5 自 app.js 迁出，正文未改）。
 // 所有依赖经 ctx 注入：视图之间不互相调用，只读共享状态对象。
 export function createHealthView(ctx) {
-  const { chip, dat, drawerBusy, empty, fmtNum, fmtTime, h, isLatest, kv, render, requestElevatedReliability, sectionBrief, sectionHead, sectionMeta, table } = ctx;
+  const { chip, dat, isDrawerBusy, empty, fmtNum, fmtTime, h, isLatest, kv, render, requestElevatedReliability, sectionBrief, sectionHead, sectionMeta, table } = ctx;
 
   function viewHealth() {
     const root = h('div', null, sectionMeta('health'));
@@ -11,7 +11,7 @@ export function createHealthView(ctx) {
     if (brief) root.append(brief);
     if (d.isAdmin === false) {
       const attempt = d.elevatedReliability;
-      const button = h('button', { class: 'btn primary small', disabled: !isLatest() || drawerBusy }, '采集可靠性计数');
+      const button = h('button', { class: 'btn primary small', disabled: !isLatest() || isDrawerBusy() }, '采集可靠性计数');
       button.addEventListener('click', requestElevatedReliability);
       root.append(h('div', { class: 'section' }, sectionHead('可靠性计数（可选）', attempt && attempt.attempted ? (attempt.ok ? '本次已完成' : '上次请求未完成') : '当前未提权'),
         h('div', { class: 'panel panel-pad' },

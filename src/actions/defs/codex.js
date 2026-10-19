@@ -40,7 +40,7 @@ def({
         files.push(...w.samples);
       }
     }
-    pre.push(await processCheck(env, old.map(v => v.path), '这些旧版本目录'));
+    pre.push(await processCheck(env, old.map(v => v.path), '这些旧版本目录', { blockingUnknown: true }));
     pre.push(await lockCheck(env, files, null));
     const codex = H.cliAgent(env.scan, 'codex');
     const primaryReal = codex && codex.primary ? await U.realpathSafe(codex.primary) : null;

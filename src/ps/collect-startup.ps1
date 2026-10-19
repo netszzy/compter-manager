@@ -225,10 +225,20 @@ Step 'packagedTasks' 'Registry.OpenSubKey AppModel Repository\Packages；包内 
     }
     if (-not $root -and $appxProbed) { $root = [string]$appxLocations[$pkg].root }
     if (-not $root) { $noRoot++; continue }
+    # 注册表里的 PackageRootFolder 不受信：只接受本地盘符绝对路径，避免把清单读取引到 UNC。
+    if ($root -notmatch '^[A-Za-z]:\\') {
+      $manifestErrors++
+      $errs.Add([ordered]@{ stage = 'manifest'; name = $pkg; reason = 'UnsupportedPath' })
+      continue
+    }
     $manifest = Join-Path $root 'AppxManifest.xml'
     if (-not (Test-Path -LiteralPath $manifest)) { $noManifest++; continue }
     $doc = $null
-    try { $doc = [xml](Get-Content -LiteralPath $manifest -Raw -ErrorAction Stop) }
+    try {
+      $mi = Get-Item -LiteralPath $manifest -ErrorAction Stop
+      if ($mi.Length -gt 2MB) { throw 'ManifestTooLarge' }
+      $doc = [xml](Get-Content -LiteralPath $manifest -Raw -ErrorAction Stop)
+    }
     catch { $manifestErrors++; $errs.Add([ordered]@{ stage = 'manifest'; name = $pkg; reason = $_.Exception.GetType().Name }); continue }
     $pfn = $null
     if ($appxProbed -and $appxLocations.Contains($pkg)) { $pfn = [string]$appxLocations[$pkg].pfn }

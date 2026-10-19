@@ -138,8 +138,9 @@ function entryFacts(agents, cfg) {
   for (const t of objs(agents.managementTools)) if (t.id) f.tools[t.id] = t;
   f.pathDirs = objs(agents.pathDirs);
   f.desktop = objs(agents.desktop);
-  // 影响当前使用的入口问题（不含仅有旧版残留的 low 级多份安装）
-  f.majorCount = f.broken.length + f.multi.filter(m => m.major).length + f.mismatches.length;
+  // 影响当前使用的入口问题（不含仅有旧版残留的 low 级多份安装）；shadowed 与入口建议的口径一致。
+  f.majorCount = f.broken.length + f.multi.filter(m => m.major).length + f.mismatches.length
+    + f.other.filter(o => o.code === 'shadowed').length;
   return f;
 }
 

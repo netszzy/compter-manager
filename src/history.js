@@ -17,8 +17,10 @@ const GiB = U.GiB;
 /** 从一次巡检提取关键指标（纯函数）。沿用上次结果的阶段记在 reused，指标照样取（与界面看到的一致）。 */
 function metricsOf(scan) {
   const a = (scan && scan.analysis) || {};
-  const c = a.counts || {};
-  const f = Array.isArray(a.findings) ? a.findings : [];
+  // 分析失败时 findings 不是「0 条」，而是未知；写成 0 会让趋势把故障误报成风险下降。
+  const analysisOk = !!(scan && scan.analysis && !scan.analysis.error && Array.isArray(scan.analysis.findings));
+  const c = analysisOk ? (a.counts || {}) : {};
+  const f = analysisOk ? a.findings : [];
   const sec = id => (scan && scan.sections && scan.sections[id]) || null;
   const data = id => { const s = sec(id); return s && s.data && s.status !== 'error' && s.status !== 'skipped' ? s.data : null; };
   const sys = data('system');
@@ -46,7 +48,9 @@ function metricsOf(scan) {
     trigger: (scan.options && scan.options.trigger) || null,
     phases: (scan.options && scan.options.phases) || [],
     reused: Object.entries((scan && scan.sections) || {}).filter(([, s]) => s && s.reusedFrom).map(([k]) => k),
-    findings: { high: ordinaryFindings.filter(x => x.severity === 'high').length, medium: ordinaryFindings.filter(x => x.severity === 'medium').length, low: ordinaryFindings.filter(x => x.severity === 'low').length, total: f.length },
+    findings: analysisOk
+      ? { high: ordinaryFindings.filter(x => x.severity === 'high').length, medium: ordinaryFindings.filter(x => x.severity === 'medium').length, low: ordinaryFindings.filter(x => x.severity === 'low').length, total: f.length }
+      : { high: null, medium: null, low: null, total: null },
     freshness,
     spaceReusedIds,
     dirtyRepos: isNum(c.dirtyRepos) ? c.dirtyRepos : null,
@@ -189,9 +193,12 @@ function normalizeRow(o) {
 }
 
 /** 读全部历史（损坏的行跳过）；limit 取最近 N 条，按时间正序返回。缺字段的旧行补默认值。 */
-async function read({ limit = 0, file = FILE(), includeAborted = false } = {}) {
+async function read({ limit = 0, file = FILE(), includeAborted = false, strict = false } = {}) {
   let text = '';
-  try { text = await fsp.readFile(file, 'utf8'); } catch { return []; }
+  try { text = await fsp.readFile(file, 'utf8'); } catch (e) {
+    if (strict && e.code !== 'ENOENT') throw e;
+    return [];
+  }
   const out = [];
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;

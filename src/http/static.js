@@ -16,7 +16,9 @@ const STATIC_TYPES = {
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 async function serveStatic(req, res, urlPath, { webDir, token }) {
-  const rel = urlPath === '/' ? 'index.html' : decodeURIComponent(urlPath.slice(1));
+  let rel;
+  try { rel = urlPath === '/' ? 'index.html' : decodeURIComponent(urlPath.slice(1)); }
+  catch { return fail(res, 404, 'not found'); }
   const file = path.resolve(webDir, rel);
   if (!U.isInside(webDir, file) || file === path.resolve(webDir)) return fail(res, 404, 'not found');
   const type = STATIC_TYPES[path.extname(file).toLowerCase()];

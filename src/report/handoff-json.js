@@ -17,6 +17,8 @@ function renderHandoffJson(scan, config, context = {}) {
   const cfg = config && typeof config === 'object' ? config : loadConfigSafe();
   const a = ensureAnalysis(scan, cfg);
   const s = scan || {};
+  // loadError / 分析失败 / 取消：不能让交接 JSON 看起来像一份完整结论。
+  const scanError = s.loadError || (a && a.error) || null;
   const gov = context.governance || null;
   const d = context.diff || null;
   const govFindings = new Map(arr(gov && gov.findings).filter(f => f && f.key).map(f => [f.key, f]));
@@ -29,6 +31,12 @@ function renderHandoffJson(scan, config, context = {}) {
     scanId: s.id || null,
     generatedAt: s.finishedAt || s.startedAt || null,
     toolVersion: s.toolVersion || null,
+    error: scanError,
+    aborted: s.aborted === true,
+    phases: arr(s.options && s.options.phases),
+    freshness: Object.fromEntries(Object.entries(s.sections || {}).map(([id, sec]) => [
+      id, sec && (sec.freshness || (sec.reusedFrom ? 'user-reuse' : 'unknown')),
+    ])),
     engineVersion: a ? a.engineVersion || null : null,
     headline: a ? a.headline || null : null,
     counts: a ? a.counts || null : null,
@@ -39,10 +47,10 @@ function renderHandoffJson(scan, config, context = {}) {
     }) : [],
     suggestions: a ? arr(a.suggestions).map(x => ({
       id: x.id, letter: x.letter || null, title: x.title, risk: x.risk || null, recommended: !!x.recommended,
-      summary: x.summary || '', actions: arr(x.actions).map(y => ({ actionId: y.actionId, params: y.params || {}, available: y.available !== false, reason: y.reason || null })),
+      summary: x.summary || '', actions: arr(x.actions).map(y => ({ actionId: y.actionId, params: y.params || {}, available: y.available === true, reason: y.reason || null })),
     })) : [],
     keep: a ? arr(a.keep).map(k => ({ title: k.title, items: arr(k.items) })) : [],
-    coverage: a ? strs(a.coverage) : [],
+    coverage: a ? strs(a.coverage) : (scanError ? [String(scanError)] : []),
     cleanup: { A: tier('A'), B: tier('B') },
     git: a && a.counts ? { dirtyRepos: a.counts.dirtyRepos, brokenEntries: a.counts.brokenEntries } : null,
     ai: a && a.counts ? {

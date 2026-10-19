@@ -1,7 +1,7 @@
 'use strict';
 // 动作定义：quarantine 族（Phase 3 自 catalog.js 按族迁出，正文未改）。
 const { def, isPurgeable } = require('../registry');
-const { EXEC_ID_RE, H, OK, Q, U, badParams, body, fsCmd, lockCheck, path, processCheck, target, walk } = require('../_shared');
+const { EXEC_ID_RE, H, OK, Q, U, badParams, body, fsCmd, fsp, lockCheck, path, processCheck, target, walk } = require('../_shared');
 def({
   id: 'quarantine.purge', title: '永久删除隔离目录', suggestion: null,
   paramsSpec: { execId: '一次已完成的隔离执行记录 id' },
@@ -64,7 +64,14 @@ def({
     if (r.removed.length) {
       const purgeRemoved = [...H.arr(rec && rec.purgeRemoved), ...r.removed];
       const all = H.arr(rec && rec.undo && rec.undo.moves).every(m => purgeRemoved.some(p => H.samePath(p, m.to)));
-      await env.records.update(plan.facts.sourceExecId, { purged: all, purgeRemoved, purgedBy: env.execId, purgedAt: new Date(env.nowMs()).toISOString() });
+      const patch = { id: plan.facts.sourceExecId, purged: all, purgeRemoved, purgedBy: env.execId, purgedAt: new Date(env.nowMs()).toISOString() };
+      try {
+        await env.records.update(plan.facts.sourceExecId, patch);
+      } catch (e) {
+        // 删除已经发生；源记录更新失败时写旁路标记，回滚闸门与执行记录列表仍能看到「已删除」。
+        await fsp.writeFile(path.join(env.dirs.actions, `${plan.facts.sourceExecId}.purged.json`), JSON.stringify(patch, null, 2), 'utf8');
+        io.log(`源执行记录更新失败（${e.message}），已写旁路删除标记；这些隔离目录不能再回滚`);
+      }
     }
     return { ok: r.ok, summary: r.summary, details: { removed: r.removed, linksRemoved: r.linksRemoved } };
   },

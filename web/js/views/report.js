@@ -28,11 +28,21 @@ export function createReportView(ctx) {
       holder.append(isJson ? h('pre', { class: 'cmd' }, text) : renderMd(text));
       copy.onclick = async () => { try { await navigator.clipboard.writeText(text); toast('已复制到剪贴板。'); } catch (e) { toast(`复制失败：${e.message}`, 'error'); } };
     };
-    if (S.ui.reportText[tab]) show(S.ui.reportText[tab]);
+    // 缓存必须按巡检区分；只按 tab 缓存会让上一次巡检的正文出现在新巡检页面上。
+    const cacheKey = `${S.scan.id}:${tab}`;
+    const scanId = S.scan.id;
+    if (S.ui.reportText[cacheKey]) show(S.ui.reportText[cacheKey]);
     else {
-      const url = isJson ? `/api/scans/${S.scan.id}/handoff.json` : `/api/scans/${S.scan.id}/${tab}.md`;
-      api(url).then(value => { S.ui.reportText[tab] = value; if (S.route === 'report' && S.ui.reportTab === tab) show(value); })
-        .catch(e => { holder.textContent = ''; holder.append(callout('danger', `读取失败：${e.message}`, I.fail)); });
+      const url = isJson ? `/api/scans/${scanId}/handoff.json` : `/api/scans/${scanId}/${tab}.md`;
+      api(url).then(value => {
+        if (!S.scan || S.scan.id !== scanId) return;
+        S.ui.reportText[cacheKey] = value;
+        if (S.route === 'report' && S.ui.reportTab === tab && S.scan.id === scanId) show(value);
+      }).catch(e => {
+        if (!S.scan || S.scan.id !== scanId) return;
+        holder.textContent = '';
+        holder.append(callout('danger', `读取失败：${e.message}`, I.fail));
+      });
     }
     return root;
   }

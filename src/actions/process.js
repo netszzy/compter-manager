@@ -62,7 +62,10 @@ function configProtected(name, exePath, config) {
   const text = `${name || ''} ${exePath || ''}`;
   for (const p of H.arr(config && config.protectedNames)) {
     if (!p || !p.pattern) continue;
-    try { if (new RegExp(p.pattern, 'i').test(text)) return p.reason || '命中勿动名单'; } catch { /* 无效配置不当作保护 */ }
+    try { if (new RegExp(p.pattern, 'i').test(text)) return p.reason || '命中勿动名单'; } catch {
+      // 配错的正则若被当成「没有规则」，勿动名单会静默失效；按命中保护处理。
+      return `勿动名单正则无效（${p.pattern}），按保护处理`;
+    }
   }
   return null;
 }

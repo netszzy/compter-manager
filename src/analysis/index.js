@@ -55,7 +55,7 @@ function analyze(scan, config, historyTail = null, availability = null) {
     health: safe('硬件健康', () => healthFacts(S.health.data, th), null),
   };
 
-  const cleanup = safe('清理分级', () => buildCleanup(facts, cfg), null) || emptyCleanup();
+  const cleanup = safe('清理分级', () => buildCleanup(facts, cfg), null) || emptyCleanup(true);
 
   const findings = [];
   const add = f => findings.push({

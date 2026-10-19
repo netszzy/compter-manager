@@ -58,7 +58,14 @@ const recordFile = (dirs, id) => path.join(dirs.actions, `${id}.json`);
 
 async function readRecord(dirs, id) {
   if (!ID_RE.test(String(id || ''))) return null;
-  return U.readJson(recordFile(dirs, id));
+  const rec = await U.readJson(recordFile(dirs, id));
+  // 旁路文件：最终记录写失败时仍保留完整结果/回滚信息；purge 后记录更新失败时也保留「已删除」事实。
+  const side = await U.readJson(path.join(dirs.actions, `${id}.result.json`));
+  let out = rec;
+  if (side && side.id === id && (!out || out.status === 'started')) out = side;
+  const purge = await U.readJson(path.join(dirs.actions, `${id}.purged.json`));
+  if (purge && purge.id === id) out = { ...(out || {}), ...purge };
+  return out || null;
 }
 
 async function writeRecord(dirs, rec) {
@@ -393,11 +400,22 @@ async function runExecution(env, def, plan, fresh, out) {
   rec.finishedAt = iso(t1);
   rec.durationMs = t1 - t0;
   log(`结束：${rec.status}，用时 ${Math.round(rec.durationMs / 100) / 10} 秒${rec.undo ? '，已记录回滚信息' : ''}`);
-  // 最终记录承载 undo，写失败时再试一次；仍失败则把原因放进返回值，界面能看到。
+  // 最终记录承载 undo，写失败时重试；仍失败就写旁路结果文件，避免盘上只有 started 且没有回滚信息。
+  let wrote = false;
   for (let i = 0; i < 2; i++) {
-    try { await writeRecord(env.dirs, rec); delete rec.writeError; break; } catch (e) { rec.writeError = `执行记录写入失败：${e.message}`; }
+    try { await writeRecord(env.dirs, rec); delete rec.writeError; wrote = true; break; } catch (e) { rec.writeError = `执行记录写入失败：${e.message}`; }
   }
-  if (rec.writeError) out.log(rec.writeError);
+  if (wrote) {
+    await fsp.unlink(path.join(env.dirs.actions, `${rec.id}.result.json`)).catch(() => {});
+  } else {
+    try {
+      await U.writeJsonAtomic(path.join(env.dirs.actions, `${rec.id}.result.json`), rec);
+      rec.writeError = `${rec.writeError || '执行记录写入失败'}；已写旁路结果文件 ${rec.id}.result.json`;
+    } catch (e) {
+      rec.writeError = `${rec.writeError || '执行记录写入失败'}；旁路结果文件也写入失败：${e.message}`;
+    }
+    out.log(rec.writeError);
+  }
   return rec;
 }
 
@@ -420,25 +438,33 @@ async function loadPlan(planId, deps = {}) {
   if (!raw || raw.planId !== planId) return null;
   const def = catalog.get(raw.actionId);
   if (!def) return null;
+  // 时间字段必须可解析且在合理区间：Date.parse 为 NaN 时 `now > NaN` 恒为 false，会让计划永不过期。
+  const created = Date.parse(raw.createdAt);
+  const expires = Date.parse(raw.expiresAt);
+  if (!Number.isFinite(created) || !Number.isFinite(expires) || expires < created || expires - created > PLAN_FILE_KEEP_MS) return null;
+  // 盘上参数重新过 normalize：闭包里的模式（如 process 的 force）以定义为准确认短语也随之重算。
+  let params;
+  try { params = def.normalize(raw.params || {}); } catch { return null; }
   let phrase = '';
   if (typeof def.confirm === 'function') {
     try {
-      const rawPhrase = def.confirm(raw.params || {});
+      const rawPhrase = def.confirm(params);
       phrase = String(rawPhrase == null ? '' : rawPhrase).trim();
     } catch { phrase = ''; }
   }
   // 变更型动作没有非空确认短语的计划不可执行（旧文件或异常定义都不放行）。
   if (!NON_MUTATING_KINDS.has(def.kind) && !phrase) return null;
-  const plan = { ...raw, requiresConfirm: !!phrase, confirmPhrase: phrase || null };
+  const plan = { ...raw, params, requiresConfirm: !!phrase, confirmPhrase: phrase || null };
   plans.set(planId, plan);
   return plan;
 }
 
 /** 计划的两种结束：过期作废与一次性消费。都要连盘上那份一起删掉，避免重启后复活。 */
-async function dropPlan(planId, deps = {}) {
+async function dropPlan(planId, deps = {}, { strict = false } = {}) {
   plans.delete(planId);
   const dirs = dirsOf(deps);
-  await fsp.unlink(path.join(dirs.plans, `${planId}.json`)).catch(() => {});
+  const err = await fsp.unlink(path.join(dirs.plans, `${planId}.json`)).catch(e => (e && e.code === 'ENOENT' ? null : e));
+  if (err && strict) throw reject('PLAN_NOT_CONSUMED', `无法作废计划文件（${err.code || err.message}），为避免重复执行已中止`);
 }
 
 /**
@@ -477,6 +503,12 @@ async function executeChecked(plan, io, deps) {
   // 先占锁再重查现场，避免「重查通过」与「真正执行」之间被另一个变更插队。
   const lock = NON_MUTATING_KINDS.has(def.kind) ? null : await acquireLock(env.dirs, { planId, actionId: def.id, title: def.title }, deps);
   try {
+    // 占锁后从盘上重读：另一个进程可能已经消费/替换了这份计划，不能沿用拿锁前的内存副本。
+    plans.delete(planId);
+    const locked = await loadPlan(planId, deps);
+    if (!locked) throw reject('NO_PLAN', '计划已被其他进程消费或删除，请重新生成');
+    if (locked.fingerprint !== plan.fingerprint) throw reject('DRIFT', '计划文件已变化，请重新生成计划');
+    plan = locked;
     out.log('重新检查现场……');
     const fresh = await def.plan(env, plan.params);
     if (fingerprintOf(def.id, plan.params, fresh) !== plan.fingerprint) {
@@ -488,8 +520,8 @@ async function executeChecked(plan, io, deps) {
       throw reject('BLOCKED', `有阻断项没有通过，未执行：${bad.map(c => `${c.name}（${c.detail}）`).join('；')}`);
     }
     await guardTargets(env, def, fresh.targets);
-    // 计划一次性使用，防止重放（内存与盘上一起作废）。
-    await dropPlan(planId, deps);
+    // 计划一次性使用，防止重放（内存与盘上一起作废）；盘上删不掉就中止，否则重启后还能再执行一次。
+    await dropPlan(planId, deps, { strict: true });
     return await runExecution(env, def, plan, fresh, out);
   } finally {
     await releaseLock(lock);
@@ -578,7 +610,7 @@ async function history(deps = {}) {
   for (const n of names) {
     const m = /^([0-9a-f]{16})\.json$/.exec(n);
     if (!m) continue;
-    const rec = await U.readJson(path.join(dirs.actions, n));
+    const rec = await readRecord(dirs, m[1]);
     // canRollback 只出现在列表结果里（与回滚闸门同一判断），不写回执行记录
     if (rec && rec.id === m[1]) out.push({ ...rec, canRollback: rollbackBlocker(rec) === null });
   }

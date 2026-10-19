@@ -8,6 +8,9 @@ const os = require('os');
 const path = require('path');
 const U = require('../util');
 const RULES = require('../rules');
+const { isNotRepoError } = require('../core/git');
+
+const VANISHED = new Set(['ENOENT', 'ENOTDIR']);
 
 // 只有这两类可以由动作定义按目标显式放行（例如 E:\.pnpm-store 深度为 1；本工具自己的隔离区位于受保护目录内）。
 const BYPASSABLE = new Set(['shallow', 'protected']);
@@ -96,14 +99,17 @@ function staticCheck(p, { config, scan }) {
     }
   }
   // WSL 发行版数据目录（ext4.vhdx）以注册表登记为准，不依赖配置里写死的路径
-  const wsl = scan && scan.sections && scan.sections.devenv && scan.sections.devenv.data && scan.sections.devenv.data.wsl;
+  const devSec = scan && scan.sections && scan.sections.devenv;
+  const wsl = devSec && devSec.data && devSec.data.wsl;
   const wslDistros = (wsl && wsl.distros) || [];
   for (const dd of wslDistros) {
     if (!dd || !dd.basePath) continue;
     if (U.isInside(dd.basePath, np) || U.isInside(np, dd.basePath)) hit('protected', `涉及 WSL 发行版 ${dd.name} 的数据目录 ${dd.basePath}`);
   }
   // 注册表读不出 BasePath 时上面那条保护等于不存在（lxss 步骤失败会被折叠成空清单），所以显式拦住 WSL 形态路径。
-  if (wsl && (wsl.distrosUnconfirmed === true || wslDistros.some(d => d && !d.basePath))) {
+  // devenv 整段没数据时同样无法确认 WSL 数据目录，一律按未定处理。
+  if ((wsl && (wsl.distrosUnconfirmed === true || wslDistros.some(d => d && !d.basePath)))
+    || (scan && !wsl && /\\wsl|\.vhdx$/i.test(np))) {
     if (/\\wsl|\.vhdx$/i.test(np)) hit('wslUnconfirmed', `WSL 发行版数据目录未能确认（Lxss 登记未读到），涉及 WSL 形态的路径一律不动：${np}`);
   }
   const git = repoList(scan);
@@ -136,7 +142,9 @@ function staticCheck(p, { config, scan }) {
   return hits;
 }
 
-/** 解析真实路径；目标不存在时解析最近的已存在祖先再拼回剩余部分。 */
+/** 解析真实路径；目标不存在时解析最近的已存在祖先再拼回剩余部分。
+ *  只有「确实不存在」才允许向上一级；权限/IO 错误返回 null，让调用方按未定拒绝，
+ *  否则 junction 指向 UNC 或不可读目录时会被拼成一条看似正常的本地路径。 */
 async function realOf(p) {
   let cur = path.resolve(p);
   const rest = [];
@@ -144,7 +152,8 @@ async function realOf(p) {
     try {
       const real = await fsp.realpath(cur);
       return rest.length ? path.join(real, ...rest.reverse()) : real;
-    } catch {
+    } catch (e) {
+      if (!VANISHED.has(e && e.code)) return null;
       const parent = path.dirname(cur);
       if (parent === cur) return null;
       rest.push(path.basename(cur));
@@ -154,6 +163,8 @@ async function realOf(p) {
   return null;
 }
 
+const isLocalAbsolute = p => /^[A-Za-z]:[\\/]/.test(String(p || ''));
+
 /**
  * 变更前的最后一道判断。通过时返回 {path, realPath}，否则抛 GuardError。
  * @param {string} target
@@ -162,29 +173,49 @@ async function realOf(p) {
 async function assertMutable(target, opts = {}) {
   const { config = null, scan = null, git = U.git, allow = [] } = opts;
   if (typeof target !== 'string' || !target.trim()) throw new GuardError(String(target), 'invalid', '路径为空');
-  if (!/^[A-Za-z]:[\\/]/.test(target)) throw new GuardError(target, 'invalid', '只接受本地盘符绝对路径（不接受相对路径或网络路径）');
+  if (!isLocalAbsolute(target)) throw new GuardError(target, 'invalid', '只接受本地盘符绝对路径（不接受相对路径或网络路径）');
   const given = path.resolve(target);
+  let givenSt = null;
+  try { givenSt = await fsp.lstat(given); } catch (e) {
+    if (!VANISHED.has(e && e.code)) throw new GuardError(target, 'invalid', `无法读取目标（${e && e.code ? e.code : 'ERROR'}），拒绝修改`);
+  }
   const real = await realOf(given);
+  if (!real) throw new GuardError(target, 'link', '无法确认真实路径（权限、IO 错误或层级过深），拒绝修改');
+  // realOf 可能沿 junction 走到网络路径/设备路径：最终路径也必须是本地盘符绝对路径。
+  if (!isLocalAbsolute(real)) throw new GuardError(target, 'invalid', `真实路径不是本地盘符绝对路径（${real}），拒绝修改`);
   const allowed = new Set((allow || []).filter(k => BYPASSABLE.has(k)));
-  for (const cand of [...new Set([given, real].filter(Boolean))]) {
+  for (const cand of [...new Set([given, real])]) {
     const bad = staticCheck(cand, { config, scan }).find(h => !allowed.has(h.kind));
     if (bad) throw new GuardError(target, bad.kind, cand === given ? bad.reason : `真实路径 ${cand} ${bad.reason}`);
   }
-  const probe = real || given;
-  let st = null;
-  try { st = await fsp.lstat(probe); } catch { /* 不存在：静态规则已足够 */ }
+  const probe = real;
+  let st = givenSt;
+  if (probe !== given) {
+    try { st = await fsp.lstat(probe); } catch (e) {
+      if (!VANISHED.has(e && e.code)) throw new GuardError(target, 'invalid', `无法读取真实路径（${e && e.code ? e.code : 'ERROR'}），拒绝修改`);
+      st = null;
+    }
+  }
   if (st && st.isDirectory()) {
-    let hasGit = false;
-    try { hasGit = !!(await fsp.lstat(path.join(probe, '.git'))); } catch { /* 无 .git */ }
-    if (hasGit) throw new GuardError(target, 'git', '目录内含 .git（是仓库或 Worktree）');
+    const dotGit = path.join(probe, '.git');
+    try {
+      await fsp.lstat(dotGit);
+      throw new GuardError(target, 'git', '目录内含 .git（是仓库或 Worktree）');
+    } catch (e) {
+      if (e instanceof GuardError) throw e;
+      if (!VANISHED.has(e && e.code)) throw new GuardError(target, 'git', `无法确认目录内是否有 .git（${e && e.code ? e.code : 'ERROR'}），拒绝修改`);
+    }
     let res = null;
     try { res = await git(probe, ['rev-parse', '--show-toplevel']); } catch { /* git 不可用时依赖上面的 .git 检查 */ }
+    if (res && res.code !== 0 && !isNotRepoError(res.stderr || res.error)) {
+      throw new GuardError(target, 'git', `无法用 Git 复核（${U.firstLine(res.stderr) || res.error || res.code}），拒绝修改`);
+    }
     const top = res && res.code === 0 ? String(res.stdout || '').trim() : '';
     if (top && U.norm(top.replace(/\//g, '\\')) === U.norm(probe)) {
       throw new GuardError(target, 'git', '它本身是 Git 工作树根');
     }
   }
-  return { path: given, realPath: real || given };
+  return { path: given, realPath: real };
 }
 
 // ---------- 无效 .git 标记的专用闸门 ----------
@@ -193,7 +224,12 @@ async function assertMutable(target, opts = {}) {
 async function ancestorWithGit(dir) {
   let cur = path.dirname(path.resolve(dir));
   for (let i = 0; i < 64; i++) {
-    try { await fsp.lstat(path.join(cur, '.git')); return cur; } catch { /* 没有 */ }
+    try {
+      await fsp.lstat(path.join(cur, '.git'));
+      return cur;
+    } catch (e) {
+      if (!VANISHED.has(e && e.code)) throw new GuardError(dir, 'git', `无法确认上层目录 ${cur} 是否有 .git（${e && e.code ? e.code : 'ERROR'}），拒绝`);
+    }
     const parent = path.dirname(cur);
     if (parent === cur) return null;
     cur = parent;
@@ -210,13 +246,13 @@ async function ancestorWithGit(dir) {
  */
 async function assertInvalidGitMarker(target, opts = {}) {
   const { config = null, scan = null, git = U.git, rollback = false } = opts;
-  if (typeof target !== 'string' || !/^[A-Za-z]:[\\/]/.test(target)) throw new GuardError(String(target), 'invalid', '只接受本地盘符绝对路径');
+  if (typeof target !== 'string' || !isLocalAbsolute(target)) throw new GuardError(String(target), 'invalid', '只接受本地盘符绝对路径');
   const given = path.resolve(target);
   if (path.basename(given).toLowerCase() !== '.git') throw new GuardError(target, 'invalid', '只接受名为 .git 的标记');
   const dir = path.dirname(given);
   if (dir.split(/[\\/]+/).some(seg => seg.toLowerCase() === '.git')) throw new GuardError(target, 'git', '标记位于另一个 .git 目录内');
   const real = await realOf(dir);
-  if (!real || U.norm(real) !== U.norm(dir)) throw new GuardError(target, 'link', `所在目录经过 junction/symlink（真实路径 ${real || '未知'}），拒绝`);
+  if (!real || !isLocalAbsolute(real) || U.norm(real) !== U.norm(dir)) throw new GuardError(target, 'link', `所在目录经过 junction/symlink 或真实路径无法确认（真实路径 ${real || '未知'}），拒绝`);
   const bad = staticCheck(given, { config, scan }).find(h => {
     // 浅路径规则防的是整目录搬动；这里只改名标记本身、目录内容不动，所以不按层级拦（盘根、用户目录、系统、受保护照常拦）
     if (h.kind === 'shallow') return false;
@@ -228,7 +264,9 @@ async function assertInvalidGitMarker(target, opts = {}) {
   const up = await ancestorWithGit(dir);
   if (up) throw new GuardError(target, 'git', `上层目录 ${up} 有 .git，改名会让这些文件出现在外层仓库里`);
   let st = null;
-  try { st = await fsp.lstat(given); } catch { /* 不存在 */ }
+  try { st = await fsp.lstat(given); } catch (e) {
+    if (!VANISHED.has(e && e.code)) throw new GuardError(target, 'invalid', `无法读取 .git 标记（${e && e.code ? e.code : 'ERROR'}），拒绝`);
+  }
   if (rollback) {
     if (st) throw new GuardError(target, 'git', '原位置已经出现新的 .git，拒绝覆盖');
     return { path: given, realPath: given };
@@ -241,6 +279,9 @@ async function assertInvalidGitMarker(target, opts = {}) {
   try { res = await git(dir, ['rev-parse', '--show-toplevel']); } catch { /* git 不可用 */ }
   if (!res) throw new GuardError(target, 'git', '无法用 Git 复核（git 不可用），拒绝');
   if (res.code === 0) throw new GuardError(target, 'git', `现场 Git 已能识别（toplevel ${String(res.stdout || '').trim()}），不再是无效标记`);
+  if (!isNotRepoError(res.stderr || res.error)) {
+    throw new GuardError(target, 'git', `Git 查询失败但不是「不是仓库」（${U.firstLine(res.stderr) || res.error || `退出码 ${res.code}`}），拒绝按无效标记处理`);
+  }
   return { path: given, realPath: given };
 }
 

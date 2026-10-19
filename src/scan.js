@@ -85,7 +85,7 @@ async function runScan({ phases, onEvent = () => {}, signal, incremental = true,
   for (const [i, p] of PHASES.entries()) {
     if (!wanted.has(p.id)) {
       const prev = previous && previous.sections && previous.sections[p.id];
-      scan.sections[p.id] = prev ? { ...prev, freshness: 'user-reuse', reusedFrom: prev.reusedFrom || previous.id } : { status: 'skipped', data: null, evidence: [], limits: [], errors: [], freshness: 'user-reuse' };
+      scan.sections[p.id] = prev ? { ...prev, freshness: 'user-reuse', reusedFrom: prev.reusedFrom || previous.id } : { status: 'skipped', data: null, evidence: [], limits: [], errors: [], freshness: 'unknown' };
       continue;
     }
     if (signal && signal.aborted) {
@@ -111,9 +111,10 @@ async function runScan({ phases, onEvent = () => {}, signal, incremental = true,
     scan.sections[p.id] = {
       status, startedAt: new Date(t0).toISOString(), durationMs: Date.now() - t0,
       data, evidence: ctx.evidence, limits: ctx.limits, errors: ctx.errors,
-      freshness: ctx.freshness || 'measured',
-      // 区块整体沿用上一轮时要把来源透传出去：下游一律按 reusedFrom 拒绝把复用当核验。
-      reusedFrom: ctx.freshness === 'volume-stable-reuse' ? ((previous && previous.id) || ctx.reusedFrom || null) : null,
+      // 采集失败/无数据时不能默认成「本次实测」；只有成功且有 data 才接受 measured。
+      freshness: ctx.freshness || (status === 'ok' && data != null ? 'measured' : 'unknown'),
+      // 只有「用户未选该阶段而整段沿用」才写 reusedFrom；卷稳定复用按契约不设置。
+      reusedFrom: ctx.freshness === 'user-reuse' ? ((previous && previous.id) || ctx.reusedFrom || null) : null,
     };
     onEvent({ type: 'phase-done', phase: p.id, status, durationMs: Date.now() - t0 });
   }
@@ -140,6 +141,7 @@ async function runScan({ phases, onEvent = () => {}, signal, incremental = true,
       try {
         const g = await require('./ledgerStore').applyScan(scan, config);
         if (g) onEvent({ type: 'log', phase: 'ledger', message: `台账已更新：新增 ${g.added}、解决 ${g.resolved}、重新出现 ${g.reopened}` });
+        if (g && g.recovered) onEvent({ type: 'log', phase: 'ledger', message: `台账文件损坏，已备份到 ${g.backup || '（备份失败）'} 并以空台账重建；旧生命周期需人工核对` });
         governance = await require('./ledgerStore').view(scan, config);
       } catch (e) {
         onEvent({ type: 'log', phase: 'ledger', message: `台账更新失败：${e.message}` });
@@ -170,12 +172,14 @@ async function runScan({ phases, onEvent = () => {}, signal, incremental = true,
     // 历史趋势：只追加一行关键指标到 runs/history.jsonl，不受轮换影响；写失败不影响巡检结果。
     // 被取消的巡检不追加：否则趋势序列会出现「高风险 0 条 / A 级 null」的可疑点，被 compare 当正常基线。
     if (scan.aborted) onEvent({ type: 'log', phase: 'history', message: '本次巡检已被取消，不追加历史趋势（避免把中断当基线）' });
+    else if (scan.analysis && scan.analysis.error) onEvent({ type: 'log', phase: 'history', message: '分析未完成，不追加历史趋势（避免把未知写成 0）' });
     else {
       try { await require('./history').append(scan); } catch (e) { onEvent({ type: 'log', phase: 'history', message: `历史指标写入失败：${e.message}` }); }
     }
     try {
       const pruned = await runs.pruneRuns((config.app && config.app.keepRuns) || 20);
-      if (pruned && pruned.held) onEvent({ type: 'log', phase: 'runs', message: `轮换保留 ${pruned.held} 个被历史或变更凭证引用的旧巡检，未删除` });
+      if (pruned && pruned.error) onEvent({ type: 'log', phase: 'runs', message: `轮换未执行：无法确认引用关系（${pruned.error}）` });
+      else if (pruned && pruned.held) onEvent({ type: 'log', phase: 'runs', message: `轮换保留 ${pruned.held} 个被历史或变更凭证引用的旧巡检，未删除` });
     } catch (e) {
       onEvent({ type: 'log', phase: 'runs', message: `巡检轮换失败：${e.message}` });
     }

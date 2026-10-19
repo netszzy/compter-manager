@@ -365,6 +365,49 @@ test('采集器不得读取凭据与会话数据库内容（源码层绊线）',
   assert.deepEqual(hits, [], `采集器出现读取凭据/会话产物内容的代码：\n${hits.join('\n')}`);
 });
 
+test('未知不记 0：分析失败的历史行四项计数为 null，差异不把旧发现写成消失', () => {
+  const H = require('../src/history');
+  const D = require('../src/governance/diff');
+  const base = { schema: 2, id: '20261019-000001', finishedAt: '2026-10-19T00:00:00.000Z', options: { phases: [] }, sections: { git: { status: 'ok', data: {}, freshness: 'measured' } } };
+  const broken = { ...base, analysis: { error: 'boom' } };
+  const row = H.metricsOf(broken);
+  assert.deepEqual(row.findings, { high: null, medium: null, low: null, total: null });
+  const good = { ...base, id: '20261019-000002', analysis: { findings: [{ id: 'x', severity: 'high', section: 'git', title: 'x', paths: [] }], counts: {}, cleanup: { tiers: [] } } };
+  const d = D.diffScans(broken, good);
+  assert.deepEqual(d.findings.removed, [], '分析失败的一侧不能产出 removed');
+  assert.ok(d.limits.some(x => x.includes('分析未完成')));
+});
+
+test('空间区块缺失时清理分级合计是未知而不是 0', () => {
+  const { buildCleanup } = require('../src/analysis/cleanup');
+  const c = buildCleanup({ space: null, git: null, ai: null, proc: null }, { protectedPaths: [] });
+  for (const t of c.tiers) {
+    assert.equal(t.totalBytes, null, `${t.tier} 级不得写成 0`);
+    assert.equal(t.lowerBound, true, `${t.tier} 级应标记为未知/下界`);
+  }
+});
+
+test('UWP Packages 容器本身与包根本身都不能整块处置', () => {
+  const folders = {
+    localAppData: 'c:\\users\\u\\appdata\\local', roamingAppData: 'c:\\users\\u\\appdata\\roaming',
+    localLow: 'c:\\users\\u\\appdata\\locallow', userTemp: 'c:\\users\\u\\appdata\\local\\temp',
+    userProfile: 'c:\\users\\u', usersRoot: 'c:\\users',
+  };
+  assert.equal(PG.validateCacheContainer('C:/Users/u/AppData/Local/Packages', folders).code, 'packaged_app_data');
+  assert.equal(PG.validatePackageData('C:/Users/u/AppData/Local/Packages/A_B_c', { folders, familyName: 'A_B_c' }).code, 'packaged_app_data');
+  assert.equal(PG.validatePackageData('C:/Users/u/AppData/Local/Packages/A_B_c/LocalCache', { folders, familyName: 'A_B_c' }).allowed, true);
+  assert.equal(PG.validatePackageData('C:/Users/u/AppData/Local/Packages/A_B_c/LocalCache', { folders, familyName: 'Other_B_c' }).code, 'not_this_packages_data');
+});
+
+test('文件版本 10.0.0.0 是有效版本，未知状态码不猜成未充电', () => {
+  const L = require('../src/collectors/_agents-lib');
+  assert.equal(L.pickExeVersion('10.0.0.0', '10.0.0.0'), '10.0.0');
+  const B = require('../src/rules/battery');
+  assert.equal(B.statusCharging(10), null);
+  assert.equal(B.statusCharging(99), null);
+  assert.equal(B.statusCharging(6), true);
+});
+
 test('启动项脱敏要覆盖短标志、等号形式、环境变量式赋值与请求头，且不误伤普通路径参数', () => {
   const H = require('../src/collectors/_sys-helpers');
   const red = H.redactSecrets;

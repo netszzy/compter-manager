@@ -91,10 +91,16 @@ function rootGoneText(p, code) {
 
 // ---------- 目标目录 ----------
 
+// 非法时间预算会变成 NaN，`Date.now() >= NaN` 恒假，等于关掉时间上限；统一回退到默认值。
+const positiveSec = (v, fallback) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+};
+
 async function measureTarget(t, ctx, defaults, pct = null) {
   const p = U.expandPath(t.path);
   const parts = t.parts || [];
-  const budgetSec = t.timeBudgetSec || defaults.timeBudgetSec || 120;
+  const budgetSec = positiveSec(t.timeBudgetSec, positiveSec(defaults.timeBudgetSec, 120));
   const base = {
     id: t.id, name: t.name, path: p, exists: false,
     category: t.category, tier: t.tier, protected: !!t.protected,
@@ -282,7 +288,8 @@ async function gitCheck(dir, signal) {
   const t = path.resolve(top.stdout.trim());
   const repo = (await U.realpathSafe(t)) || t;
   const ls = await U.git(parent, ['ls-files', '-z', '--', name], opts);
-  const trackedFiles = ls.code === 0 ? ls.stdout.split('\0').filter(Boolean).length : null;
+  // 输出被截断时计数只是下界，不能按完整清单判断「无已跟踪文件」。
+  const trackedFiles = ls.code === 0 && !ls.truncated ? ls.stdout.split('\0').filter(Boolean).length : null;
   const ci = await U.git(parent, ['check-ignore', '-q', name], opts);
   const ignored = ci.code === 0 ? true : ci.code === 1 ? false : null;
   return { repo, trackedFiles, ignored };
@@ -291,7 +298,7 @@ async function gitCheck(dir, signal) {
 async function buildScan(config, ctx, defaults, pct = null) {
   const cfg = config.buildScan || {};
   const t0 = Date.now();
-  const budgetSec = cfg.timeBudgetSec || 240;
+  const budgetSec = positiveSec(cfg.timeBudgetSec, 240);
   const deadline = t0 + budgetSec * 1000;
   const minBytes = (config.thresholds && config.thresholds.buildDirMinBytes) || 0;
   const kinds = cfg.kinds || [];
@@ -360,7 +367,8 @@ async function buildScan(config, ctx, defaults, pct = null) {
     for (const c of order.filter(x => !x.summaryOnly)) {
       const m = results.get(c.path);
       if (!m) { unmeasured++; continue; }
-      if (m.allocatedBytes < minBytes) { if (!m.complete) undecided++; continue; }
+      // 有拒绝访问时低于阈值不能直接丢弃：未知项可能让它超过阈值。
+      if (m.allocatedBytes < minBytes) { if (!m.complete || m.denied > 0) undecided++; continue; }
       const g = await gitCheck(c.path, ctx.signal);
       rootBuildDirs.push({ path: c.path, kind: c.kind, ...g, ...asMeasure(m), exists: m.exists, measuredAt: U.nowIso(), freshness: 'measured', reusedFrom: null });
     }
@@ -376,7 +384,7 @@ async function buildScan(config, ctx, defaults, pct = null) {
         if (!m) { complete = false; continue; }
         logicalBytes += m.logicalBytes;
         allocatedBytes += m.allocatedBytes;
-        if (!m.complete) complete = false;
+        if (!m.complete || m.denied > 0) complete = false;
       }
       return { kind: k.kind, count: list.length, logicalBytes, allocatedBytes, complete };
     });
@@ -473,6 +481,7 @@ function planKeep(names, currentName, keepCount) {
 async function codexStandalone(config, ctx, defaults) {
   const cfg = config.codexStandalone;
   if (!cfg || !cfg.root) return null;
+  const budgetSec = positiveSec(defaults.timeBudgetSec, 120);
   const root = U.expandPath(cfg.root);
   const relDir = path.join(root, 'releases');
   let entries;
@@ -498,18 +507,26 @@ async function codexStandalone(config, ctx, defaults) {
   }
   if (!currentName) ctx.addLimit('Codex 独立版 current 链接缺失或不指向 releases 下的版本，按最新版本保留');
 
+  // 运行中的版本即使不在 current/上一版窗口内也必须保留；processes 区块已在本阶段之前采集。
+  const procs = ctx.sections && ctx.sections.processes && ctx.sections.processes.data
+    && Array.isArray(ctx.sections.processes.data.procs) ? ctx.sections.processes.data.procs : [];
+  const running = new Set(names.filter(n => procs.some(p => p && p.exePath && U.isInside(path.join(relDir, n), p.exePath))));
   // 输出新版在前，便于界面直接展示。
   const plan = planKeep(names, currentName, cfg.keep).reverse();
   const versions = [];
   let versionsMs = 0;
+  // 所有版本共享一份预算，避免版本很多时逐个拿满 120 秒把巡检时间无限拉长。
+  const deadline = Date.now() + budgetSec * 1000;
   for (const v of plan) {
     const p = path.join(relDir, v.name);
-    const m = await measure(p, { concurrency: defaults.concurrency, timeBudgetMs: (defaults.timeBudgetSec || 120) * 1000, signal: ctx.signal });
+    const left = Math.max(250, deadline - Date.now());
+    const m = await measure(p, { concurrency: defaults.concurrency, timeBudgetMs: left, signal: ctx.signal });
     versionsMs += isNum(m.ms) ? m.ms : 0;
     if (!m.complete) ctx.addLimit(`Codex 独立版 ${v.name} 测量未完成，数字是下界`);
     // exists 必须留下：analysis 靠它区分「已知 0（目录不存在）」与「未知」。
     versions.push({ name: v.name, path: p, allocatedBytes: m.allocatedBytes, exists: m.exists,
-      isCurrent: v.isCurrent, keep: v.keep, complete: m.complete, denied: m.denied, truncatedReason: m.truncatedReason });
+      isCurrent: v.isCurrent, keep: v.keep || running.has(v.name), running: running.has(v.name),
+      complete: m.complete && m.denied === 0, denied: m.denied, truncatedReason: m.truncatedReason });
   }
   const old = versions.filter(v => !v.keep);
   const oldSum = sumStates(old);
@@ -710,14 +727,17 @@ async function run(ctx) {
     ctx.addLimit(`本区块没有任何目录完成实测（计划 ${expectedEligible} 项，实测 0 项，沿用 ${reused} 项），账面数字全部按未知处理，不能当成「已扫过、结果为 0」`);
     ctx.progress(100, '未完成：本区块没有实测到任何目录，账面为未知');
   }
-  else if (reused && (measuredCount || eligible.length < expectedEligible)) ctx.freshness = 'mixed';
+  // 有单元抛错/取消导致数量不足，即使该轮没有沿用，也不能把整段说成「全部实测」。
+  else if (reused || eligible.length < expectedEligible) ctx.freshness = 'mixed';
   else ctx.freshness = 'measured';
   if (ctx.freshness === 'mixed') {
     const ids = [
       ...okTargets.filter(x => x.freshness === 'volume-stable-reuse').map(x => x.id),
       ...discoveredRoots.filter(x => x.freshness === 'volume-stable-reuse').map(x => `buildScan:${x.configRoot}`),
     ];
-    ctx.addLimit(`空间部分沿用，未重测：${ids.join('、')}`);
+    const missing = expectedEligible - eligible.length;
+    if (ids.length) ctx.addLimit(`空间部分沿用，未重测：${ids.join('、')}`);
+    if (missing > 0) ctx.addLimit(`空间有 ${missing} 个计划单元没有完成测量（抛错或取消），整段新鲜度按「部分实测」处理`);
   }
 
   const configHash = U.hash(U.stableStringify(I.spaceConfigSubset(config)));

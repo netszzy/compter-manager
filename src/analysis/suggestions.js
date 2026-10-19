@@ -215,24 +215,29 @@ function buildSuggestions(facts, cleanup, scan, cfg) {
     const parts = [];
     if (actions.some(a => a.actionId === 'git.quarantine-marker')) parts.push(`${actions.filter(a => a.actionId === 'git.quarantine-marker').length} 处 Git 不认的 .git 标记可原地改名隔离`);
     if (actions.some(a => a.actionId === 'path.user-clean')) parts.push('用户级 PATH 有失效或重复条目');
+    const missingSources = [!g ? 'Git' : null, !u ? '用户级 PATH' : null].filter(Boolean);
     list.push({
       id: 'repair', letter: 'B', title: '可回滚的修复', order: 3.6,
-      summary: parts.length ? `${parts.join('；')}。` : '本次没有发现需要修复的无效 .git 标记或用户级 PATH 条目。',
+      summary: parts.length ? `${parts.join('；')}。`
+        : missingSources.length ? `${missingSources.join('、')} 本次未采集，无法判断是否有可修复项。`
+          : '本次没有发现需要修复的无效 .git 标记或用户级 PATH 条目。',
       rationale: '隔离 .git 标记是同目录改名、内容不变，属于标准级自动修复；清理用户级 PATH 改的是注册表，先导出备份、可写回，但必须单独确认。',
       recommended: false, risk: maxRisk(actions), actions,
     });
   }
 
   {
-    const npmItem = A.items.find(i => i.actionId === 'cache.npm-clean');
+    // npm 的 manager 命令删除整个缓存根（含 _npx），目标与大小按 target 级展示，而不是只报 _cacache。
+    const npmTarget = sp && sp.find('npm-cache');
+    const npmMs = measureState(npmTarget);
     const pipItem = A.items.find(i => i.actionId === 'cache.pip-purge');
     const noSpace = sp ? null : '缓存与空间区块本次未采集';
     const npmFound = toolFound(facts, 'npm');
     const pyFound = toolFound(facts, 'python');
     const actions = [
-      act('cache.npm-clean', {}, `清理 npm 内容缓存 _cacache${npmItem && npmItem.bytes != null ? `（${about(npmItem.bytes, sp && sp.lower(npmItem.id))}，不含 _npx）` : ''}`,
-        !noSpace && !!npmItem && npmItem.bytes > 0 && npmFound !== false,
-        noSpace || (!npmItem ? '巡检没有发现 npm 内容缓存' : npmItem.bytes > 0 ? (npmFound === false ? '未找到 npm' : null) : '缓存为空或大小未知')),
+      act('cache.npm-clean', {}, `清理 npm 缓存（_cacache 与 _npx）${npmTarget && npmMs.bytes != null ? `（${about(npmMs.bytes, npmMs.lowerBound)}）` : ''}`,
+        !noSpace && !!npmTarget && npmMs.bytes > 0 && npmFound !== false,
+        noSpace || (!npmTarget ? '巡检没有发现 npm 缓存' : npmMs.bytes > 0 ? (npmFound === false ? '未找到 npm' : null) : '缓存为空或大小未知')),
       act('cache.pip-purge', {}, `清理 pip 缓存${pipItem && pipItem.bytes != null ? `（${about(pipItem.bytes, sp && sp.lower(pipItem.id))}）` : ''}`,
         !noSpace && !!pipItem && pipItem.bytes > 0 && pyFound !== false,
         noSpace || (!pipItem ? '巡检没有发现 pip 缓存' : pipItem.bytes > 0 ? (pyFound === false ? '未找到主 Python' : null) : '缓存为空或大小未知')),
@@ -259,12 +264,17 @@ function buildSuggestions(facts, cleanup, scan, cfg) {
     if (sp) {
       for (const b of sp.buildDirs) {
         const ok = b.trackedFiles === 0 && b.ignored === true;
-        actions.push(act('build.quarantine', { path: b.path }, `隔离构建目录 ${b.path}（约 ${fmtGiB(b.allocatedBytes)}，移到同卷、仓库外的 .cm-quarantine，不释放空间）`, ok,
+        const ms = measureState(b);
+        const size = ms.known ? `${ms.lowerBound ? '至少 ' : '约 '}${fmtGiB(ms.bytes)}` : '大小未知';
+        actions.push(act('build.quarantine', { path: b.path }, `隔离构建目录 ${b.path}（${size}，移到同卷、仓库外的 .cm-quarantine，不释放空间）`, ok,
           ok ? null : '有已跟踪文件或未命中忽略规则，不满足隔离前置'));
       }
     }
+    const codexSize = sp && sp.oldCodex.length
+      ? (sp.oldCodexState.unknown || sp.oldCodexBytes == null ? '大小未知' : `${sp.oldCodexState.lowerBound ? '至少 ' : '约 '}${fmtGiB(sp.oldCodexBytes)}`)
+      : null;
     actions.push(act('codex.quarantine-old', {},
-      sp && sp.oldCodex.length ? `隔离 ${sp.oldCodex.length} 个旧 Codex 独立版（约 ${fmtGiB(sp.oldCodexBytes)}，保留当前版与上一版）` : '隔离旧 Codex 独立版',
+      sp && sp.oldCodex.length ? `隔离 ${sp.oldCodex.length} 个旧 Codex 独立版（${codexSize}，保留当前版与上一版）` : '隔离旧 Codex 独立版',
       !!(sp && sp.oldCodex.length), noSpace || (sp.oldCodex.length ? null : '没有可隔离的旧版本（保留当前版与上一版）')));
     // 3.4：Codex 之外的 AI 版本根，每个根单独隔离；没有确认 current/pin 的根不会出现在这里。
     const aiOld = facts.ai ? facts.ai.oldRoots.filter(r => r && r.id !== 'codex-standalone') : [];
@@ -348,9 +358,11 @@ function buildSuggestions(facts, cleanup, scan, cfg) {
     ];
     list.push({
       id: 'pane', letter: 'D', title: 'Pane 无敏感数据试点', order: 7,
-      summary: pane && pane.installed
-        ? 'Pane 已安装：先按试点清单核查边界，不直接接管正式项目。'
-        : 'Pane 未安装，不必立即安装；如需跨 Agent Worktree 编排，只在无密钥、无真实业务数据的测试仓库试点。',
+      summary: !e
+        ? 'Agent 区块本次未采集，Pane 安装情况未知；试点前先补采 Agent 入口。'
+        : pane && pane.installed
+          ? 'Pane 已安装：先按试点清单核查边界，不直接接管正式项目。'
+          : 'Pane 未安装，不必立即安装；如需跨 Agent Worktree 编排，只在无密钥、无真实业务数据的测试仓库试点。',
       rationale: 'README 描述了自动复制项目密钥文件、跨机器访问、删除会话时清理 Worktree 等行为，需先验证边界；通过后再讨论少量正式项目迁入。',
       recommended: false, risk: maxRisk(actions), actions,
     });

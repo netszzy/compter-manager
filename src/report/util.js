@@ -32,7 +32,7 @@ const strs = v => (Array.isArray(v) ? v.filter(x => x != null).map(String) : [])
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
 const str = v => (v == null ? '' : String(v));
 const esc = s => str(s).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
-const code = p => (p ? '`' + str(p).replace(/`/g, "'") + '`' : '未知');
+const code = p => (p ? '`' + str(p).replace(/[`\r\n]/g, c => (c === '`' ? "'" : ' ')) + '`' : '未知');
 const gib = b => (isNum(b) ? fmtNum(U.toGiB(b)) : '未知');
 const mib = b => (isNum(b) ? fmtNum(U.toMiB(b)) : '未知');
 const pad2 = n => String(n).padStart(2, '0');

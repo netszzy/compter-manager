@@ -21,7 +21,10 @@ function compileGroups(config) {
 function compileProtected(config) {
   const out = [];
   for (const p of H.arr(config && config.protectedNames)) {
-    try { out.push({ re: new RegExp(p.pattern, 'i'), reason: p.reason || p.pattern }); } catch { /* 配置里写坏的正则直接跳过 */ }
+    try { out.push({ re: new RegExp(p.pattern, 'i'), reason: p.reason || p.pattern }); } catch {
+      // 配置写坏时不能让保护静默消失：匹配全部名称，宁可多报勿动项。
+      out.push({ re: /.*/, reason: `勿动名单正则无效（${p.pattern}），按保护处理` });
+    }
   }
   return out;
 }

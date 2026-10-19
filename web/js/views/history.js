@@ -31,8 +31,8 @@ export function createHistoryView(ctx) {
     ], changed));
     const rows = [];
     for (const v of d.metrics.volumes || []) {
-      if (v.delta == null) continue;
-      rows.push({ label: `${v.letter} 可用空间`, before: v.before == null ? '未知' : fmtBytes(v.before), after: v.after == null ? '未知' : fmtBytes(v.after), delta: v.delta == null ? '未知' : `${v.delta > 0 ? '+' : '-'}${fmtBytes(Math.abs(v.delta))}` });
+      if (v.delta == null || v.delta === 0) continue;
+      rows.push({ label: `${v.letter} 可用空间`, before: v.before == null ? '未知' : fmtBytes(v.before), after: v.after == null ? '未知' : fmtBytes(v.after), delta: `${v.delta > 0 ? '+' : '-'}${fmtBytes(Math.abs(v.delta))}` });
     }
     if (d.metrics.git && d.metrics.git.comparable) {
       for (const [key, label] of [['dirtyRepos', '有改动仓库'], ['brokenEntries', '失效入口']]) {
@@ -43,7 +43,7 @@ export function createHistoryView(ctx) {
     }
     for (const tier of ['A', 'B']) {
       const x = d.metrics.cleanup && d.metrics.cleanup[tier];
-      if (!x || x.delta == null) continue;
+      if (!x || x.delta == null || x.delta === 0) continue;
       rows.push({ label: `${tier} 级候选`, before: x.before == null ? '未知' : fmtBytes(x.before), after: x.after == null ? '未知' : fmtBytes(x.after), delta: `${x.delta > 0 ? '+' : '-'}${fmtBytes(Math.abs(x.delta))}` });
     }
     for (const [key, label] of [['diskEventErrors', '磁盘错误事件'], ['diskEventWarnings', '磁盘警告事件'], ['unhealthyDisks', '不健康磁盘']]) {

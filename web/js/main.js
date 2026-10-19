@@ -107,9 +107,14 @@ import { createReportView } from './views/report.js';
       init.headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(opts.body || {});
     }
-    const res = await fetch(path, init).catch(() => {
+    // 没有超时会让一次挂起的请求卡住页面加载和任务轮询；30 秒足够覆盖本地 API。
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 30000);
+    init.signal = ctrl.signal;
+    const res = await fetch(path, init).catch(e => {
+      if (e && e.name === 'AbortError') throw new Error('请求超时，请确认本地服务仍在运行。');
       throw new Error('无法连接本地服务，请确认巡检台仍在运行。');
-    });
+    }).finally(() => clearTimeout(timer));
     const type = res.headers.get('content-type') || '';
     const data = type.includes('json') ? await res.json() : await res.text();
     if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
@@ -263,7 +268,9 @@ import { createReportView } from './views/report.js';
   }
 
   function meter(pct) {
-    const p = Math.max(0, Math.min(100, Number(pct) || 0));
+    // null/NaN 是未知，不是 0%：不能画成红色空条。
+    if (pct == null || !Number.isFinite(Number(pct))) return h('span', { class: 'muted small' }, '未知');
+    const p = Math.max(0, Math.min(100, Number(pct)));
     const cls = p < 15 ? 'bad' : p < 30 ? 'warn' : '';
     const bar = h('i');
     bar.style.width = `${p}%`; // CSP 禁止内联 style 属性，CSSOM 赋值不受限
@@ -573,31 +580,52 @@ import { createReportView } from './views/report.js';
     buildPhasePicker();
   }
 
+  let scanSeq = 0;
   async function loadScan(id) {
     if (!id) { store.set('scan', null); return; }
+    const seq = ++scanSeq;
     try {
       const scan = await api(`/api/scans/${id}`);
+      // 快速切换巡检时，先发出的请求可能后返回：只接受最后一次选择。
+      if (seq !== scanSeq) return;
       store.update({ scan, viewingId: id });
       S.ui.reportText = {};
     } catch (e) {
-      toast(`读取巡检失败：${e.message}`, 'error');
+      if (seq === scanSeq) toast(`读取巡检失败：${e.message}`, 'error');
+      return;
     }
     fillRunSelect();
+    if (seq !== scanSeq) return;
     await refreshLedger();
+    if (seq !== scanSeq) return;
     await refreshDiff();
   }
 
   async function refreshLedger() {
     const id = S.viewingId || S.latestId;
     if (!id) { store.set('ledger', null); return; }
-    try { store.set('ledger', await api(`/api/ledger?scanId=${encodeURIComponent(id)}`)); } catch { store.set('ledger', null); }
+    try {
+      const data = await api(`/api/ledger?scanId=${encodeURIComponent(id)}`);
+      if (data && data.scanId && data.scanId !== (S.viewingId || S.latestId)) return;
+      store.set('ledger', data);
+    } catch { store.set('ledger', null); }
   }
 
   async function refreshDiff() {
     const id = S.viewingId || S.latestId;
     if (!id) { store.update({ diff: null, baseline: null }); return; }
-    try { store.set('diff', await api(`/api/diff?to=${encodeURIComponent(id)}`)); } catch { store.set('diff', null); }
-    try { store.set('baseline', await api('/api/baseline')); } catch { store.set('baseline', null); }
+    // 固定基线参与差异：有可用基线时比较「基线 → 当前」，否则服务端默认「上次 → 当前」。
+    let baseline = null;
+    try { baseline = await api('/api/baseline'); } catch { baseline = null; }
+    if (id !== (S.viewingId || S.latestId)) return;
+    store.set('baseline', baseline);
+    const from = baseline && baseline.available !== false && baseline.scanId && baseline.scanId !== id
+      ? `&from=${encodeURIComponent(baseline.scanId)}` : '';
+    try {
+      const d = await api(`/api/diff?to=${encodeURIComponent(id)}${from}`);
+      if (d && d.to && d.to !== (S.viewingId || S.latestId)) return;
+      store.set('diff', d);
+    } catch { store.set('diff', null); }
   }
 
   async function setBaseline() {
@@ -742,12 +770,23 @@ import { createReportView } from './views/report.js';
     trackJob(res.jobId, {
       onDone: async job => {
         if (job.status === 'succeeded') toast('巡检完成。'); else toast(`巡检${STATUS_LABEL[job.status] || job.status}：${job.error || ''}`, job.status === 'failed' ? 'error' : '');
-        await refreshState();
-        store.set('viewingId', S.latestId);
-        await loadScan(S.latestId);
-        await refreshActions();
-        await refreshTrend();
-        render();
+        try {
+          await refreshState();
+        } catch (e) {
+          toast(`刷新巡检列表失败：${e.message}`, 'error');
+        }
+        try {
+          if (S.latestId) {
+            store.set('viewingId', S.latestId);
+            await loadScan(S.latestId);
+          }
+          await refreshActions();
+          await refreshTrend();
+        } catch (e) {
+          toast(`加载新巡检失败：${e.message}`, 'error');
+        } finally {
+          render();
+        }
       },
     });
   }
@@ -869,12 +908,16 @@ import { createReportView } from './views/report.js';
 
   function showPlan(plan, label) {
     const def = S.actionMap.get(plan.actionId) || {};
+    // 元数据没加载到时，计划自带的风险/类型仍是服务端权威值；再缺就按高风险呈现。
+    const risk = def.risk || plan.risk || 'high';
+    const kind = def.kind || plan.kind || null;
+    const tier = def.tier || plan.tier || null;
     const body = h('div');
-    body.append(h('p', null, plan.summary || def.title || plan.actionId));
+    body.append(h('p', null, plan.summary || def.title || plan.title || plan.actionId));
     body.append(h('div', { class: 'chips' },
-      chip(RISK_LABEL[def.risk] || def.risk || '风险未标注', def.risk === 'high' ? 'high' : def.risk === 'medium' ? 'medium' : 'low'),
-      def.tier ? chip(`${def.tier} 级`, 'outline') : null,
-      def.kind ? chip(def.kind, 'outline') : null,
+      chip(RISK_LABEL[risk] || risk || '风险未标注', risk === 'high' ? 'high' : risk === 'medium' ? 'medium' : 'low'),
+      tier ? chip(`${tier} 级`, 'outline') : null,
+      kind ? chip(kind, 'outline') : null,
       plan.expiresAt ? chip(`计划有效至 ${new Date(plan.expiresAt).toLocaleTimeString('zh-CN', { hour12: false })}`, 'outline') : null));
 
     if (plan.blocked) body.append(callout('danger', '有阻断项没有通过，不能执行。处理后重新生成计划。', I.fail));
@@ -905,7 +948,7 @@ import { createReportView } from './views/report.js';
     ]));
 
     const footer = h('div', { class: 'drawer-foot' });
-    const execBtn = h('button', { class: `btn ${def.risk === 'high' || def.risk === 'medium' ? 'danger' : 'primary'}` }, '执行');
+    const execBtn = h('button', { class: `btn ${risk === 'high' || risk === 'medium' ? 'danger' : 'primary'}` }, '执行');
     const regen = h('button', { class: 'btn' }, '重新生成计划');
     regen.addEventListener('click', () => startAction(plan.actionId, plan.params, label));
     let confirm = null;
@@ -935,16 +978,19 @@ import { createReportView } from './views/report.js';
       execBtn.disabled = true;
       regen.disabled = true;
       cancel.disabled = true;
+      // 请求在途就进入忙碌态：否则用户能在这几百毫秒里关闭抽屉，失去任务进度。
+      drawerBusy = true;
       let res;
       try {
         res = await api(`/api/plans/${plan.planId}/execute`, { method: 'POST', body: { confirmText: confirm ? confirm.input.value : '' } });
       } catch (e) {
+        drawerBusy = false;
         if (confirm) confirm.setError(e.message);
         regen.disabled = false;
         cancel.disabled = false;
+        update();
         return;
       }
-      drawerBusy = true;
       const log = h('pre', { class: 'log' });
       const status = h('div', { class: 'toolbar' }, statusChip('running'), h('span', { class: 'muted small' }, '正在执行，请勿关闭窗口'));
       runArea.textContent = '';
@@ -992,11 +1038,14 @@ import { createReportView } from './views/report.js';
     const area = h('div');
     btn.addEventListener('click', async () => {
       btn.disabled = true;
+      drawerBusy = true;
       let res;
       try { res = await api(`/api/executions/${rec.id || rec.execId}/rollback`, { method: 'POST', body: { confirmText: confirm.input.value } }); } catch (e) {
-        confirm.setError(e.message); return;
+        drawerBusy = false;
+        btn.disabled = false;
+        confirm.setError(e.message);
+        return;
       }
-      drawerBusy = true;
       const log = h('pre', { class: 'log' });
       area.append(h('h4', null, '回滚过程'), log);
       trackJob(res.jobId, {
@@ -1006,6 +1055,7 @@ import { createReportView } from './views/report.js';
           drawerBusy = false;
           const r = job.result || {};
           area.append(h('div', { class: 'toolbar' }, statusChip(job.status), h('span', { class: 'small' }, r.summary || job.error || '')));
+          if (job.status !== 'succeeded') btn.disabled = false;
           await refreshHistory();
           if (S.route === 'history') render();
         },
@@ -1088,7 +1138,7 @@ import { createReportView } from './views/report.js';
     ], items || [], { empty: '这个级别现场没有可自动修复的项目' });
   }
 
-  function runFixJob(payload, area, onFinish) {
+  function runFixJob(payload, area, onFinish, onError) {
     const log = h('pre', { class: 'log' });
     const status = h('div', { class: 'toolbar' }, statusChip('running'), h('span', { class: 'muted small' }, payload.dryRun ? '正在只读复扫并生成计划' : '正在逐项执行、复扫核验，请勿关闭窗口'));
     area.textContent = '';
@@ -1109,6 +1159,7 @@ import { createReportView } from './views/report.js';
       drawerBusy = false;
       status.textContent = '';
       status.append(statusChip('failed'), h('span', { class: 'small' }, e.message));
+      if (onError) onError(e);
     });
   }
 
@@ -1161,6 +1212,10 @@ import { createReportView } from './views/report.js';
           await refreshHistory();
           await refreshTrend();
           render();
+        }, () => {
+          // 请求没建立成功：恢复按钮，用户可直接重试而不用重开抽屉。
+          run.disabled = false;
+          confirm.input.disabled = false;
         });
       });
       area.append(confirm.node, result);
@@ -1271,13 +1326,13 @@ import { createReportView } from './views/report.js';
   // ---------- 渲染 ----------
 
   // 视图实例（Phase 5：web/js/views/*.js）
-  const { viewHealth } = createHealthView({ chip, dat, drawerBusy, empty, fmtNum, fmtTime, h, isLatest, kv, render, requestElevatedReliability, sectionBrief, sectionHead, sectionMeta, table });
+  const { viewHealth } = createHealthView({ chip, dat, isDrawerBusy: () => drawerBusy, empty, fmtNum, fmtTime, h, isLatest, kv, render, requestElevatedReliability, sectionBrief, sectionHead, sectionMeta, table });
   const { viewOverview } = createOverviewView({ I, ROUTES, S, SEV_ORDER, analysis, callout, chip, dat, empty, fmtBytes, fmtDur, fmtNum, fmtPct, freshnessChip, h, icon, render, sec, sectionHead, sectionStatusChip, sevChip, table, totalText, trendPanel });
   const { viewNext } = createNextView({ I, LEDGER_STATUS_LABEL, RISK_LABEL, S, actionButtonLabel, analysis, callout, chip, decideLedger, empty, executionsForScan, executionKey: actionKey, fixPanel, fmtTime, h, initLedger, isLatest, sectionHead, sevChip, showAcceptLedger, startAction });
   const { viewSystem } = createSystemView({ I, callout, dat, fmtBytes, fmtNum, fmtPct, fmtTime, h, kv, meter, render, sectionBrief, sectionHead, sectionMeta, table });
   const { viewDevenv } = createDevenvView({ callout, chip, dat, h, kv, pathText, render, sectionBrief, sectionHead, sectionMeta, table });
-  const { viewAgents } = createAgentsView({ agentStatusChip, chip, dat, drawerBusy, fmtBytes, fmtNum, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table });
-  const { viewProcesses } = createProcessesView({ I, S, TASK_STATE_LABEL, analysis, callout, chip, dat, drawerBusy, fmtBytes, fmtPct, fmtTime, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table });
+  const { viewAgents } = createAgentsView({ agentStatusChip, chip, dat, isDrawerBusy: () => drawerBusy, fmtBytes, fmtNum, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table });
+  const { viewProcesses } = createProcessesView({ I, S, TASK_STATE_LABEL, analysis, callout, chip, dat, isDrawerBusy: () => drawerBusy, fmtBytes, fmtPct, fmtTime, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table });
   const { viewGit } = createGitView({ S, callout, chip, dat, fmtBytes, fmtNum, h, kv, pathText, render, sectionBrief, sectionHead, sectionMeta, table });
   const { viewSpace } = createSpaceView({ FRESHNESS_LABEL, analysis, callout, chip, completenessChip, dat, fmtBytes, fmtNum, fmtTime, freshnessChip, h, itemBytes, kv, measureView, pathText, render, safeHttpUrl, sectionBrief, sectionHead, sectionMeta, table, totalText });
   const { viewHistory } = createHistoryView({ S, api, callout, checkList, chip, clearBaseline, empty, fmtBytes, fmtNum, fmtTime, h, isLatest, kv, render, sectionHead, setBaseline, sevChip, showRollback, startAction, statusChip, table });

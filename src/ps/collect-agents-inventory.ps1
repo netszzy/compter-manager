@@ -75,7 +75,7 @@ $res.commands = @(foreach ($c in @($in.commands)) {
   [pscustomobject]@{ name = $c; paths = @(Get-Command -Name $c -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }) }
 })
 $res.listening = @(foreach ($port in @($in.ports)) {
-  try { $n = @(Get-NetTCPConnection -State Listen -LocalPort ([int]$port) -ErrorAction SilentlyContinue).Count; [pscustomobject]@{ port = [int]$port; listening = ($n -gt 0) } }
+  try { $n = @(Get-NetTCPConnection -State Listen -LocalPort ([int]$port) -ErrorAction Stop).Count; [pscustomobject]@{ port = [int]$port; listening = ($n -gt 0) } }
   catch { [pscustomobject]@{ port = [int]$port; listening = $null; error = $_.Exception.Message } }
 })
 $res | ConvertTo-Json -Depth 6 -Compress

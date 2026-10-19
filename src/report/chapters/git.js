@@ -65,13 +65,18 @@ function chGit(scan, a) {
   if (!linked.length) out.push(isNum(sum.linkedWorktrees) && sum.linkedWorktrees > 0
     ? `汇总记录 ${fmtInt(sum.linkedWorktrees)} 个附加 Worktree，但明细未列出。` : '本次没有发现附加 Worktree。', '');
   else {
-    const allDirty = linked.every(r => r.dirty);
-    out.push(`共 ${linked.length} 个附加 Worktree${allDirty ? '，**全部有改动，全部保留**' : ''}：`, '');
+    const allDirty = linked.every(r => r.dirty === true);
+    const dirtyUnknown = linked.filter(r => r.dirty == null).length;
+    out.push(`共 ${linked.length} 个附加 Worktree${allDirty ? '，**全部有改动，全部保留**' : dirtyUnknown ? `，其中 ${dirtyUnknown} 个改动状态未知（按有改动保留）` : ''}：`, '');
     out.push(...table(['路径', '已跟踪改动', '未跟踪条目', '实际占用 MiB', 'HEAD'], linked.map(r => [
       code(r.path), fmtInt(r.trackedChanges), fmtInt(r.untrackedEntries), mib(r.allocatedBytes), r.detached ? 'detached' : (r.branch || '未知'),
     ]), [1, 2, 3]), '');
-    const bytes = linked.reduce((s, r) => s + (isNum(r.allocatedBytes) ? r.allocatedBytes : 0), 0);
-    out.push(`合计仅约 **${fmtMiB(bytes)}**。`, '');
+    const known = linked.filter(r => isNum(r.allocatedBytes));
+    const unknownN = linked.length - known.length;
+    const bytes = known.reduce((s, r) => s + r.allocatedBytes, 0);
+    out.push(known.length
+      ? `合计${unknownN ? '至少' : '仅约'} **${fmtMiB(bytes)}**${unknownN ? `（另有 ${unknownN} 个未测到大小）` : ''}。`
+      : '附加 Worktree 的实际占用未知（全部未测到）；不能据此认为它们很小。', '');
     const wts = repos.flatMap(r => objs(r.worktrees));
     const prunable = wts.filter(w => w.prunable).length;
     const gone = wts.filter(w => w.exists === false).length;

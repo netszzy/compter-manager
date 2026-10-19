@@ -24,8 +24,13 @@ const args = process.argv.slice(2);
 const argVal = name => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
 const config = U.loadConfig();
 const PORT = Number(argVal('--port') || config.app.port);
+if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
+  process.stderr.write(`端口无效：${argVal('--port') || config.app.port}（应为 1–65535 的整数）\n`);
+  process.exit(2);
+}
 const AUTO_EXIT = args.includes('--auto-exit');
-const IDLE_MS = (config.app.idleExitSeconds || 150) * 1000;
+const idleSec = Number(config.app.idleExitSeconds == null ? 150 : config.app.idleExitSeconds);
+const IDLE_MS = (Number.isFinite(idleSec) && idleSec > 0 ? idleSec : 150) * 1000;
 const TOKEN = U.randomId(24);
 const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
 const ALLOWED_ORIGINS = new Set([...ALLOWED_HOSTS].map(h => `http://${h}`));
@@ -48,7 +53,8 @@ const server = http.createServer(async (req, res) => {
     if (!ALLOWED_HOSTS.has(host)) return fail(res, 403, 'host not allowed');
     const url = new URL(req.url, `http://${host}`);
 
-    if (url.pathname === '/api/ping') {
+    // 只有 GET 免 token；其他方法不能借 ping 绕过鉴权或续期空闲计时。
+    if (req.method === 'GET' && url.pathname === '/api/ping') {
       // 启动脚本复用本服务前会 ping，顺便续期，避免刚复用就空闲退出
       touchHeartbeat();
       return ok(res, { app: APP_ID, version: U.TOOL_VERSION });

@@ -3,15 +3,16 @@
 const { def } = require('../registry');
 const { badParams, cacheDef, guard, resolveNpm, resolvePython, resolveTool } = require('../_shared');
 def(cacheDef({
-  id: 'cache.npm-clean', title: '清理 npm 内容缓存', suggestion: 'cache-a', phrase: '清理 npm 内容缓存',
-  targetIdOf: () => 'npm-cache', partId: 'npm-cacache', toolId: 'npm', toolName: 'npm', busyKind: 'npm', strict: true,
-  summaryVerb: '执行 npm cache clean --force，删除',
+  id: 'cache.npm-clean', title: '清理 npm 缓存', suggestion: 'cache-a', phrase: '清理 npm 缓存',
+  targetIdOf: () => 'npm-cache', toolId: 'npm', toolName: 'npm', busyKind: 'npm', strict: true,
+  // npm 11 的 `cache clean --force` 删除的是整个 cache 根（含 _npx），计划与保留项必须如实覆盖这个范围。
+  summaryVerb: '执行 npm cache clean --force，删除整个 npm 缓存目录（含 _cacache 与 _npx）',
   resolveExe: resolveNpm,
   dirQuery: ['config', 'get', 'cache'],
   command: exe => ({ display: 'npm cache clean --force', file: exe, args: ['cache', 'clean', '--force'] }),
   versionArgs: ['--version'],
-  keep: () => ['npx 缓存 _npx 不在本次范围', 'npm 全局包与各项目 node_modules 不受影响'],
-  impact: () => ['之后首次安装依赖需要重新下载'],
+  keep: () => ['npm 全局包与各项目 node_modules 不受影响', '_npx 中的临时环境会一并清空，之后首次 npx 运行需要重新下载'],
+  impact: () => ['之后首次安装依赖或运行 npx 需要重新下载'],
 }));
 def(cacheDef({
   id: 'cache.pip-purge', title: '清理 pip 缓存', suggestion: 'cache-a', phrase: '清理 pip 缓存',

@@ -7,8 +7,10 @@ function killTree(pid) {
   return new Promise(resolve => {
     if (!pid) return resolve();
     const k = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    k.on('error', () => resolve());
-    k.on('close', () => resolve());
+    // taskkill 也可能卡住（目标处于不可中断等待）；给它一个上限，避免调用方永远挂着。
+    const timer = setTimeout(() => { try { k.kill(); } catch { /* ignore */ } resolve(); }, 5000);
+    k.on('error', () => { clearTimeout(timer); resolve(); });
+    k.on('close', () => { clearTimeout(timer); resolve(); });
   });
 }
 
@@ -51,17 +53,26 @@ function run(file, args = [], opts = {}) {
       return resolve({ code: -1, stdout: '', stderr: '', error: e.message, timedOut: false, truncated: false, ms: 0 });
     }
     const out = [], err = [];
-    let outLen = 0, errLen = 0, truncated = false, timedOut = false, done = false;
+    let outLen = 0, errLen = 0, truncated = false, timedOut = false, done = false, hardTimer = null;
     child.stdout.on('data', d => { if (outLen < maxBytes) { out.push(d); outLen += d.length; } else truncated = true; });
     child.stderr.on('data', d => { if (errLen < maxBytes) { err.push(d); errLen += d.length; } else truncated = true; });
     if (input != null) { child.stdin.on('error', () => {}); child.stdin.end(input); }
-    const timer = setTimeout(() => { timedOut = true; killTree(child.pid); }, timeoutMs);
-    const onAbort = () => { timedOut = true; killTree(child.pid); };
+    const stop = () => {
+      if (timedOut) return;
+      timedOut = true;
+      Promise.resolve(killTree(child.pid)).then(() => {
+        // 杀进程树失败/子进程处于不可中断等待时，close 可能永远不来；到点后按超时收尾，避免调用方永久挂起。
+        if (!done) hardTimer = setTimeout(() => finish(-1, `timeout/aborted; process did not exit after kill (${Date.now() - started} ms)`), 5000);
+      });
+    };
+    const timer = setTimeout(stop, timeoutMs);
+    const onAbort = () => stop();
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
     const finish = (code, error) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      if (hardTimer) clearTimeout(hardTimer);
       if (signal) signal.removeEventListener('abort', onAbort);
       resolve({
         code: timedOut ? -1 : code,

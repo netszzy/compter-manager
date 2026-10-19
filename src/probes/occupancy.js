@@ -41,8 +41,11 @@ async function findLockers(files, opts = {}) {
   const lockers = (Array.isArray(r.data.lockers) ? r.data.lockers : [])
     .filter(l => l && Number.isInteger(l.pid))
     .map(l => ({ pid: l.pid, name: l.name || null }));
-  // 抽样只查了优先级最高的 500 个文件：结论对未检查的部分不成立，conclusive 标给调用方按「未定」处理。
-  return { ok: true, conclusive: !pick.sampled, lockers, checked: r.data.checked || pick.files.length, total: pick.total, sampled: pick.sampled, note, error: null };
+  // checked 是 PowerShell 实际检查的文件数（Test-Path -Leaf 会过滤掉消失/非文件项）。
+  // 不能把 0 回落成文件总数：那会伪造成「全部检查过、没有占用」。
+  const checked = Number.isInteger(r.data.checked) ? r.data.checked : 0;
+  const conclusive = !pick.sampled && checked === pick.total;
+  return { ok: true, conclusive, lockers, checked, total: pick.total, sampled: pick.sampled, note: conclusive ? note : [note, `实际检查 ${checked}/${pick.total} 个文件`].filter(Boolean).join('；'), error: null };
 }
 
 // ---------- 可执行路径位于目录内的进程 ----------
