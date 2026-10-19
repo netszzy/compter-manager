@@ -762,7 +762,7 @@ test('devenv.run：打桩 runner 与夹具目录，WSL 只用 --list --verbose',
   const data = await devenv.run(ctx);
   const tool = id => data.tools.find(x => x.id === id);
 
-  assert.deepEqual(data.tools.map(x => x.id), ['git', 'node', 'python', 'npm', 'pnpm', 'uv', 'corepack', 'winget', 'scoop', 'choco', 'wsl', 'docker']);
+  assert.deepEqual(data.tools.map(x => x.id), ['git', 'go', 'node', 'python', 'npm', 'pnpm', 'uv', 'corepack', 'winget', 'scoop', 'choco', 'wsl', 'docker']);
   assert.equal(tool('git').version, '2.55.0.windows.5');
   assert.equal(tool('node').version, '24.20.0');
   assert.equal(tool('python').version, '3.11.9');

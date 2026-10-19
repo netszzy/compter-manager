@@ -33,6 +33,7 @@ const RULES = [
   F({ id: 'pnpm-store', section: 'Developer', label: 'pnpm 内容存储', root: 'LocalAppData', pattern: 'pnpm\\store', owner: 'pnpm', safety: 'ReviewOnly', blockingProcesses: ['node', 'pnpm'] }),
   F({ id: 'pip-cache', section: 'Developer', label: 'pip 缓存', root: 'LocalAppData', pattern: 'pip\\Cache', owner: 'pip' }),
   F({ id: 'uv-cache', section: 'Developer', label: 'uv 缓存', root: 'LocalAppData', pattern: 'uv\\cache', owner: 'uv' }),
+  F({ id: 'go-build', section: 'Developer', label: 'Go 构建缓存', root: 'LocalAppData', pattern: 'go-build', owner: 'Go', blockingProcesses: ['go'], safety: 'ReviewOnly', trim: 'GoBuild' }),
   F({ id: 'nuget-http-cache', section: 'Developer', label: 'NuGet HTTP 插件缓存', root: 'LocalAppData', pattern: 'NuGet\\Http Plugins', owner: 'NuGet' }),
   F({ id: 'vscode-cache', section: 'Developer', label: 'VS Code 缓存', root: 'RoamingAppData', pattern: 'Code\\Cache', owner: 'VS Code', blockingProcesses: ['Code'] }),
   F({ id: 'jetbrains-log', section: 'Logs', label: 'JetBrains IDE 日志', root: 'LocalAppData', pattern: 'JetBrains\\*\\log', owner: 'JetBrains IDE', filePatterns: ['*.log'], minAgeDays: 7 }),

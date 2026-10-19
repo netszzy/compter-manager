@@ -133,13 +133,37 @@ async function runScan({ phases, onEvent = () => {}, signal, incremental = true,
   scan.durationMs = Date.now() - started.getTime();
 
   if (persist && !emptySelection) {
+    let governance = null;
+    let diff = null;
+    // 台账只更新「完成且未取消、分析成功」的持久化巡检；写失败不影响 scan.json/报告/历史。
+    if (!scan.aborted && scan.analysis && !scan.analysis.error) {
+      try {
+        const g = await require('./ledgerStore').applyScan(scan, config);
+        if (g) onEvent({ type: 'log', phase: 'ledger', message: `台账已更新：新增 ${g.added}、解决 ${g.resolved}、重新出现 ${g.reopened}` });
+        governance = await require('./ledgerStore').view(scan, config);
+      } catch (e) {
+        onEvent({ type: 'log', phase: 'ledger', message: `台账更新失败：${e.message}` });
+      }
+    }
     const dir = path.join(U.DIRS.runs, scan.id);
     await U.writeJsonAtomic(path.join(dir, 'scan.json'), scan);
     await U.writeJsonAtomic(path.join(dir, 'summary.json'), summarize(scan));
+    if (!scan.aborted) {
+      try {
+        diff = require('./governance/diff').diffScans(previous, scan);
+        await U.writeJsonAtomic(path.join(dir, 'diff.json'), diff);
+      } catch (e) {
+        onEvent({ type: 'log', phase: 'diff', message: `巡检差异生成失败：${e.message}` });
+      }
+    }
     try {
       const report = require('./report');
-      await fsp.writeFile(path.join(dir, 'report.md'), report.renderMarkdown(scan, config), 'utf8');
+      const baseline = await require('./baselineStore').load().catch(() => null);
+      const ctx = { governance, diff, baseline };
+      await fsp.writeFile(path.join(dir, 'report.md'), report.renderSummary(scan, config, ctx), 'utf8');
+      await fsp.writeFile(path.join(dir, 'evidence.md'), report.renderEvidence(scan, config), 'utf8');
       await fsp.writeFile(path.join(dir, 'handoff.md'), report.renderHandoff(scan, config), 'utf8');
+      await fsp.writeFile(path.join(dir, 'handoff.json'), JSON.stringify(report.renderHandoffJson(scan, config, ctx), null, 2) + '\n', 'utf8');
     } catch (e) {
       onEvent({ type: 'log', phase: 'report', message: `报告生成失败：${e.message}` });
     }

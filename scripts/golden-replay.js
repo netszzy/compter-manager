@@ -131,8 +131,10 @@ async function replay(tag) {
     await emit(dir, 'analysis.json', () => (analysis = analyze(raw, config, tail)));
     const scan = await load();
     scan.analysis = analysis;
-    await emit(dir, 'report.md', () => report.renderMarkdown(scan, config));
+    await emit(dir, 'report.md', () => report.renderSummary(scan, config));
+    await emit(dir, 'evidence.md', () => report.renderEvidence(scan, config));
     await emit(dir, 'handoff.md', () => report.renderHandoff(scan, config));
+    await emit(dir, 'handoff.json', () => report.renderHandoffJson(scan, config));
     await emit(dir, 'protect-list.md', () => render.renderProtectList(scan, config, at));
     await emit(dir, 'actions.json', () => actions.listActions(scan, config));
     for (const level of ['safe', 'standard']) {

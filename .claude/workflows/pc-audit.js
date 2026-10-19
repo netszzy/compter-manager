@@ -62,8 +62,9 @@ ${l.prompt}
 phase('Report')
 const report = await agent(`${READONLY}
 
-用 Bash 运行 \`node src/cli.js summary ${scan.scanId}\` 与 \`node src/cli.js handoff ${scan.scanId}\` 读取分析摘要和交接说明。结合下面三个视角的复核结果，用简体中文写一份聊天里直接交付的巡检报告：
+用 Bash 运行 \`node src/cli.js summary ${scan.scanId}\`、\`node src/cli.js ledger list --scan ${scan.scanId} --json\`、\`node src/cli.js diff --to ${scan.scanId} --json\` 与 \`node src/cli.js handoff ${scan.scanId}\` 读取分析摘要、台账状态、与上次的差异和交接说明。结合下面三个视角的复核结果，用简体中文写一份聊天里直接交付的巡检报告：
 - 先结论后细节，开头写清「本轮没有安装、卸载、删除、停止进程、修改系统设置或改变 Git 状态」。
+- 区分「本次新增/需复核」与「已知/已接受」；对已接受项只复述状态，不重新当成新问题；巡检差异里 `notMeasured` 的区块不能写成「已消失」。
 - 被复核推翻（refuted）的发现要明确更正；uncertain 的标「未验证」并给补验方法。
 - 下一步按 A/B/C/D 给出，并提醒：变更请在「多 Agent 巡检台」窗口（${ROOT}/start.bat）里生成计划、逐字确认后执行。
 - 末尾附交接说明原文。

@@ -25,6 +25,11 @@ export const FIX_ITEM_STATUS_LABEL = Object.freeze({
 });
 export const FIX_LEVEL_TITLE = Object.freeze({ off: '关闭', safe: '安全', standard: '标准', manual: '逐项确认' });
 
+// 治理台账（Finding 生命周期）。new 只表示「本次巡检首次出现」，下一次仍存在时自动转 known。
+export const LEDGER_STATUS_LABEL = Object.freeze({
+  new: '新发现', known: '已知', planned: '计划处理', accepted: '已接受', resolved: '已解决', reopened: '重新出现',
+});
+
 // 计划任务状态：Windows 枚举名原样采集，展示时译成中文；未知值原样保留
 export const TASK_STATE_LABEL = Object.freeze({ Disabled: '已禁用', Ready: '就绪', Running: '运行中', Queued: '排队' });
 export function taskStateLabel(state) {

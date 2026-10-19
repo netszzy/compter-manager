@@ -108,6 +108,54 @@ function confirm({ name, pid, force }) {
   return `${force ? '强制结束进程' : '结束进程'} ${String(name || '未知进程')} (${Number(pid)})`;
 }
 
+const enabledText = v => v === true ? '已启用' : v === false ? '已禁用' : '启用状态未知';
+
+/** 只使用巡检已有证据解释「为什么在这里」；不读取命令行，也不新增采集。 */
+function explain(scan, proc) {
+  if (!proc) return ['巡检没有这个进程的明细，无法解释来源。'];
+  const d = H.sec(scan, 'processes');
+  const top = H.arr(d && d.top);
+  const groups = H.arr(d && d.groups);
+  const name = procName(proc.name);
+  const pid = Number(proc.pid);
+  const parent = top.find(p => Number(p.pid) === Number(proc.ppid));
+  const group = groups.find(g => g.id === proc.group);
+  const lines = [
+    parent ? `父进程：${parent.name}（PID ${parent.pid}）` : `父进程：PID ${proc.ppid || '未知'} 不在巡检前 25 个进程明细中`,
+    group ? `进程组：${group.name}（${group.processCount} 个进程）` : '进程组：未归入已知组',
+  ];
+  const startup = (d && d.startup) || {};
+  const hits = [];
+  const matchText = (hay, label) => {
+    const text = String(hay || '').toLowerCase();
+    if (!text || !name) return;
+    if (!text.includes(name)) return;
+    hits.push(`${label}：${text.length > 160 ? `${text.slice(0, 160)}…` : text}`);
+  };
+  for (const [key, label] of [
+    ['startupFolder', '启动文件夹'], ['runKeys', 'Run 键'], ['runOnce', 'RunOnce'], ['policyRun', '策略 Run'],
+    ['winlogon', 'Winlogon'], ['packagedTasks', '打包启动任务'],
+  ]) {
+    for (const item of H.arr(startup[key])) {
+      matchText(`${item.name || ''} ${item.command || ''} ${item.target || ''} ${item.actions || ''} ${item.path || ''} ${item.displayName || ''}`,
+        `${label}（${enabledText(item.enabled)}）`);
+    }
+  }
+  for (const item of H.arr(startup.scheduledTasks)) {
+    matchText(`${item.name || ''} ${item.actions || ''} ${item.path || ''}`, `计划任务（${item.state || '状态未知'}）`);
+  }
+  for (const item of H.arr(startup.services)) {
+    const hay = `${item.name || ''} ${item.displayName || ''}`.toLowerCase();
+    if (name && hay.includes(name)) hits.push(`服务：${item.name || item.displayName || '未知'}（${item.status || '状态未知'}，${item.startType || '启动类型未知'}）`);
+  }
+  if (hits.length) lines.push(...[...new Set(hits)].slice(0, 6));
+  else lines.push('启动来源：未在启动项、计划任务或服务中匹配到（可能由父进程、桌面会话或安装器拉起）');
+  const hit = H.arr(d && d.protectedHits).find(h => h && String(h.name || '').toLowerCase() === String(proc.name || '').toLowerCase());
+  if (hit) lines.push(`保护：命中勿动清单（${hit.reason || hit.kind || '受保护项'}）`);
+  lines.push('说明：只使用巡检已有证据；未读取命令行。');
+  return lines;
+}
+
 const inspectScript = pid => psFill('action-process-inspect', { PID: Number(pid) });
 
 /** 只读查询一个进程的当前身份；用于计划/执行前核对 PID 复用。 */
@@ -131,6 +179,6 @@ async function end(env, { pid, createdAt, force }) {
 }
 
 module.exports = {
-  SYSTEM_NAMES, systemDirs, allowedRoots, eligibility, candidates, confirm, inspect, end,
+  SYSTEM_NAMES, systemDirs, allowedRoots, eligibility, candidates, confirm, explain, inspect, end,
   _inspectScript: inspectScript, _endScript: endScript,
 };

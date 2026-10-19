@@ -104,7 +104,16 @@ function chSpace(scan, a) {
     out.push(`Codex 独立 CLI 在 ${code(cs.root)} 下保留了 ${vs.length} 个版本目录，current 指向 ${code(cs.current)}。${old.length ? `${oldText}。这是待审候选，不是当前授权的删除清单；各版本目录独立测量，假定版本间没有硬链接（有共享时合计会虚高）。` : '没有超出保留数量的旧版本。'}`, '');
   }
 
-  out.push('### 6. 收益分层', '');
+  const dol = sp.deliveryOptimization;
+  out.push('### 6. 传递优化文件（只读）', '');
+  if (!dol) out.push('本次没有采集传递优化文件（旧巡检或空间区块未执行）。', '');
+  else if (!dol.ok) out.push(`传递优化文件大小未知（${mdText(dol.error || '查询失败')}）；这不是 0。本工具不提供删除入口。`, '');
+  else {
+    const pinned = objs(dol.files).filter(f => f.isPinned).length;
+    out.push(`已只读枚举 ${fmtInt(dol.count)} 个文件，FileSize 合计 ${dol.totalBytes == null ? '未知' : `${fmtGiB(dol.totalBytes)} GiB`}${pinned ? `，其中 ${pinned} 个固定保留` : ''}。只查 **MSFT_DeliveryOptimizationFile** 的元数据，不删除、不改服务状态；**5.0 不提供删除动作**。`, '');
+  }
+
+  out.push('### 7. 收益分层', '');
   if (!a) out.push('分析层本次不可用，无法给出收益分层。', '');
   else {
     const [A, B] = objs(a.cleanup.tiers);

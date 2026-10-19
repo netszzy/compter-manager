@@ -59,6 +59,47 @@ export function createOverviewView(ctx) {
         route ? h('a', { class: 'small', href: `#/${route.id}` }, route.title) : h('span'));
     };
     if (a) {
+      const d = S.diff;
+      if (d && d.from) {
+        const chips = h('div', { class: 'chips' },
+          chip(`新增 ${d.findings.added.length}`, 'accent'),
+          d.findings.removed.length ? chip(`消失 ${d.findings.removed.length}`, 'ok') : null,
+          d.findings.changed.length ? chip(`变化 ${d.findings.changed.length}`, 'medium') : null,
+          d.findings.notMeasured.length ? chip(`未判定 ${d.findings.notMeasured.length}`, 'outline') : null);
+        const rows = [];
+        for (const v of d.metrics.volumes || []) {
+          if (v.delta == null || v.delta === 0) continue;
+          rows.push({ label: `${v.letter} 可用空间`, delta: v.delta, text: `${v.delta > 0 ? '+' : '-'}${fmtBytes(Math.abs(v.delta))}`, worse: v.delta < 0 });
+        }
+        if (d.metrics.git && d.metrics.git.comparable && d.metrics.git.dirtyRepos.delta) {
+          const delta = d.metrics.git.dirtyRepos.delta;
+          rows.push({ label: '有未提交工作的仓库', delta, text: `${delta > 0 ? '+' : ''}${fmtNum(delta)}`, worse: delta > 0 });
+        }
+        for (const tier of ['A', 'B']) {
+          const x = d.metrics.cleanup && d.metrics.cleanup[tier];
+          if (!x || x.delta == null || x.delta === 0) continue;
+          rows.push({ label: `${tier} 级清理候选`, delta: x.delta, text: `${x.delta > 0 ? '+' : '-'}${fmtBytes(Math.abs(x.delta))}`, worse: x.delta > 0 });
+        }
+        main.append(h('div', { class: 'section' },
+          sectionHead('自上次相比', `${d.from} → ${d.to}`), chips,
+          rows.length ? table([
+            { key: 'label', label: '指标' },
+            { key: 'text', label: '变化', num: true },
+          ], rows.map(r => ({ ...r, text: chip(r.text, r.worse ? 'medium' : 'ok') }))) : h('p', { class: 'muted small' }, '关键指标没有变化。'),
+          (d.limits || []).length ? h('details', null, h('summary', { class: 'small muted' }, `口径限制 ${d.limits.length} 条`),
+            h('ul', { class: 'small sub' }, d.limits.map(x => h('li', null, x)))) : null));
+      }
+      const ledger = S.ledger && S.ledger.summary;
+      if (ledger) {
+        const chips = h('div', { class: 'chips' },
+          chip(`新发现 ${ledger.counts.new}`, 'accent'),
+          ledger.needsReview ? chip(`需复核 ${ledger.needsReview}`, 'high') : null,
+          ledger.counts.planned ? chip(`计划处理 ${ledger.counts.planned}`, 'medium') : null,
+          ledger.counts.known ? chip(`已知 ${ledger.counts.known}`, 'outline') : null,
+          ledger.acceptedHigh ? chip(`已接受高风险 ${ledger.acceptedHigh}（复核 ${ledger.acceptedHighReviewAt || '未设置'}）`, 'high') : null,
+          ledger.counts.resolved ? chip(`已解决 ${ledger.counts.resolved}`, 'ok') : null);
+        main.append(h('div', { class: 'section' }, sectionHead('治理台账', h('a', { class: 'small', href: '#/next' }, '去治理')), chips));
+      }
       const rec = (a.suggestions || []).filter(s => s.recommended);
       const doList = h('ul', { class: 'brief' });
       for (const s of rec) {

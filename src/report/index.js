@@ -10,6 +10,8 @@ const { chTools } = require('./chapters/tools.js');
 const { chRisk } = require('./chapters/risk.js');
 const { chEvidence } = require('./chapters/evidence.js');
 const { renderHandoff } = require('./handoff.js');
+const { renderSummary } = require('./summary.js');
+const { renderHandoffJson } = require('./handoff-json.js');
 
 // 报告层：把一次巡检渲染成中文 Markdown 报告与交接说明，结构对齐 docs/history/source-report-2026-10-15.md。
 // 纯函数：只读 scan（与可选 config）；任一区块缺失写「本次未采集」，任何一章出错只影响该章，不抛异常。
@@ -34,5 +36,5 @@ function renderMarkdown(scan, config) {
   return parts.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
 }
 
-module.exports = { renderMarkdown, renderHandoff, CHAPTERS, mdText };
+module.exports = { renderMarkdown, renderEvidence: renderMarkdown, renderSummary, renderHandoff, renderHandoffJson, CHAPTERS, mdText };
 

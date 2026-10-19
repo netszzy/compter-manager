@@ -15,6 +15,7 @@ const DIRS = {
   logs: path.join(DATA_DIR, 'logs'),
   actions: path.join(DATA_DIR, 'logs', 'actions'),
   reports: path.join(DATA_DIR, 'reports'),
+  state: path.join(DATA_DIR, 'state'),
   web: path.join(ROOT, 'web'),
   tmp: path.join(DATA_DIR, '.tmp'),
 };
@@ -24,7 +25,7 @@ const TOOL_VERSION = require('../../package.json').version;
 
 // 20 个顶层键的类型表。新增键必须同时登记在这里，否则会被当作拼错的键警告出来。
 const TOP_LEVEL = {
-  app: 'object', thresholds: 'object', autoFix: 'object', spaceDefaults: 'object',
+  app: 'object', thresholds: 'object', autoFix: 'object', ledger: 'object', spaceDefaults: 'object',
   codexStandalone: 'object', ai: 'object', buildScan: 'object', entryPolicy: 'object',
   cliAgents: 'array', extraCommands: 'array', desktopApps: 'array', managementTools: 'array',
   processGroups: 'array', projectRoots: 'array', discoverySkipDirs: 'array', spaceTargets: 'array',
@@ -55,6 +56,19 @@ function configIssues(cfg) {
   }
   if (isObj(cfg.thresholds)) {
     for (const [k, v] of Object.entries(cfg.thresholds)) if (typeof v !== 'number' || !Number.isFinite(v)) issues.push(`thresholds.${k} 应为数字（当前 ${typeOf(v)}）`);
+  }
+  if (isObj(cfg.ledger)) {
+    if (cfg.ledger.enabled != null && typeof cfg.ledger.enabled !== 'boolean') issues.push('ledger.enabled 应为布尔值');
+    if (cfg.ledger.maxPathsSample != null && !(Number.isInteger(cfg.ledger.maxPathsSample) && cfg.ledger.maxPathsSample > 0)) {
+      issues.push('ledger.maxPathsSample 应为正整数');
+    }
+    if (cfg.ledger.acceptedReviewDays != null) {
+      if (!isObj(cfg.ledger.acceptedReviewDays)) issues.push('ledger.acceptedReviewDays 应为对象');
+      else for (const [sev, days] of Object.entries(cfg.ledger.acceptedReviewDays)) {
+        if (!['high', 'medium', 'low', 'info'].includes(sev)) issues.push(`ledger.acceptedReviewDays 含未知严重度 ${sev}`);
+        else if (!(Number.isInteger(days) && days > 0)) issues.push(`ledger.acceptedReviewDays.${sev} 应为正整数`);
+      }
+    }
   }
   if (isObj(cfg.spaceDefaults)) {
     for (const k of ['concurrency', 'timeBudgetSec']) {

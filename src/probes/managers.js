@@ -12,6 +12,7 @@ const BUSY_RULES = {
   pnpm: "($n -eq 'pnpm.exe') -or ($n -eq 'node.exe' -and $c -match '[\\\\/]pnpm[\\\\/](bin[\\\\/])?pnpm\\.(c|m)?js')",
   pip: "($n -match '^pip[0-9.]*\\.exe$') -or ($n -match '^(python|pythonw|py)[0-9.]*\\.exe$' -and $c -match '-m\\s+pip\\b|[\\\\/]pip[0-9.]*(\\.exe)?[\"\\s]|[\\\\/]pip[\\\\/]__main__')",
   uv: "($n -eq 'uv.exe' -or $n -eq 'uvx.exe' -or $n -eq 'uvw.exe')",
+  go: "($n -eq 'go.exe')",
   winget: "($n -eq 'winget.exe' -or $n -eq 'appinstallercli.exe')",
   msiexec: "($n -eq 'consent.exe') -or ($n -eq 'msiexec.exe' -and -not ($c -match '(?i)msiexec(\\.exe)?\"?\\s+/v\\s*$'))",
 };
@@ -21,7 +22,7 @@ function busyScript(kind) {
 }
 
 /**
- * @param {'npm'|'pip'|'uv'|'pnpm'|'winget'|'msiexec'} kind
+ * @param {'npm'|'pip'|'uv'|'pnpm'|'go'|'winget'|'msiexec'} kind
  * @returns {Promise<{busy:boolean|null, pids:number[], procs:{pid:number,name:string}[], error:string|null}>}
  *   busy=null 表示查询失败（调用方应按「无法确认」处理）。
  */

@@ -63,6 +63,7 @@ function body(b) {
     backup: b.backup || '无需备份（不修改文件）',
     rollback: b.rollback || '无需回滚',
     prechecks: b.prechecks || [],
+    ...(Array.isArray(b.explanation) && b.explanation.length ? { explanation: b.explanation } : {}),
     ...(b.facts ? { facts: b.facts } : {}),
   };
 }
@@ -240,11 +241,26 @@ function urlWhitelist(config) {
 
 const reportPath = (env, name) => path.join(env.dirs.reports, name);
 
-function renderReportPair(scan) {
+async function renderReportPair(scan, env = {}) {
   try {
     const rep = require('../report');
+    if (typeof rep.renderSummary === 'function' && typeof rep.renderEvidence === 'function' && typeof rep.renderHandoffJson === 'function') {
+      const config = env.config || U.loadConfig();
+      let governance = null;
+      try { governance = await require('../ledgerStore').view(scan, config); } catch { /* 摘要仍可生成 */ }
+      const diff = await U.readJson(path.join(U.DIRS.runs, scan.id, 'diff.json'), null);
+      const baseline = await require('../baselineStore').load().catch(() => null);
+      const ctx = { governance, diff, baseline };
+      return {
+        report: rep.renderSummary(scan, config, ctx),
+        evidence: rep.renderEvidence(scan, config),
+        handoff: rep.renderHandoff(scan, config),
+        handoffJson: JSON.stringify(rep.renderHandoffJson(scan, config, ctx), null, 2) + '\n',
+        source: 'src/report/index.js',
+      };
+    }
     if (typeof rep.renderMarkdown === 'function' && typeof rep.renderHandoff === 'function') {
-      return { report: rep.renderMarkdown(scan), handoff: rep.renderHandoff(scan), source: 'src/report/index.js' };
+      return { report: rep.renderMarkdown(scan), evidence: rep.renderMarkdown(scan), handoff: rep.renderHandoff(scan), handoffJson: null, source: 'src/report/index.js' };
     }
   } catch { /* 报告模块尚不可用时退回巡检目录里已生成的文件 */ }
   return null;
@@ -658,6 +674,7 @@ function processEndDef(force) {
         backup: '不做备份：进程结束不是文件操作，无法复制未保存的内存状态',
         rollback: '不可回滚（进程不会自动重启）；需要时由你手动重新启动',
         prechecks: pre,
+        explanation: P.explain(env.scan, scanProc),
         facts: { pid: params.pid, name: params.name, createdAt: params.createdAt, force, exe },
       });
     },

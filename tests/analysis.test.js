@@ -242,13 +242,14 @@ test('下一步建议：顺序、推荐与动作参数与源报告一致', () =>
   assert.deepEqual(acts(a, 'cache-a').map(x => x[0]), ['cache.npm-clean', 'cache.pip-purge']);
   assert.deepEqual(acts(a, 'cache-b'), [
     ...s.sections.space.data.buildDirs.map(b => ['build.quarantine', { path: b.path }]),
-    ['codex.quarantine-old', {}], ['cache.uv-prune', {}], ['cache.pnpm-prune', { store: 'c' }], ['cache.pnpm-prune', { store: 'e' }],
+    ['codex.quarantine-old', {}], ['cache.uv-prune', {}], ['cache.go-clean', {}], ['cache.pnpm-prune', { store: 'c' }], ['cache.pnpm-prune', { store: 'e' }],
   ]);
   // WizTree 未装 -> 安装；Process Explorer 已装 -> 直接打开
   assert.deepEqual(acts(a, 'tools').map(x => x[0]), ['tools.install-wiztree', 'launch.procexp']);
   const paneUrl = config.managementTools.find(t => t.id === 'pane').release;
   assert.deepEqual(acts(a, 'pane'), [['pane.trial-checklist', {}], ['open.url', { url: paneUrl }]]);
-  assert.ok(a.suggestions.every(x => x.actions.every(y => y.available === true)), '样例里所有目标都存在，动作都应可用');
+  // 样例采集于 5.0 之前，没有 Go 构建缓存目标；新增动作按「未发现缓存」显示不可用，其余目标都应可用。
+  assert.ok(a.suggestions.every(x => x.actions.every(y => y.available === true || y.actionId === 'cache.go-clean')), '除新增 Go 缓存外，样例里所有目标都存在，动作都应可用');
   assert.equal(a.headline, '先复用你已经拥有的管理工具，修正失效入口、保护未提交工作；不要先做全局清理，也不必立即安装 Pane。');
   assert.ok(a.conclusions.length >= 3 && a.conclusions.length <= 6);
   assert.match(a.conclusions[0], /^没有紧迫的磁盘空间压力。C 盘剩余约 1,351 GiB/);

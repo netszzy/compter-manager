@@ -10,18 +10,19 @@ def({
   available: () => OK,
   async plan(env, params) {
     const scan = await env.loadScan(params.scanId);
-    const pair = scan ? renderReportPair(scan) : null;
+    const pair = scan ? await renderReportPair(scan, env) : null;
     const fallback = !pair && scan ? await readRunFile(params.scanId, 'report.md') : null;
-    const files = [reportPath(env, `${params.scanId}-report.md`), reportPath(env, `${params.scanId}-handoff.md`)];
+    const files = [reportPath(env, `${params.scanId}-report.md`), reportPath(env, `${params.scanId}-evidence.md`),
+      reportPath(env, `${params.scanId}-handoff.md`), reportPath(env, `${params.scanId}-handoff.json`)];
     return body({
-      summary: `把巡检 ${params.scanId} 的报告与交接说明写到 reports/`,
-      targets: [target('报告', files[0]), target('交接说明', files[1])],
-      commands: [fsCmd(`写入 ${files[0]}`), fsCmd(`写入 ${files[1]}`)],
+      summary: `把巡检 ${params.scanId} 的摘要、证据、交接说明与交接 JSON 写到 reports/`,
+      targets: [target('报告摘要', files[0]), target('证据附录', files[1]), target('交接说明', files[2]), target('交接 JSON', files[3])],
+      commands: files.map(f => fsCmd(`写入 ${f}`)),
       keep: ['只写 reports/ 目录；同名文件会被新内容覆盖'],
       impact: ['报告是巡检时的快照，不代表当前状态'],
       prechecks: [
         H.pc('巡检记录存在', !!scan, scan ? `runs/${params.scanId}/scan.json` : '找不到这次巡检'),
-        H.pc('报告内容可用', !!(pair || fallback), pair ? `由 ${pair.source} 生成` : (fallback ? '使用巡检目录中已生成的 report.md / handoff.md' : '报告模块不可用，且巡检目录中没有已生成的报告')),
+        H.pc('报告内容可用', !!(pair || fallback), pair ? `由 ${pair.source} 生成` : (fallback ? '使用巡检目录中已生成的报告文件' : '报告模块不可用，且巡检目录中没有已生成的报告')),
       ],
       facts: { files },
     });
@@ -29,14 +30,18 @@ def({
   async execute(env, plan, io) {
     const scanId = plan.facts.files[0].match(/(\d{8}-\d{6})-report\.md$/)[1];
     const scan = await env.loadScan(scanId);
-    const pair = renderReportPair(scan) || {
+    const pair = await renderReportPair(scan, env) || {
       report: await readRunFile(scanId, 'report.md'),
+      evidence: (await readRunFile(scanId, 'evidence.md')) || (await readRunFile(scanId, 'report.md')),
       handoff: (await readRunFile(scanId, 'handoff.md')) || '（本次巡检没有生成交接说明）\n',
+      handoffJson: (await readRunFile(scanId, 'handoff.json')) || JSON.stringify({ schema: 1, scanId, error: '没有生成交接 JSON' }, null, 2) + '\n',
     };
     if (!pair.report) return { ok: false, summary: '报告内容不可用' };
     await writeReport(plan.facts.files[0], pair.report, io);
-    await writeReport(plan.facts.files[1], pair.handoff, io);
-    return { ok: true, summary: '已导出报告与交接说明', details: { files: plan.facts.files } };
+    await writeReport(plan.facts.files[1], pair.evidence, io);
+    await writeReport(plan.facts.files[2], pair.handoff, io);
+    await writeReport(plan.facts.files[3], pair.handoffJson, io);
+    return { ok: true, summary: '已导出摘要、证据、交接说明与交接 JSON', details: { files: plan.facts.files } };
   },
   verify: (env, plan) => verifyFiles(plan.facts.files),
 });

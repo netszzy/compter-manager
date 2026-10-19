@@ -3,8 +3,8 @@
 把「Windows 11 原生多 AI Agent 巡检」固化成一个本机窗口工具：一键只读巡检，分级给出下一步建议；你可以逐项确认后执行隔离、缓存清理或结束一个已确认身份的进程；隔离可回滚，缓存与进程结束会明确标注不可回滚，全程留痕。
 
 - 技术栈：Node 24 标准库 + PowerShell 7 + 系统自带 Edge（应用窗口模式）。零第三方依赖。
-- 版本 4.0.0（契约 schema 2；变更见 [CHANGELOG.md](CHANGELOG.md)）。4.0 完成模块化重构与接口收口：移除 `aggressive` 修复级别与 `playbook` 兼容入口；3.5 的「机检工作台」窗口见 CHANGELOG。3.4 的定位「只读巡检 + 分级修复」（进程结束与 AI 旧版本隔离）见 [docs/history/MOLE-3.4-repair.md](docs/history/MOLE-3.4-repair.md)，3.3 的只读 AI 数据治理与电池健康见 [docs/history/MOLE-3.3.md](docs/history/MOLE-3.3.md)。
-- 流程说明：[docs/WORKFLOW.md](docs/WORKFLOW.md)；模块契约：[docs/CONTRACT.md](docs/CONTRACT.md)；架构与不变量：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；源规格：[docs/history/source-report-2026-10-15.md](docs/history/source-report-2026-10-15.md)。
+- 版本 5.0.0（契约 schema 2、apiVersion 4；变更见 [CHANGELOG.md](CHANGELOG.md)）。5.0 新增治理台账、巡检差异/固定基线、报告摘要/证据分层与机器可读 `handoff.json`；修复面新增 Go 构建缓存（手动）、进程「为什么在这里」解释与传递优化只读枚举。4.0 的模块化重构与 3.4 的修复边界见 CHANGELOG 与历史文档。
+- 流程说明：[docs/WORKFLOW.md](docs/WORKFLOW.md)；模块契约：[docs/CONTRACT.md](docs/CONTRACT.md)；架构与不变量：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；5.0 规划：[docs/plan-5.0.md](docs/plan-5.0.md)；源规格：[docs/history/source-report-2026-10-15.md](docs/history/source-report-2026-10-15.md)。
 
 ## 启动
 
@@ -30,7 +30,7 @@ node src/cli.js scan --full
 node src/cli.js report
 ```
 
-`scan` 支持 `--phases system,agents` 只跑部分阶段，`--trigger pc-audit` 标记审计工作流来源；另有 `list`、`handoff`、`summary`、`trend`（历史趋势，`--limit N`）。
+`scan` 支持 `--phases system,agents` 只跑部分阶段，`--trigger pc-audit` 标记审计工作流来源；另有 `list`、`report`（摘要）、`evidence`（完整证据）、`handoff`、`summary`、`trend`（历史趋势，`--limit N`）、`ledger`（台账）、`diff`（巡检差异）、`baseline`（固定基线）。
 
 硬件健康的物理盘状态、事件与 GPU 查询不提权。非管理员如需额外读取可靠性计数，必须对**新巡检**逐字确认：
 
@@ -54,6 +54,17 @@ node src/cli.js fix --level standard --dry-run
 
 4.0 已移除 `playbook` 兼容入口：旧命令会提示改用 `fix --level safe`，并以退出码 2 结束；不再有 `resolved/appeared/remaining` 形状。新报告统一是 `*-fix-safe.md` 或 `*-fix-standard.md`，历史 `*-optimize-safe.md` 保留。
 
+治理台账、差异与基线（5.0，只写本工具 `state/`）：
+
+```bash
+node src/cli.js ledger list
+node src/cli.js ledger init --confirm 初始化巡检台账
+node src/cli.js ledger set git:dirty-repos --status accepted --reason "常驻工作区，已确认" --review-at 2026-11-01
+node src/cli.js diff --baseline
+node src/cli.js baseline set 20261019-092721 --label "正常状态"
+node src/cli.js handoff 20261019-092721 --json
+```
+
 也支持清理目录的只读评估（不删除任何东西，逐条给出能不能清、大概多少、被什么挡住）：
 
 ```bash
@@ -76,12 +87,12 @@ AI 数据治理（3.3 起只读采集，3.4 起可逐根隔离旧版本，随 `a
 | 页 | 内容 |
 |---|---|
 | 总览 | 一句话建议、关键指标、与上次相比的变化、先做的动作、高/中风险发现。低风险、提示和采集状态收在折叠里。完整结论仍在报告第一节 |
-| 下一步建议 | 先做的建议展开；暂缓项和勿动清单折叠。仅保留统一的一键修复入口 |
+| 治理队列 | 台账状态（新发现/已知/计划处理/已接受/已解决/重新出现）；逐条标记、接受并设复核日期；首次运行可把当前发现初始化为已知。先做的建议与暂缓项仍在这里 |
 | Agent 入口 | CLI 的全部 PATH 命中、包装器目标、版本与各份安装；桌面应用；管理工具；AI 数据治理（工具数据根、版本根/旧版本、会话文件超龄）；确认 current/pin 后可逐根隔离旧版本 |
-| 进程与启动项 | 前 25 个私有内存进程；允许结束的进程显示「结束/强制」按钮，计划与逐字确认后才执行；启动项、计划任务与服务仍只读 |
-| 系统与磁盘 … 硬件健康 | 页首是本节发现（高、中风险展开，其余折叠），下面才是明细、证据与覆盖限制；硬件健康页在物理盘之后显示电池健康（有电池时） |
-| 执行记录 | 每次动作的计划快照、日志、核验结果，回滚与「观察后永久删除」入口 |
-| 报告与交接 | 中文巡检报告与可直接转交的交接说明，复制或导出到 `reports/` |
+| 进程与启动项 | 前 25 个私有内存进程；结束计划展示父链、启动项/服务匹配与保护原因（不读命令行）；允许结束的进程显示「结束/强制」按钮，计划与逐字确认后才执行；启动项、计划任务与服务仍只读 |
+| 系统与磁盘 … 硬件健康 | 页首是本节发现（高、中风险展开，其余折叠），下面才是明细、证据与覆盖限制；空间页新增 Go 构建缓存与传递优化只读卡片；硬件健康页在物理盘之后显示电池健康（有电池时） |
+| 执行记录 | 每次动作的计划快照、日志、核验结果，回滚与「观察后永久删除」入口；页首显示与上次巡检的差异与固定基线 |
+| 报告与交接 | 摘要 / 证据附录 / 交接说明 / 交接 JSON；可复制或导出四件套到 `reports/` |
 
 ## 安全边界
 
@@ -90,6 +101,8 @@ AI 数据治理（3.3 起只读采集，3.4 起可逐根隔离旧版本，随 `a
 - AI 数据治理只读文件的**元数据**：`readdir`/`lstat`/读启动脚本（≤64KB），不解析 JSONL、不打开 SQLite、不执行 Agent 工具。旧版本可以逐根隔离（保留 current 与上一版、同卷可回滚）；超龄会话只报告，不提供删除入口；当前版本无法静态确认时不判定旧版本。
 - 进程结束只按巡检前 25 个进程中的 PID + 创建时间确认身份；拒绝 PID≤4、本工具自身/父进程/子进程、读不到程序路径、Windows/Program Files/ProgramData 内进程、系统关键进程、`config.protectedNames` 与巡检勿动名单。温和结束没有主窗口就失败，必须另生成「强制结束」计划；每项都要逐字确认，**不可回滚**。
 - 电池只读 `Win32_Battery` 与 `root\wmi` 的三个 `Battery*` 类；不退电、不改电源计划、不据此暂停任务。
+- 治理台账只写本工具 `state/`：状态、原因、复核日期与路径摘要。**台账只影响呈现与提醒，不改变动作可用性、保护闸门、一键修复挑选或勿动清单**；接受高风险项必须填原因与 30 天内的复核日期，页首始终计数、报告附录保留。
+- 传递优化只读枚举 `MSFT_DeliveryOptimizationFile` 的数量/大小/固定状态；不收集含签名参数的 SourceURL，**5.0 不提供删除入口**。Go 构建缓存只执行 `go clean -cache`，不动模块缓存，且永远逐项确认。
 - 变更只能经「生成计划 → 逐字确认 → 服务端复核指纹 → 保护闸门 → 执行 → 核验」，文件与目录先同卷改名隔离，永久删除需单独确认。
 - 一键修复只批量执行可回滚的隔离与导出；卸载、安装、清理缓存、永久删除、改 PATH/注册表/服务在代码层固定为逐项确认，任何级别都不会自动执行。批量执行以「预演清单」为门票：命令行、窗口与 Claude 工作流都必须在执行前拿到 `--expect` 清单，缺省只能预演（`runFix` 单一收口，不在各入口重复判断）。
 - Claude 工作流 `pc-optimize` 默认只到预演为止；要真正执行，必须由你本人核对清单后把级别短语与该 `expect` 清单一起作为入参回传，工作流不再代填短语、也不再自行从预演拼清单。
@@ -99,22 +112,31 @@ AI 数据治理（3.3 起只读采集，3.4 起可逐根隔离旧版本，随 `a
 ## 目录
 
 ```
-config/audit.config.json   可调配置（Agent 列表、项目根、缓存目标、保护路径、阈值、AI 数据治理）
+config/audit.config.json   可调配置（Agent 列表、项目根、缓存目标、保护路径、阈值、AI 数据治理、台账复核期限）
 src/schema.js              schema 1 内存迁移；不回写旧 runs
 src/incremental.js         卷静默 / TTL / configHash 复用谓词
-src/collectors/            七个只读采集器（含 health 硬件健康与 AI 数据元数据 aiData）+ fsmeasure（实际占用测量）
-src/rules/                 只读规则层：pathguard/cleanRules/assess、diskPolicy、knownItems、presence、aiData、battery；actionMeta（动作元数据单表）
+src/collectors/            七个只读采集器（含 health、AI 数据元数据 aiData、Go/DO 口径）+ fsmeasure
+src/rules/                 只读规则层：pathguard/cleanRules/assess、diskPolicy、knownItems、presence、aiData、battery、
+                          actionMeta（动作元数据单表）、findingKeys（发现身份）
+src/governance/            纯函数：ledger 状态机、diff 差异计算
+src/ledgerStore.js         台账存储/锁/审计；src/baselineStore.js 固定基线
 src/elevated.js            单一只读 UAC 路径（仅 reliability.ps1）
 src/analysis/              发现、分级、下一步建议
-src/report/                报告与交接说明
+src/report/                摘要、证据、交接说明、交接 JSON（renderSummary/renderEvidence/renderHandoff/renderHandoffJson）
 src/actions/               动作目录、计划/执行/回滚生命周期、保护闸门、隔离、进程结束（process.js）
 src/autofix.js             一键修复：级别、挑选、执行后复扫与自愈回滚、修复报告
 src/history.js             runs/history.jsonl 历史趋势
+src/http/                  routes/jobs/static/security（server.js 只做装配）
+src/commands/              CLI 命令表（scan/fix/ledger/diff/baseline/report…）
 src/server.js  web/        本地服务与窗口前端（web/js/main.js 为 ES 模块入口）
 web/shared/                前后端共用的格式、测量判定、标签、确认短语、趋势指标与区块表（单一来源）
+web/js/core/store.js       前端状态容器；web/js/ui/confirm.js 共用逐字确认框
 src/input.js               CLI 与本地服务共用的入参清洗
+（零第三方依赖；仅 Node 24 标准库 + PowerShell 7 + 系统 Edge）
 docs/history/MOLE-3.3.md           Mole 0.14.0 findings 04–14 的只读整合台账与取舍
 docs/history/MOLE-3.4-repair.md    Mole 可修复机制再梳理、进程结束与 AI 旧版本隔离的边界
+docs/plan-5.0.md                   5.0 升级规划与阶段验收
+state/                     台账、基线与审计（运行时生成，不进版本库）
 runs/  logs/  reports/     巡检产物、执行日志、导出（运行时生成）
 tests/                     node --test "tests/*.test.js"
 ```

@@ -73,6 +73,11 @@ async function referencedRunIds(history) {
   try {
     for (const row of await history.read({ includeAborted: true })) add(row && row.id);
   } catch { /* 历史读不出时只按其余凭证保护，不阻断轮换 */ }
+  // 固定基线的巡检即使早于 keepRuns 也不能删：删了就无法解释「与基线相比」。
+  try {
+    const baseline = await U.readJson(path.join(U.DIRS.state, 'baseline.json'));
+    add(baseline && baseline.scanId);
+  } catch { /* 基线读不出时只按其余凭证保护 */ }
   for (const dir of [U.DIRS.actions, path.join(U.DIRS.actions, 'plans')]) {
     let names = [];
     try { names = await fsp.readdir(dir); } catch { continue; }

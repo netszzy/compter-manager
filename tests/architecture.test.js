@@ -19,8 +19,8 @@ function layerOf(rel) {
   if (rel.startsWith('web/shared/')) return SHARED;
   const p = rel.replace(/^src\//, '');
   if (p === 'util.js' || p.startsWith('core/')) return 0;
-  if (p.startsWith('rules/') || p.startsWith('probes/')
-    || ['elevated.js', 'incremental.js', 'schema.js', 'version.js', 'runs.js', 'history.js'].includes(p)) return 1;
+  if (p.startsWith('rules/') || p.startsWith('probes/') || p.startsWith('governance/')
+    || ['elevated.js', 'incremental.js', 'schema.js', 'version.js', 'runs.js', 'history.js', 'ledgerStore.js', 'baselineStore.js'].includes(p)) return 1;
   if (p.startsWith('collectors/') || p.startsWith('actions/') || p.startsWith('analysis/') || p.startsWith('report/')
     || p === 'analysis.js' || p === 'report.js') return 2;
   if (['scan.js', 'autofix.js'].includes(p)) return 3;

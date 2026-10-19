@@ -6,7 +6,7 @@
 ## 0. 硬约束（所有模块）
 
 1. **采集层严格只读**：不得安装、卸载、停止进程、删除/改名/写入采集目标、修改注册表/计划任务/服务/系统设置或 Git 状态。
-   - 唯一允许写入的位置：本工具目录下的 `runs/`、`logs/`、`reports/`、`.tmp/`。
+   - 唯一允许写入的位置：本工具数据目录下的 `runs/`、`logs/`、`reports/`、`state/`、`.tmp/`（`state/` 只存台账/基线，不写系统）。
    - Git 只能经 `util.git()`（已强制 `--no-optional-locks`、关闭 fsmonitor/untrackedCache/自动维护，且白名单子命令）。
    - 不读取凭据、token、认证文件、会话数据库的**内容**；对这类文件只取存在性和大小。
    - 进程命令行（CommandLine）可能含密钥：**不得持久化**，只允许在内存里做匹配。
@@ -384,10 +384,11 @@ Suggestion = {
 
 ## 4. 报告 `src/report/`
 
-- `renderMarkdown(scan, config?) → string`（config 省略时读工具配置）：中文报告，结构对齐人工巡检报告：一、结论先看；二、系统、磁盘与运行环境；三、Agent 安装与实际入口；四、进程、父子关系与启动项；五、项目、Git 与 Worktree；六、缓存、日志及可释放空间；七、图形化管理方案；八、风险排序、清理等级与回滚；九、证据与未验证范围。
+- `renderSummary(scan, config?, context?) → string`（5.0）：`report.md` 的决策摘要，≤20 KB。含结论/治理摘要、自上次/基线变化、先做、必须保留、覆盖与未知、证据入口；`context = {governance, diff, baseline}` 可省略。
+- `renderEvidence(scan, config?) → string`（5.0）：完整证据报告（`evidence.md`），结构与 4.x `renderMarkdown` 相同：一、结论先看；二、系统、磁盘与运行环境；三、Agent 安装与实际入口；四、进程、父子关系与启动项；五、项目、Git 与 Worktree；六、缓存、日志及可释放空间（含传递优化只读小节）；七、图形化管理方案；八、风险排序、清理等级与回滚；九、证据与未验证范围。`renderMarkdown` 保留为同一实现的别名。
 - `renderHandoff(scan) → string`：可直接复制到另一个 Agent 聊天的交接说明（授权边界 / 本机基线 / 必须保留 / 空间候选 / 下一步）。
-- 2.0：第二节末尾增加「### 4. 硬件健康」（磁盘表、近 7 天磁盘类事件、GPU），读不到的值写「读不到」；九节结构不变。
-- 纯函数，容忍缺失 Section（写「本次未采集」）。
+- `renderHandoffJson(scan, config?, context?) → object`（5.0）：`schema:1` 的机器可读交接；字段只增不改，不嵌 HTML、不包含凭据/命令行；路径列表最多 20 条；`governance`/`diff`/`baseline` 可省略。
+- 纯函数，容忍缺失 Section（写「本次未采集」）；报告层不读写文件。
 
 ## 5. 动作层 `src/actions/`
 
@@ -574,7 +575,44 @@ P.end(env, { pid, createdAt, force })      // 执行：先核对 CreationDate（
 
 ## 7. 服务与界面
 
-- `src/server.js`：仅监听 `127.0.0.1`；启动时生成随机 token 注入 `index.html` 的 `<meta name="cm-token">`；除 `GET /api/ping` 外，所有 `/api/*` 需请求头 `X-CM-Token`；ping 只返回存活与 app 标识，不回传私密内容；校验 `Host` 为 `127.0.0.1:<port>`/`localhost:<port>`；POST 若带 `Origin` 必须同源；静态文件防目录穿越。`GET /api/state` 返回 `apiVersion: 3`、`scanSchema: 2`。
-- `GET /api/ping` 不需 token。`GET /api/state` 返回 `apiVersion: 3`、`scanSchema: 2`。`POST /api/scans` 接受 `{phases?, incremental?, elevatedReliability?, confirmText?}`；提权字段为 true 时必须精确确认 `采集磁盘可靠性计数`，且本次选择 health 阶段，否则 400。
+- `src/server.js`：仅监听 `127.0.0.1`；启动时生成随机 token 注入 `index.html` 的 `<meta name="cm-token">`；除 `GET /api/ping` 外，所有 `/api/*` 需请求头 `X-CM-Token`；ping 只返回存活与 app 标识，不回传私密内容；校验 `Host` 为 `127.0.0.1:<port>`/`localhost:<port>`；POST/DELETE 若带 `Origin` 必须同源；静态文件防目录穿越。`GET /api/state` 返回 `apiVersion: 4`、`scanSchema: 2`。
+- `GET /api/ping` 不需 token。`GET /api/state` 返回 `apiVersion: 4`、`scanSchema: 2`。`POST /api/scans` 接受 `{phases?, incremental?, elevatedReliability?, confirmText?}`；提权字段为 true 时必须精确确认 `采集磁盘可靠性计数`，且本次选择 health 阶段，否则 400。
 - 其他 API：`GET /api/fix`（级别、默认级别、分级表）、`POST /api/fix/run`（`{level, dryRun, confirmText, expect}`；执行必须带与级别一致的短语和预演清单，否则 400）、`GET /api/history?limit=N`。`POST /api/jobs/:id/cancel` 只接受运行中的 `scan` 任务；已结束或非 scan 任务返回 400。
+- 5.0 治理 API：`GET /api/ledger?scanId=`、`POST /api/ledger/decision {key,status,reason?,reviewAt?}`、`POST /api/ledger/init {confirmText}`、`GET /api/diff?from=&to=`、`GET|POST|DELETE /api/baseline`、`GET /api/scans/:id/evidence.md`、`GET /api/scans/:id/handoff.json`。
 - 界面：`web/index.html` + `web/js/main.js` + `web/styles/`（四个 CSS 文件，`styles.css` 只做 `@import`），原生 JS，无框架、无 CDN。
+
+## 8. 5.0 治理台账、差异与基线
+
+### 8.1 发现身份与台账
+
+- `src/rules/findingKeys.js`：`findingKey = section:id`；路径归一为反斜杠、去尾分隔符、小写；`pathsDigest` 是排序后路径的 SHA-256 前 16 位，`pathsSample` 最多 20 条。
+- `src/governance/ledger.js`（纯函数）：`applyScan(ledger, scan, {now,maxPathsSample})`、`applyDecision(ledger,key,patch,{now,config,scan})`、`initFromScan`、`overlay`、`summarize`。
+- 状态：`new | known | planned | accepted | resolved | reopened`。`new` 只表示本次巡检首次出现；下一次仍存在且未处理时自动转 `known`。消失只有在所属区块本次 `status:'ok'` 且未复用/未跳过/未取消时才转 `resolved`；否则只记 `lastNotMeasuredScanId`。
+- 接受 `accepted` 必须有 `reason`（≤500 字）与 `reviewAt`（YYYY-MM-DD）；高风险最远 30 天、中 90、低/提示 365（`config.ledger.acceptedReviewDays`）。路径摘要/严重度变化置 `needsReview=true`；到期由 `overlay` 给 `reviewDue=true`。
+- I5：台账 overlay 只供呈现/报告；`actions.checkAvailable`、`autofix.select`、`guard`、`keep`、`coverage` 均不读取台账。
+
+### 8.2 存储
+
+```text
+state/
+  ledger.json       { schema:1, updatedAt, entries: { [findingKey]: Entry } }
+  ledger.log.jsonl  用户决策审计（只追加）
+  baseline.json     { schema:1, scanId, label, note, at }
+  ledger.lock       跨进程短锁
+```
+
+`Entry = { key,id,section,severity,title,status,firstSeenScanId,firstSeenAt,lastSeenScanId,lastSeenAt,
+statusChangedAt,reason,reviewAt,needsReview,lastNotMeasuredScanId,pathCount,pathsDigest,pathsSample }`。
+损坏的 `ledger.json` 备份为 `ledger.corrupt-<stamp>.json` 后以空台账恢复；写失败不阻塞巡检。`state/` 受 `CM_DATA_DIR` 覆盖，不进版本库。
+
+### 8.3 差异与基线
+
+- `src/governance/diff.js`：`diffScans(from,to,{now}) → diff.json`（schema 1）。只比较双方区块都 `status:'ok'`、未复用、未取消的发现；否则进 `findings.notMeasured` 与 `limits`，绝不把「未测」写成「消失」。
+- 输出：`{schema,from,to,generatedAt,comparable,findings:{added,removed,changed,notMeasured},metrics:{counts,volumes,cleanup,git,ai,health},limits}`。未知值保持 `null`，差值为 `null`。
+- 基线：`state/baseline.json` 只存一个 scanId；`runs.referencedRunIds` 会保留基线巡检，轮换不删除。基线不是清理授权。
+
+### 8.4 修复面扩展（5.0）
+
+- `cache.go-clean`：`kind:'cleanup'`、`risk:'medium'`、`tier:'B'`、manual；目标 `go-build-cache`（`%LOCALAPPDATA%\go-build`），计划用 `go env GOCACHE` 复核目录，命令 `go clean -cache`，不动 GOMODCACHE。
+- `process.end` / `process.force-end` 计划新增只读 `explanation: string[]`：父链、进程组、启动项/计划任务/服务匹配与保护原因；只使用巡检已有证据，不读取命令行。
+- `space.data.deliveryOptimization`：`{ok,count,totalBytes,files,filesTruncated,error,ms}`；成功时 `files[]` 最多 50 条（fileId/fileSize/fileSizeInCache/isPinned/status），不输出 SourceURL；失败时 `count/totalBytes=null`，并写 limit「不是 0」。**5.0 不提供删除动作**。

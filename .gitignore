@@ -2,6 +2,7 @@
 /runs/
 /logs/
 /reports/
+/state/
 /.tmp/
 
 # Edge 应用窗口的独立配置目录（含 Cookies、登录数据、浏览历史）

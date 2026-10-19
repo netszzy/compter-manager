@@ -278,6 +278,13 @@ function buildSuggestions(facts, cleanup, scan, cfg) {
     actions.push(act('cache.uv-prune', {}, '运行 uv cache prune（只清理未引用缓存）',
       !!(uv && uv.exists !== false) && uvFound !== false,
       noSpace || (!uv || uv.exists === false ? '巡检没有发现 uv 缓存' : uvFound === false ? '未找到 uv' : '收益不相加：存在目录外硬链接引用时不能回收全部')));
+    const go = sp && sp.find('go-build-cache');
+    const goFound = toolFound(facts, 'go');
+    const goMs = measureState(go);
+    actions.push(act('cache.go-clean', {}, '运行 go clean -cache（只清构建缓存，不动模块缓存）',
+      !!(go && go.exists !== false) && goFound !== false,
+      noSpace || (!go || go.exists === false ? '巡检没有发现 Go 构建缓存' : goFound === false ? '未找到 go'
+        : goMs.lowerBound || !goMs.known ? '扫描未完成，收益只是下界' : null)));
     const pnpmFound = toolFound(facts, 'pnpm');
     for (const id of ['pnpm-store-c', 'pnpm-store-e']) {
       const t = sp && sp.find(id);
@@ -303,9 +310,9 @@ function buildSuggestions(facts, cleanup, scan, cfg) {
     list.push({
       id: 'cache-b', letter: null, title: '第二轮条件性候选', order: 5,
       summary: sp
-        ? `${bdText}${sp.oldCodex.length ? ` + 旧 Codex 独立版${sp.oldCodexState.unknown ? '大小未知' : about(sp.oldCodexBytes, sp.oldCodexState.lowerBound)}` : ''}${aiText}，合计${about(B.totalBytes, B.lowerBound)}；uv、pnpm 只走原管理器命令，收益不相加。`
+        ? `${bdText}${sp.oldCodex.length ? ` + 旧 Codex 独立版${sp.oldCodexState.unknown ? '大小未知' : about(sp.oldCodexBytes, sp.oldCodexState.lowerBound)}` : ''}${aiText}，合计${about(B.totalBytes, B.lowerBound)}；uv、pnpm、Go 只走原命令，收益不相加。`
         : '缓存与空间区块本次未采集，无法给出第二轮候选。',
-      rationale: '命中忽略规则不等于可以立即删除；构建目录隔离是移到同卷、仓库外的 .cm-quarantine（瞬时、可回滚，不会在仓库里留下未跟踪内容），不释放空间，观察无影响后才能经单独的永久删除动作释放；Next.js 的 .next 可能被运行中的服务读取，只能逐项确认。AI 旧版本只隔离旧目录，保留 current 与上一版；没有确认 current/pin 的版本根不会出现在这里。uv、pnpm 存在硬链接引用或未完成扫描，不能承诺回收量。',
+      rationale: '命中忽略规则不等于可以立即删除；构建目录隔离是移到同卷、仓库外的 .cm-quarantine（瞬时、可回滚，不会在仓库里留下未跟踪内容），不释放空间，观察无影响后才能经单独的永久删除动作释放；Next.js 的 .next 可能被运行中的服务读取，只能逐项确认。AI 旧版本只隔离旧目录，保留 current 与上一版；没有确认 current/pin 的版本根不会出现在这里。uv、pnpm、Go 存在硬链接引用或未完成扫描，不能承诺回收量。',
       recommended: false, risk: maxRisk(actions), actions,
     });
   }

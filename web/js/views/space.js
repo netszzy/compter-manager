@@ -83,6 +83,35 @@ export function createSpaceView(ctx) {
         { key: 'allocatedBytes', label: '实际占用', num: true, render: r => fmtBytes(r.allocatedBytes, r.complete === false) },
       ], d.buildSummary)));
     }
+    const dol = d.deliveryOptimization;
+    if (dol) {
+      if (!dol.ok) {
+        root.append(h('div', { class: 'section' }, sectionHead('传递优化文件（只读）'),
+          callout('warn', `查询失败：${dol.error || '未知错误'}。大小未知，不是 0；不提供删除入口。`)));
+      } else {
+        const files = dol.files || [];
+        const pinned = files.filter(f => f.isPinned).length;
+        const box = h('div', { class: 'section' },
+          sectionHead('传递优化文件（只读）', '5.0 只枚举，不提供删除'),
+          h('div', { class: 'chips' },
+            chip(`${fmtNum(dol.count)} 个文件`, 'outline'),
+            chip(dol.totalBytes == null ? '大小未知' : fmtBytes(dol.totalBytes), 'outline'),
+            pinned ? chip(`固定保留 ${pinned} 个`, 'medium') : null,
+            dol.filesTruncated ? chip('明细只列前 50 个', 'outline') : null),
+          h('p', { class: 'small muted' }, '只读查询 MSFT_DeliveryOptimizationFile；不删除、不改服务状态。FileId 与 SourceURL 不写入结论。'));
+        if (files.length) {
+          box.append(h('details', null, h('summary', { class: 'small muted' }, '文件明细（前 50 个）'),
+            table([
+              { key: 'fileId', label: 'FileId', render: r => h('span', { class: 'mono small' }, String(r.fileId || '').slice(0, 24)) },
+              { key: 'fileSize', label: '文件大小', num: true, render: r => r.fileSize == null ? '未知' : fmtBytes(r.fileSize) },
+              { key: 'fileSizeInCache', label: '缓存中', num: true, render: r => r.fileSizeInCache == null ? '' : fmtBytes(r.fileSizeInCache) },
+              { key: 'isPinned', label: '固定', render: r => r.isPinned ? chip('是', 'medium') : '否' },
+              { key: 'status', label: '状态', render: r => r.status == null ? '未知' : String(r.status) },
+            ], files)));
+        } else box.append(h('p', { class: 'muted small' }, '未发现传递优化文件（已成功查询）。'));
+        root.append(box);
+      }
+    }
     const cx = d.codexStandalone;
     if (cx && (cx.versions || []).length) {
       root.append(h('div', { class: 'section' }, sectionHead('Codex 独立 CLI 版本', `current 指向 ${cx.current || '未知'}`), table([

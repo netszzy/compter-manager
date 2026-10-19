@@ -48,13 +48,16 @@ async function main() {
   let expectExecuted = false;
   if (process.argv.includes('--with-data')) {
     const srcRuns = path.join(ROOT, 'runs');
-    const latest = fs.existsSync(srcRuns)
-      ? fs.readdirSync(srcRuns).filter(n => /^\d{8}-\d{6}$/.test(n)).sort().pop()
-      : null;
+    const allRuns = fs.existsSync(srcRuns)
+      ? fs.readdirSync(srcRuns).filter(n => /^\d{8}-\d{6}$/.test(n)).sort()
+      : [];
+    const latest = allRuns.length ? allRuns[allRuns.length - 1] : null;
     if (!latest) { console.error('--with-data：runs/ 里没有可用的巡检'); process.exit(2); }
     fs.mkdirSync(path.join(dataDir, 'runs'), { recursive: true });
-    fs.cpSync(path.join(srcRuns, latest), path.join(dataDir, 'runs', latest), { recursive: true });
-    console.log(`已复制巡检 ${latest} 到临时数据目录`);
+    // 复制最近两次：第二次用于验证 /api/diff 的「上次 → 本次」与界面差异面板。
+    const copied = allRuns.slice(-2);
+    for (const id of copied) fs.cpSync(path.join(srcRuns, id), path.join(dataDir, 'runs', id), { recursive: true });
+    console.log(`已复制巡检 ${copied.join('、')} 到临时数据目录`);
     // 执行记录也复制：否则“已执行”标记与执行记录页只能用空数据验证。
     const srcActions = path.join(ROOT, 'logs', 'actions');
     const dstActions = path.join(dataDir, 'logs', 'actions');
@@ -149,6 +152,8 @@ async function main() {
             title: (document.querySelector('#viewTitle') || {}).textContent || null,
             bg: getComputedStyle(document.body).backgroundColor,
             executed: view ? [...view.querySelectorAll('.chip.ok')].some(x => /^已执行/.test(x.textContent.trim())) : false,
+            ledger: view ? view.textContent.includes('治理台账') : false,
+            diffPanel: view ? view.textContent.includes('自上次相比') || view.textContent.includes('巡检差异') : false,
           });
         })()`,
         returnByValue: true,
@@ -157,9 +162,41 @@ async function main() {
       results.push(info);
       if (info.danger) errors.push(`路由 ${route} 渲染出错：${info.danger}`);
       if (!(info.len > 4)) errors.push(`路由 ${route} 内容为空（${info.len} 字符）`);
-      if (route === 'next' && expectExecuted && !info.executed) errors.push('下一步建议没有标出本巡检之后已执行的动作');
+      if (route === 'next' && expectExecuted && !info.executed) errors.push('治理队列没有标出本巡检之后已执行的动作');
+      if (process.argv.includes('--with-data') && route === 'next' && !info.ledger) errors.push('治理队列没有渲染治理台账');
+      if (process.argv.includes('--with-data') && route === 'overview' && !info.diffPanel) errors.push('总览没有渲染「自上次相比」差异面板');
+      if (process.argv.includes('--with-data') && route === 'history' && !info.diffPanel) errors.push('执行记录页没有渲染巡检差异面板');
       // @import 的样式表不出现在 document.styleSheets 里，用 body 背景色判断 CSS 是否真的生效
       if (!info.bg || /rgba\(0, 0, 0, 0\)|transparent/.test(info.bg)) errors.push(`样式未生效（body 背景 ${info.bg}）`);
+    }
+
+    if (process.argv.includes('--with-data')) {
+      // 真实交互：打开治理队列 → 初始化台账 → 输入确认短语 → 确认；只写临时 state/。
+      await send('Runtime.evaluate', { expression: `location.hash = '#/next'` });
+      await sleep(450);
+      const open = await send('Runtime.evaluate', { expression: `(() => {
+        const b = [...document.querySelectorAll('#view button')].find(x => x.textContent.trim() === '初始化台账');
+        if (!b) return 'missing'; b.click(); return 'clicked';
+      })()`, returnByValue: true });
+      await sleep(250);
+      const fill = await send('Runtime.evaluate', { expression: `(() => {
+        const i = document.querySelector('#ledgerInitConfirm');
+        if (!i) return 'missing';
+        i.value = '初始化巡检台账';
+        i.dispatchEvent(new Event('input', { bubbles: true }));
+        return 'filled';
+      })()`, returnByValue: true });
+      await sleep(150);
+      const confirm = await send('Runtime.evaluate', { expression: `(() => {
+        const b = [...document.querySelectorAll('#drawer button')].find(x => x.textContent.trim() === '初始化台账' && !x.disabled);
+        if (!b) return 'missing'; b.click(); return 'clicked';
+      })()`, returnByValue: true });
+      await sleep(900);
+      const after = await send('Runtime.evaluate', { expression: `document.querySelector('#view') ? document.querySelector('#view').textContent : ''`, returnByValue: true });
+      if (open.result.value !== 'clicked') errors.push(`治理队列初始化入口不可用：${open.result.value}`);
+      if (fill.result.value !== 'filled') errors.push(`初始化确认框不可用：${fill.result.value}`);
+      if (confirm.result.value !== 'clicked') errors.push(`初始化确认按钮不可用：${confirm.result.value}`);
+      if (!/已知\s*29/.test(String(after.result.value || ''))) errors.push('初始化台账后页面没有显示 29 条已知');
     }
 
     done = true;

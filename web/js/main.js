@@ -5,12 +5,14 @@ import { GiB, formatNumber, formatBytes, formatPct, formatDuration } from '../sh
 import { measureState, measureText } from '../shared/measure.js';
 import {
   SEVERITY_LABEL, SEVERITY_ORDER, RISK_LABEL, SECTION_STATUS_LABEL, AGENT_STATUS_LABEL, RUN_STATUS_LABEL,
-  FIX_ITEM_STATUS_LABEL, TASK_STATE_LABEL,
+  FIX_ITEM_STATUS_LABEL, TASK_STATE_LABEL, LEDGER_STATUS_LABEL,
 } from '../shared/labels.js';
-import { ELEVATED_RELIABILITY_CONFIRM, rollbackPhrase } from '../shared/phrases.js';
+import { ELEVATED_RELIABILITY_CONFIRM, LEDGER_INIT_CONFIRM, rollbackPhrase } from '../shared/phrases.js';
 import { TREND_METRICS } from '../shared/metrics.js';
 import { SECTION_TITLES } from '../shared/sections.js';
 import { executedSinceScan, actionKey } from '../shared/executions.js';
+import { createStore } from './core/store.js';
+import { createConfirmBox } from './ui/confirm.js';
 import { createHealthView } from './views/health.js';
 import { createOverviewView } from './views/overview.js';
 import { createNextView } from './views/next.js';
@@ -116,16 +118,17 @@ import { createReportView } from './views/report.js';
 
   // ---------- 状态 ----------
 
-  const S = {
-    state: null, scan: null, latestId: null, viewingId: null,
+  const store = createStore({
+    state: null, scan: null, latestId: null, viewingId: null, ledger: null, diff: null, baseline: null,
     actions: [], actionMap: new Map(), history: [], fix: null, trend: [],
     route: 'overview', phases: null, tracked: null,
     ui: { gitFilter: 'all', gitQuery: '', reportTab: 'report', reportText: {}, expanded: new Set(), sort: {} },
-  };
+  });
+  const S = store.state;
 
   const ROUTES = [
     { id: 'overview', title: '总览', short: '总览', icon: I.home },
-    { id: 'next', title: '下一步建议', short: '建议', icon: I.bulb },
+    { id: 'next', title: '治理队列', short: '治理', icon: I.bulb },
     { id: 'system', title: '系统与磁盘', short: '系统', icon: I.drive, section: 'system' },
     { id: 'devenv', title: '开发环境', short: '开发', icon: I.code, section: 'devenv' },
     { id: 'agents', title: 'Agent 入口', short: 'Agent', icon: I.cmd, section: 'agents' },
@@ -520,7 +523,7 @@ import { createReportView } from './views/report.js';
     const pop = $('#phasePopover');
     pop.textContent = '';
     const phases = (S.state && S.state.phases) || [];
-    if (!S.phases) S.phases = new Set(phases.map(p => p.id));
+    if (!S.phases) store.set('phases', new Set(phases.map(p => p.id)));
     for (const p of phases) {
       const cb = h('input', { type: 'checkbox', checked: S.phases.has(p.id) });
       cb.addEventListener('change', () => {
@@ -563,23 +566,58 @@ import { createReportView } from './views/report.js';
   // ---------- 数据加载 ----------
 
   async function refreshState() {
-    S.state = await api('/api/state');
-    S.latestId = S.state.latestScanId;
-    if (!S.viewingId) S.viewingId = S.latestId;
+    const state = await api('/api/state');
+    store.update({ state, latestId: state.latestScanId });
+    if (!S.viewingId) store.set('viewingId', S.latestId);
     fillRunSelect();
     buildPhasePicker();
   }
 
   async function loadScan(id) {
-    if (!id) { S.scan = null; return; }
+    if (!id) { store.set('scan', null); return; }
     try {
-      S.scan = await api(`/api/scans/${id}`);
-      S.viewingId = id;
+      const scan = await api(`/api/scans/${id}`);
+      store.update({ scan, viewingId: id });
       S.ui.reportText = {};
     } catch (e) {
       toast(`读取巡检失败：${e.message}`, 'error');
     }
     fillRunSelect();
+    await refreshLedger();
+    await refreshDiff();
+  }
+
+  async function refreshLedger() {
+    const id = S.viewingId || S.latestId;
+    if (!id) { store.set('ledger', null); return; }
+    try { store.set('ledger', await api(`/api/ledger?scanId=${encodeURIComponent(id)}`)); } catch { store.set('ledger', null); }
+  }
+
+  async function refreshDiff() {
+    const id = S.viewingId || S.latestId;
+    if (!id) { store.update({ diff: null, baseline: null }); return; }
+    try { store.set('diff', await api(`/api/diff?to=${encodeURIComponent(id)}`)); } catch { store.set('diff', null); }
+    try { store.set('baseline', await api('/api/baseline')); } catch { store.set('baseline', null); }
+  }
+
+  async function setBaseline() {
+    const id = S.viewingId || S.latestId;
+    if (!id) return toast('还没有可设为基线的巡检。', 'error');
+    try {
+      await api('/api/baseline', { method: 'POST', body: { scanId: id } });
+      await refreshDiff();
+      render();
+      toast(`已把巡检 ${id} 设为固定基线。`);
+    } catch (e) { toast(`设置基线失败：${e.message}`, 'error'); }
+  }
+
+  async function clearBaseline() {
+    try {
+      await api('/api/baseline', { method: 'DELETE' });
+      await refreshDiff();
+      render();
+      toast('固定基线已清除。');
+    } catch (e) { toast(`清除基线失败：${e.message}`, 'error'); }
   }
 
   function normalizeList(x, key) {
@@ -591,24 +629,23 @@ import { createReportView } from './views/report.js';
 
   async function refreshActions() {
     try {
-      S.actions = normalizeList(await api('/api/actions'), 'actions');
-      S.actionMap = new Map(S.actions.map(a => [a.id, a]));
+      const actions = normalizeList(await api('/api/actions'), 'actions');
+      store.update({ actions, actionMap: new Map(actions.map(a => [a.id, a])) });
     } catch (e) {
-      S.actions = [];
-      S.actionMap = new Map();
+      store.update({ actions: [], actionMap: new Map() });
       console.warn('actions unavailable', e);
     }
   }
 
   async function refreshFix() {
-    try { S.fix = await api('/api/fix'); } catch { S.fix = null; }
+    try { store.set('fix', await api('/api/fix')); } catch { store.set('fix', null); }
   }
   async function refreshTrend() {
-    try { S.trend = normalizeList(await api('/api/history?limit=60'), 'history'); } catch { S.trend = []; }
+    try { store.set('trend', normalizeList(await api('/api/history?limit=60'), 'history')); } catch { store.set('trend', []); }
   }
 
   async function refreshHistory() {
-    try { S.history = normalizeList(await api('/api/executions'), 'executions'); } catch { S.history = []; }
+    try { store.set('history', normalizeList(await api('/api/executions'), 'executions')); } catch { store.set('history', []); }
   }
 
   let heartbeatFails = 0;
@@ -689,7 +726,7 @@ import { createReportView } from './views/report.js';
       if (hooks.onDone) await hooks.onDone(job);
       return null;
     };
-    S.tracked = showBar ? jobId : S.tracked;
+    store.set('tracked', showBar ? jobId : S.tracked);
     tick();
   }
 
@@ -706,7 +743,7 @@ import { createReportView } from './views/report.js';
       onDone: async job => {
         if (job.status === 'succeeded') toast('巡检完成。'); else toast(`巡检${STATUS_LABEL[job.status] || job.status}：${job.error || ''}`, job.status === 'failed' ? 'error' : '');
         await refreshState();
-        S.viewingId = S.latestId;
+        store.set('viewingId', S.latestId);
         await loadScan(S.latestId);
         await refreshActions();
         await refreshTrend();
@@ -744,25 +781,25 @@ import { createReportView } from './views/report.js';
     if (drawerBusy) return toast('有动作正在执行，结束后再操作。', 'error');
     if (!isLatest()) return toast('请先切换到最新巡检再发起采集。', 'error');
     const phrase = ELEVATED_RELIABILITY_CONFIRM;
-    const input = h('input', { class: 'input', id: 'healthReliabilityConfirm', autocomplete: 'off', spellcheck: 'false' });
     const run = h('button', { class: 'btn primary', disabled: true }, '请求一次性提权');
+    const confirm = createConfirmBox({
+      h, id: 'healthReliabilityConfirm', label: `逐字输入「${phrase}」`, phrase, hint: false,
+      extra: h('div', { class: 'toolbar' }, run),
+      onInput: value => { run.disabled = value !== phrase; },
+      onEnter: () => { if (!run.disabled) run.click(); },
+    });
     const body = h('div', null,
       callout('warn', '仅此新巡检在可靠性计数步骤调用仓库内的只读脚本。若当前不是管理员，Windows 会显示 UAC；取消不会改动设置。', I.shield),
-      h('div', { class: 'confirm-box' },
-        h('label', { class: 'field-label', for: 'healthReliabilityConfirm' }, `逐字输入「${phrase}」`),
-        input,
-        h('div', { class: 'toolbar' }, run)));
-    input.addEventListener('input', () => { run.disabled = input.value !== phrase; });
-    input.addEventListener('keydown', e => { if (e.key === 'Enter' && !run.disabled) run.click(); });
+      confirm.node);
     run.addEventListener('click', () => {
-      if (input.value !== phrase) return;
+      if (confirm.input.value !== phrase) return;
       run.disabled = true;
-      input.disabled = true;
+      confirm.input.disabled = true;
       closeDrawer();
       scanPhases(['health'], { incremental: false, elevatedReliability: true, confirmText: phrase });
     });
     openDrawer('采集磁盘可靠性计数', body);
-    input.focus();
+    confirm.input.focus();
   }
 
   // ---------- 动作 ----------
@@ -844,6 +881,10 @@ import { createReportView } from './views/report.js';
 
     body.append(h('h4', null, '前置检查'), checkList(plan.prechecks));
 
+    if ((plan.explanation || []).length) {
+      body.append(h('h4', null, '为什么在这里'), h('ul', { class: 'plain' }, plan.explanation.map(x => h('li', null, x))));
+    }
+
     body.append(h('h4', null, '确切对象'));
     body.append((plan.targets || []).length ? table([
       { key: 'label', label: '对象', render: r => h('div', null, h('strong', null, r.label), r.path ? h('div', null, pathText(r.path)) : null,
@@ -867,23 +908,21 @@ import { createReportView } from './views/report.js';
     const execBtn = h('button', { class: `btn ${def.risk === 'high' || def.risk === 'medium' ? 'danger' : 'primary'}` }, '执行');
     const regen = h('button', { class: 'btn' }, '重新生成计划');
     regen.addEventListener('click', () => startAction(plan.actionId, plan.params, label));
-    let input = null;
-    const err = h('div', { class: 'field-error', hidden: true });
+    let confirm = null;
     const update = () => {
       const expired = plan.expiresAt && Date.now() > Date.parse(plan.expiresAt);
-      const phraseOk = !plan.requiresConfirm || (input && input.value === plan.confirmPhrase);
+      const phraseOk = !plan.requiresConfirm || (confirm && confirm.valid());
       execBtn.disabled = !!plan.blocked || expired || !phraseOk;
-      if (expired) { err.hidden = false; err.textContent = '计划已过期，请重新生成。'; }
+      if (expired && confirm) confirm.setError('计划已过期，请重新生成。');
     };
     if (plan.requiresConfirm) {
-      input = h('input', { class: 'input', id: 'confirmInput', autocomplete: 'off', spellcheck: 'false' });
-      input.addEventListener('input', () => { err.hidden = true; update(); });
-      input.addEventListener('keydown', e => { if (e.key === 'Enter' && !execBtn.disabled) execBtn.click(); });
-      body.append(h('div', { class: 'confirm-box' },
-        h('label', { class: 'field-label', for: 'confirmInput' }, '输入确认短语后才能执行'),
-        h('div', { class: 'small sub' }, '请逐字输入：', h('span', { class: 'phrase' }, plan.confirmPhrase)),
-        h('div', { class: 'field' }, input, err),
-        h('div', { class: 'field-help' }, '执行前服务端会重新检查现场；对象有变化会拒绝执行。')));
+      confirm = createConfirmBox({
+        h, id: 'confirmInput', label: '输入确认短语后才能执行', phrase: plan.confirmPhrase,
+        help: '执行前服务端会重新检查现场；对象有变化会拒绝执行。',
+        onInput: () => update(),
+        onEnter: () => { if (!execBtn.disabled) execBtn.click(); },
+      });
+      body.append(confirm.node);
     }
     const cancel = h('button', { class: 'btn' }, '取消');
     cancel.addEventListener('click', closeDrawer);
@@ -898,10 +937,9 @@ import { createReportView } from './views/report.js';
       cancel.disabled = true;
       let res;
       try {
-        res = await api(`/api/plans/${plan.planId}/execute`, { method: 'POST', body: { confirmText: input ? input.value : '' } });
+        res = await api(`/api/plans/${plan.planId}/execute`, { method: 'POST', body: { confirmText: confirm ? confirm.input.value : '' } });
       } catch (e) {
-        err.hidden = false;
-        err.textContent = e.message;
+        if (confirm) confirm.setError(e.message);
         regen.disabled = false;
         cancel.disabled = false;
         return;
@@ -938,24 +976,25 @@ import { createReportView } from './views/report.js';
     });
     update();
     openDrawer(label || def.title || plan.actionId, body);
-    if (input) {
-      input.focus({ preventScroll: true });
+    if (confirm) {
+      confirm.input.focus({ preventScroll: true });
       $('#drawerBody').scrollTop = 0;
     }
   }
 
   function showRollback(rec) {
     const phrase = rollbackPhrase(rec.id || rec.execId);
-    const input = h('input', { class: 'input', id: 'rbInput', autocomplete: 'off' });
     const btn = h('button', { class: 'btn danger', disabled: true }, '回滚');
-    const err = h('div', { class: 'field-error', hidden: true });
+    const confirm = createConfirmBox({
+      h, id: 'rbInput', label: '输入确认短语', phrase,
+      onInput: value => { btn.disabled = value !== phrase; },
+    });
     const area = h('div');
-    input.addEventListener('input', () => { btn.disabled = input.value !== phrase; });
     btn.addEventListener('click', async () => {
       btn.disabled = true;
       let res;
-      try { res = await api(`/api/executions/${rec.id || rec.execId}/rollback`, { method: 'POST', body: { confirmText: input.value } }); } catch (e) {
-        err.hidden = false; err.textContent = e.message; return;
+      try { res = await api(`/api/executions/${rec.id || rec.execId}/rollback`, { method: 'POST', body: { confirmText: confirm.input.value } }); } catch (e) {
+        confirm.setError(e.message); return;
       }
       drawerBusy = true;
       const log = h('pre', { class: 'log' });
@@ -975,12 +1014,9 @@ import { createReportView } from './views/report.js';
     openDrawer(`回滚：${rec.title || rec.actionId}`, h('div', null,
       h('p', null, '把这次执行记录在案的改动恢复原状（例如把隔离改名的目录或包装器改回原名，或重新安装原版本）。'),
       rec.undo ? h('pre', { class: 'cmd' }, JSON.stringify(rec.undo, null, 2)) : null,
-      h('div', { class: 'confirm-box' },
-        h('label', { class: 'field-label', for: 'rbInput' }, '输入确认短语'),
-        h('div', { class: 'small sub' }, '请逐字输入：', h('span', { class: 'phrase' }, phrase)),
-        h('div', { class: 'field' }, input, err)),
+      confirm.node,
       h('div', { class: 'drawer-foot' }, btn), area));
-    input.focus();
+    confirm.input.focus();
   }
 
   // ---------- 修复状态文案 ----------
@@ -1092,20 +1128,25 @@ import { createReportView } from './views/report.js';
       area.append(h('h4', null, `将自动修复（${runnable.length} 项，基于${scanLabel}）`), fixItemsTable(res.items));
       area.append(h('h4', null, `需要你逐项决定（${(res.deferred || []).length} 项，不会自动执行）`), deferredTable(res.deferred));
       await refreshState();
-      S.viewingId = S.latestId;
+      store.set('viewingId', S.latestId);
       await loadScan(S.latestId);
       await refreshTrend();
       if (!runnable.length || !lv.confirmPhrase) { area.append(callout('good', '这个级别现场没有需要自动修复的项目。', I.ok)); return; }
-      const input = h('input', { class: 'input', id: 'fixConfirm', autocomplete: 'off', spellcheck: 'false' });
       const run = h('button', { class: 'btn primary', disabled: true }, '执行修复');
-      input.addEventListener('input', () => { run.disabled = input.value !== lv.confirmPhrase; });
-      input.addEventListener('keydown', e => { if (e.key === 'Enter' && !run.disabled) run.click(); });
+      const confirm = createConfirmBox({
+        h, id: 'fixConfirm',
+        label: '确认后一次执行上面的修复项（每项执行后自动复扫核验，失败自动回滚）',
+        phrase: lv.confirmPhrase,
+        extra: h('div', { class: 'drawer-foot' }, run),
+        onInput: value => { run.disabled = value !== lv.confirmPhrase; },
+        onEnter: () => { if (!run.disabled) run.click(); },
+      });
       const result = h('div');
       run.addEventListener('click', () => {
         run.disabled = true;
-        input.disabled = true;
+        confirm.input.disabled = true;
         const expect = runnable.map(x => ({ actionId: x.actionId, params: x.params }));
-        runFixJob({ level, dryRun: false, confirmText: input.value, expect }, result, async out => {
+        runFixJob({ level, dryRun: false, confirmText: confirm.input.value, expect }, result, async out => {
           if (out) {
             result.append(h('h4', null, '修复结果'), fixItemsTable(out.items));
             if (out.aborted) result.append(callout('danger', out.aborted, I.fail));
@@ -1114,7 +1155,7 @@ import { createReportView } from './views/report.js';
             if (out.reportPath) result.append(h('p', { class: 'small sub' }, '修复报告：', h('span', { class: 'path' }, out.reportPath)));
           }
           await refreshState();
-          S.viewingId = S.latestId;
+          store.set('viewingId', S.latestId);
           await loadScan(S.latestId);
           await refreshActions();
           await refreshHistory();
@@ -1122,12 +1163,8 @@ import { createReportView } from './views/report.js';
           render();
         });
       });
-      area.append(h('div', { class: 'confirm-box' },
-        h('label', { class: 'field-label', for: 'fixConfirm' }, '确认后一次执行上面的修复项（每项执行后自动复扫核验，失败自动回滚）'),
-        h('div', { class: 'small sub' }, '请逐字输入：', h('span', { class: 'phrase' }, lv.confirmPhrase)),
-        h('div', { class: 'field' }, input),
-        h('div', { class: 'drawer-foot' }, run)), result);
-      input.focus();
+      area.append(confirm.node, result);
+      confirm.input.focus();
     });
   }
 
@@ -1157,19 +1194,93 @@ import { createReportView } from './views/report.js';
       cards, policy);
   }
 
+  // ---------- 治理台账 ----------
+
+  const isoDate = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+
+  async function decideLedger(key, patch) {
+    try {
+      const res = await api('/api/ledger/decision', { method: 'POST', body: { key, ...patch } });
+      await refreshLedger();
+      render();
+      toast(`台账已更新：${LEDGER_STATUS_LABEL[res.status] || res.status}`);
+      return true;
+    } catch (e) {
+      toast(`台账更新失败：${e.message}`, 'error');
+      return false;
+    }
+  }
+
+  function showAcceptLedger(finding) {
+    if (!isLatest()) return toast('请先切换到最新巡检再修改台账。', 'error');
+    const days = ((S.state && S.state.ledger && S.state.ledger.acceptedReviewDays) || {})[finding.severity] || 365;
+    const today = new Date();
+    const max = addDays(today, days);
+    const reason = h('textarea', { class: 'input', rows: '3', placeholder: '例如：常驻工作区，已确认不会清理' });
+    const date = h('input', { class: 'input', type: 'date', value: isoDate(max), min: isoDate(today), max: isoDate(max) });
+    const run = h('button', { class: 'btn primary', disabled: true }, '接受并设置复核');
+    const sync = () => { run.disabled = !reason.value.trim() || !date.value; };
+    reason.addEventListener('input', sync);
+    date.addEventListener('change', sync);
+    const body = h('div', null,
+      callout('warn', '接受只影响默认视图与提醒，不改变保护闸门、动作可用性或一键修复。高风险会一直计数，报告附录也会保留。', I.shield),
+      h('label', { class: 'field-label' }, '原因（必填，最多 500 字）'), reason,
+      h('label', { class: 'field-label' }, `复核日期（最远 ${isoDate(max)}，${days} 天）`), date,
+      h('div', { class: 'drawer-foot' }, run));
+    run.addEventListener('click', async () => {
+      run.disabled = true;
+      const ok = await decideLedger(finding.key, { status: 'accepted', reason: reason.value.trim(), reviewAt: date.value });
+      if (ok) closeDrawer(); else run.disabled = false;
+    });
+    openDrawer(`接受：${finding.title}`, body);
+    reason.focus();
+    sync();
+  }
+
+  function initLedger() {
+    if (!isLatest()) return toast('请先切换到最新巡检再初始化台账。', 'error');
+    const count = (S.ledger && S.ledger.summary && S.ledger.summary.total) || 0;
+    const run = h('button', { class: 'btn primary', disabled: true }, '初始化台账');
+    const confirm = createConfirmBox({
+      h, id: 'ledgerInitConfirm', label: `逐字输入「${LEDGER_INIT_CONFIRM}」`, phrase: LEDGER_INIT_CONFIRM,
+      extra: h('div', { class: 'drawer-foot' }, run),
+      onInput: value => { run.disabled = value !== LEDGER_INIT_CONFIRM; },
+      onEnter: () => { if (!run.disabled) run.click(); },
+    });
+    run.addEventListener('click', async () => {
+      run.disabled = true;
+      try {
+        await api('/api/ledger/init', { method: 'POST', body: { confirmText: confirm.input.value } });
+        await refreshLedger();
+        render();
+        closeDrawer();
+        toast('台账已初始化：当前发现已标为已知。');
+      } catch (e) {
+        toast(`初始化失败：${e.message}`, 'error');
+        run.disabled = false;
+      }
+    });
+    const body = h('div', null,
+      callout('warn', `把当前 ${count} 条发现标为「已知」。这只改变呈现与提醒，不改变保护闸门、动作可用性或一键修复；以后仍可在治理队列里逐条计划、接受或重新打开。`, I.shield),
+      confirm.node);
+    openDrawer('初始化治理台账', body);
+    confirm.input.focus();
+  }
+
   // ---------- 渲染 ----------
 
   // 视图实例（Phase 5：web/js/views/*.js）
   const { viewHealth } = createHealthView({ chip, dat, drawerBusy, empty, fmtNum, fmtTime, h, isLatest, kv, render, requestElevatedReliability, sectionBrief, sectionHead, sectionMeta, table });
   const { viewOverview } = createOverviewView({ I, ROUTES, S, SEV_ORDER, analysis, callout, chip, dat, empty, fmtBytes, fmtDur, fmtNum, fmtPct, freshnessChip, h, icon, render, sec, sectionHead, sectionStatusChip, sevChip, table, totalText, trendPanel });
-  const { viewNext } = createNextView({ I, RISK_LABEL, S, actionButtonLabel, analysis, callout, chip, empty, executionsForScan, executionKey: actionKey, fixPanel, fmtTime, h, isLatest, startAction });
+  const { viewNext } = createNextView({ I, LEDGER_STATUS_LABEL, RISK_LABEL, S, actionButtonLabel, analysis, callout, chip, decideLedger, empty, executionsForScan, executionKey: actionKey, fixPanel, fmtTime, h, initLedger, isLatest, sectionHead, sevChip, showAcceptLedger, startAction });
   const { viewSystem } = createSystemView({ I, callout, dat, fmtBytes, fmtNum, fmtPct, fmtTime, h, kv, meter, render, sectionBrief, sectionHead, sectionMeta, table });
   const { viewDevenv } = createDevenvView({ callout, chip, dat, h, kv, pathText, render, sectionBrief, sectionHead, sectionMeta, table });
   const { viewAgents } = createAgentsView({ agentStatusChip, chip, dat, drawerBusy, fmtBytes, fmtNum, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table });
   const { viewProcesses } = createProcessesView({ I, S, TASK_STATE_LABEL, analysis, callout, chip, dat, drawerBusy, fmtBytes, fmtPct, fmtTime, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table });
   const { viewGit } = createGitView({ S, callout, chip, dat, fmtBytes, fmtNum, h, kv, pathText, render, sectionBrief, sectionHead, sectionMeta, table });
   const { viewSpace } = createSpaceView({ FRESHNESS_LABEL, analysis, callout, chip, completenessChip, dat, fmtBytes, fmtNum, fmtTime, freshnessChip, h, itemBytes, kv, measureView, pathText, render, safeHttpUrl, sectionBrief, sectionHead, sectionMeta, table, totalText });
-  const { viewHistory } = createHistoryView({ S, api, callout, checkList, chip, empty, fmtTime, h, isLatest, kv, render, showRollback, startAction, statusChip, table });
+  const { viewHistory } = createHistoryView({ S, api, callout, checkList, chip, clearBaseline, empty, fmtBytes, fmtNum, fmtTime, h, isLatest, kv, render, sectionHead, setBaseline, sevChip, showRollback, startAction, statusChip, table });
   const { viewReport } = createReportView({ I, S, api, callout, empty, h, icon, isLatest, render, renderMd, startAction, toast });
 
   const VIEWS = {
@@ -1194,7 +1305,7 @@ import { createReportView } from './views/report.js';
 
   async function onRoute() {
     const id = (location.hash.match(/^#\/([a-z]+)/) || [])[1];
-    S.route = VIEWS[id] ? id : 'overview';
+    store.set('route', VIEWS[id] ? id : 'overview');
     if (S.route === 'history') await refreshHistory();
     render();
   }
@@ -1217,7 +1328,7 @@ import { createReportView } from './views/report.js';
       toast(`无法连接本地服务：${e.message}`, 'error');
     }
     const running = ((S.state && S.state.jobs) || []).find(j => j.status === 'running' && j.kind === 'scan');
-    if (running) trackJob(running.id, { onDone: async () => { await refreshState(); S.viewingId = S.latestId; await loadScan(S.latestId); await refreshActions(); render(); } });
+    if (running) trackJob(running.id, { onDone: async () => { await refreshState(); store.set('viewingId', S.latestId); await loadScan(S.latestId); await refreshActions(); render(); } });
     await onRoute();
   }
 

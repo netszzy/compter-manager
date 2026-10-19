@@ -5,6 +5,7 @@
 const fsp = require('fs').promises;
 const path = require('path');
 const U = require('../util');
+const { ps } = require('../core/ps');
 const { measure, emptyMeasure, PRIORITY_EXT } = require('../probes/fswalk');
 const I = require('../incremental');
 // 占用与进程查询是只读探针（L1），采集层与动作层共用；不再依赖变更层。
@@ -745,12 +746,15 @@ async function run(ctx) {
     ctx.addLimit(`占用检查已用去 ${usedSec} 秒（本 tick 上限 ${OCCUPANCY_BUDGET_MS / 1000} 秒），${budgetSkipped} 个对象未检查`);
   }
 
+  const deliveryOptimization = await collectDeliveryOptimization(ctx);
+
   return {
     method: { allocated: 'lstat.blocks*512', dedup: 'dev:ino', followReparse: false },
     targets: okTargets,
     buildDirs: build.buildDirs,
     buildSummary: build.buildSummary,
     buildDiscovery: build.buildDiscovery,
+    deliveryOptimization,
     configHash,
     codexStandalone: standalone,
     // 账面合计的三态口径：bytes 为该级别已知项之和（全未知为 null），lowerBound 表示含下界/未知项，unknown 是未知项个数。
@@ -761,8 +765,39 @@ async function run(ctx) {
   };
 }
 
+/** 只读枚举传递优化文件；不用 FileId 做任何删除或状态变更。 */
+async function collectDeliveryOptimization(ctx) {
+  const t0 = Date.now();
+  if (ctx && typeof ctx.aborted === 'function' && ctx.aborted()) {
+    return { ok: false, count: null, totalBytes: null, files: [], filesTruncated: false, error: '巡检被取消', ms: 0 };
+  }
+  const r = await U.pwshJson(ps('collect-do'), { timeoutMs: 60000 });
+  const ms = Date.now() - t0;
+  if (!r.ok || !r.data) {
+    const out = { ok: false, count: null, totalBytes: null, files: [], filesTruncated: false, error: r.error || '传递优化枚举失败', ms };
+    ctx.addLimit(`传递优化文件大小未知（${out.error}）；这不是 0`);
+    return out;
+  }
+  const d = r.data;
+  const out = {
+    ok: d.ok === true,
+    count: isNum(d.count) ? d.count : null,
+    totalBytes: isNum(d.totalBytes) ? d.totalBytes : null,
+    files: Array.isArray(d.files) ? d.files.slice(0, 50) : [],
+    filesTruncated: d.filesTruncated === true,
+    error: d.ok === true ? null : (d.error || '传递优化枚举失败'),
+    ms,
+  };
+  if (!out.ok) ctx.addLimit(`传递优化文件大小未知（${out.error}）；这不是 0`);
+  else ctx.addEvidence('space/传递优化只读枚举', { ms, code: 0, stdout: null, stderr: null }, {
+    command: 'Get-CimInstance MSFT_DeliveryOptimizationFile（只读）',
+    note: `${out.count} 个文件，${out.totalBytes == null ? '大小未知' : `${U.toGiB(out.totalBytes, 2)} GiB`}`,
+  });
+  return out;
+}
+
 module.exports = {
-  id: 'space', run,
+  id: 'space', run, collectDeliveryOptimization,
   measureTarget, discoverBuildDirs, buildScan, gitCheck, codexStandalone, collectOccupancy, sampleFiles,
   OCCUPANCY_BUDGET_MS, OCCUPANCY_SAMPLE_LIMIT, LINK_REASON,
   parseVersionName, compareVersionNames, planKeep, stateOf, sumStates,

@@ -13,6 +13,7 @@ const TARGET_ACTION = {
   'npm-cacache': 'cache.npm-clean',
   'pip-cache': 'cache.pip-purge',
   'uv-cache': 'cache.uv-prune',
+  'go-build-cache': 'cache.go-clean',
   'pnpm-store-c': 'cache.pnpm-prune',
   'pnpm-store-e': 'cache.pnpm-prune',
 };
@@ -22,7 +23,7 @@ const ALIAS = { 'pnpm-store-c': 'pnpm-store', 'pnpm-store-e': 'pnpm-store' };
 // cleanRules id → 动作（只有确有对应动作的才登记）。
 const ACTION_BY_CLEAN_ID = {
   'npm-cache': 'cache.npm-clean', 'pip-cache': 'cache.pip-purge',
-  'uv-cache': 'cache.uv-prune', 'pnpm-store': 'cache.pnpm-prune',
+  'uv-cache': 'cache.uv-prune', 'go-build': 'cache.go-clean', 'pnpm-store': 'cache.pnpm-prune',
 };
 
 function aiRoleOf(category, path) {

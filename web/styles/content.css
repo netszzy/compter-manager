@@ -321,6 +321,7 @@ table.grid th.num, table.grid td.num { text-align: right; }
 .action-row:hover { background: var(--surface-2); }
 .action-label { font-size: 12.5px; font-weight: 600; }
 .action-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 2px; color: var(--text-3); font-size: 11px; }
+.ledger-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 
 /* ---------- 一键修复级别 ---------- */
 

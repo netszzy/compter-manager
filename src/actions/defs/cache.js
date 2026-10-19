@@ -36,6 +36,17 @@ def(cacheDef({
   impact: () => ['预计收益取巡检实际占用，是上限不是承诺；prune 只删未引用条目'],
 }));
 def(cacheDef({
+  id: 'cache.go-clean', title: '清理 Go 构建缓存', suggestion: 'cache-b', phrase: '清理 Go 构建缓存',
+  targetIdOf: () => 'go-build-cache', toolId: 'go', toolName: 'Go', busyKind: 'go', strict: true,
+  summaryVerb: '执行 go clean -cache，清空',
+  resolveExe: env => resolveTool(env, 'go'),
+  dirQuery: ['env', 'GOCACHE'],
+  command: exe => ({ display: 'go clean -cache', file: exe, args: ['clean', '-cache'] }),
+  versionArgs: ['version'],
+  keep: () => ['Go 模块缓存（GOMODCACHE）不在本次范围', '已安装的 Go 工具链与 GOPATH 不受影响'],
+  impact: () => ['之后首次构建需要重新编译，可能更慢'],
+}));
+def(cacheDef({
   id: 'cache.pnpm-prune', title: '清理 pnpm 未引用包', suggestion: 'cache-b', phrase: '清理 pnpm 未引用包',
   paramsSpec: { store: "'c'（C 盘 store）或 'e'（E 盘 store）" },
   normalize: p => {

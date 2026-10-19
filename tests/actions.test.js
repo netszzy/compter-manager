@@ -180,12 +180,12 @@ async function wrapperFixture(dir) {
 
 // ---------- 目录与一致性 ----------
 
-test('listActions：28 个动作（2.0 新增 git.quarantine-marker、path.user-clean；3.4 新增进程结束与 AI 旧版本隔离）元数据取自单表，带可用性与实例', async () => {
+test('listActions：29 个动作（2.0 新增 git.quarantine-marker、path.user-clean；3.4 新增进程结束与 AI 旧版本隔离；5.0 新增 Go 缓存）元数据取自单表，带可用性与实例', async () => {
   const dir = await caseDir('list');
   const fx = await wrapperFixture(dir);
   const out = await A.listActions(fx.scan, clone(BASE_CONFIG));
   assert.equal(out.scanId, fx.scan.id);
-  assert.equal(out.actions.length, 28);
+  assert.equal(out.actions.length, 29);
   const AM = require('../src/rules/actionMeta');
   for (const a of out.actions) {
     const m = AM.get(a.id);
@@ -244,6 +244,39 @@ test('cache.npm-clean：打桩 runner 断言确切命令与参数，执行后重
   assert.deepEqual((await A.history(d)).map(r => r.id), [rec.id]);
   assert.equal(A.lockState().locked, false);
   await assert.rejects(A.executePlan(plan.planId, '清理 npm 内容缓存', mkio(), d), /计划不存在/, '计划只能用一次');
+});
+
+test('cache.go-clean：只清 GOCACHE，命令为 go clean -cache，核验目录缩小/消失', async () => {
+  const dir = await caseDir('go');
+  const bin = path.join(dir, 'go', 'bin');
+  const goCmd = path.join(bin, 'go.cmd');
+  await writeFile(goCmd, '@echo off\r\nrem fixture\r\n');
+  const cache = path.join(dir, 'go-build');
+  await writeFile(path.join(cache, 'aa', 'blob'), Buffer.alloc(64 * 1024, 1));
+  const scan = scanOf({
+    devenv: { tools: [{ id: 'go', found: true, path: goCmd }] },
+    space: { targets: [{ id: 'go-build-cache', name: 'Go 构建缓存', path: cache, exists: true, category: 'cache', tier: 'B', allocatedBytes: 65536, complete: true }] },
+  });
+  const runShim = stubRunner(async (file, args) => {
+    const line = args.join(' ');
+    if (line === 'env GOCACHE') return { stdout: `${cache}\r\n` };
+    if (line === 'version') return { stdout: 'go version go1.23.0 windows/amd64\n' };
+    if (line === 'clean -cache') {
+      await fsp.rm(cache, { recursive: true, force: true });
+      return { stdout: '' };
+    }
+    return null;
+  });
+  const d = depsFor(dir, { scan, runShim });
+  const plan = await A.createPlan('cache.go-clean', {}, d);
+  assert.equal(plan.blocked, false, JSON.stringify(plan.prechecks));
+  assert.equal(plan.confirmPhrase, '清理 Go 构建缓存');
+  assert.deepEqual(plan.commands.map(c => [c.file, c.args]), [[goCmd, ['clean', '-cache']]]);
+  assert.equal(plan.expectedGainBytes, 65536);
+  const rec = await A.executePlan(plan.planId, '清理 Go 构建缓存', mkio(), d);
+  assert.equal(rec.status, 'succeeded', JSON.stringify(rec.verify));
+  assert.ok(!fs.existsSync(cache), 'GOCACHE 已被清理');
+  assert.deepEqual(runShim.calls.filter(c => c.args[0] === 'clean').map(c => c.args), [['clean', '-cache']]);
 });
 
 test('确认短语不符被拒，且不执行任何命令、不留执行记录', async () => {
@@ -919,6 +952,31 @@ test('process 保护：系统关键进程、系统目录、勿动名单与自身
     assert.equal(gone.ok, true);
     assert.equal(gone.found, false);
   });
+});
+
+test('process.explain：用巡检已有证据解释父链/分组/启动项/服务/保护，不读取命令行', () => {
+  const scan = scanOf({
+    processes: {
+      top: [
+        { pid: 50, ppid: 4, name: 'Explorer.EXE', exePath: 'C:\\Windows\\explorer.exe', createdAt: 1 },
+        { pid: 100, ppid: 50, name: 'ZCode.exe', exePath: 'C:\\Users\\x\\ZCode.exe', createdAt: 2, group: 'zcode' },
+      ],
+      groups: [{ id: 'zcode', name: 'ZCode', processCount: 2, rootPids: [50, 100] }],
+      startup: {
+        runKeys: [{ name: 'ZCode', command: '"C:\\Users\\x\\ZCode.exe" --autostart', enabled: true }],
+        services: [{ name: 'ZCodeHelper', displayName: 'ZCode Helper', status: 'Running', startType: 'Automatic' }],
+      },
+      protectedHits: [{ kind: 'service', name: 'ZCode.exe', reason: '代理服务' }],
+    },
+  });
+  const proc = scan.sections.processes.data.top[1];
+  const lines = P.explain(scan, proc);
+  assert.ok(lines.some(x => /父进程：Explorer\.EXE（PID 50）/.test(x)), lines.join('\n'));
+  assert.ok(lines.some(x => /进程组：ZCode（2 个进程）/.test(x)), lines.join('\n'));
+  assert.ok(lines.some(x => /Run 键（已启用）/.test(x)), lines.join('\n'));
+  assert.ok(lines.some(x => /服务：ZCodeHelper/.test(x)), lines.join('\n'));
+  assert.ok(lines.some(x => /命中勿动清单/.test(x)), lines.join('\n'));
+  assert.ok(lines.some(x => /未读取命令行/.test(x)));
 });
 
 test('ai.quarantine-old：按 current/pin 隔离旧版本，保留 current，可回滚', async () => {

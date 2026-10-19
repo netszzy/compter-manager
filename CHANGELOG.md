@@ -1,5 +1,53 @@
 # 变更记录
 
+## 5.0.0（2026-10-19）
+
+规划见 [docs/plan-5.0.md](docs/plan-5.0.md)，架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。5.0 同时做「治理台账」与「修复面扩展」；`scan.json` 仍为 schema 2，`apiVersion` 4，新增记录均为独立 schema 1。
+
+**治理台账**
+
+- 新增 `src/rules/findingKeys.js`、`src/governance/ledger.js`、`src/ledgerStore.js` 与 `state/`：发现状态 `new/known/planned/accepted/resolved/reopened`；下一次仍存在且未处理的 `new` 自动转 `known`；只有所属区块本次实测成功时消失才转 `resolved`，复用/跳过/部分完成只记「未重测」。
+- 接受必须有原因与复核日期；高风险最远 30 天、中 90、低/提示 365；路径摘要或严重度变化置 `needsReview`，到期显示 `reviewDue`。页首始终显示已接受高风险计数，报告附录保留。
+- 新增 `ledger list|init|set|reopen`、`GET/POST /api/ledger*` 与「治理队列」界面；首次运行可把当前发现初始化为已知。
+- 新增不变量 I5：台账只影响呈现，不改变动作可用性、保护闸门、一键修复挑选、勿动清单或采集口径；有专门的安全不变性测试。
+- 台账损坏时备份为 `ledger.corrupt-<stamp>.json` 后以空台账恢复；台账写失败不阻塞巡检。
+
+**差异与基线**
+
+- 新增 `src/governance/diff.js`：`diffScans(from,to)` 输出新增/消失/变化/未判定发现、卷可用空间、清理分级、Git/入口/AI/健康指标；不可比区块只进 `notMeasured`，不产生假消失。
+- 每次持久化巡检写 `runs/<id>/diff.json`；新增 `diff [--from|--to|--baseline|--json]`、`GET /api/diff`。
+- 新增 `state/baseline.json`、`baseline set|show|clear`、`GET/POST/DELETE /api/baseline`；基线只做对比参照，不是清理授权；`runs.referencedRunIds` 会保留基线巡检，轮换不删除。
+- 总览新增「自上次相比」，执行记录页新增巡检差异与基线操作。
+
+**报告分层与机器交接**
+
+- `report.md` 收敛为 ≤20 KB 决策摘要；完整证据移到 `evidence.md`；新增 `handoff.json`（schema 1，字段只增不改，不嵌 HTML/凭据/命令行）。
+- `renderSummary` / `renderEvidence` / `renderHandoffJson` 为纯函数；`export.report` 一次写四件套：`<id>-report.md`、`-evidence.md`、`-handoff.md`、`-handoff.json`。
+- 报告页改为「报告摘要 / 证据附录 / 交接说明 / 交接 JSON」；新增 `GET /api/scans/:id/evidence.md` 与 `handoff.json`；CLI 增加 `evidence` 与 `handoff --json`。
+- `pc-audit` 工作流增加台账与差异读取，明确区分新增/已知与 `notMeasured`。
+- 界面冒烟新增真实交互：在临时数据目录点击「初始化台账」、输入确认短语并确认，断言页面出现 29 条已知。
+
+**修复面扩展**
+
+- 新增 `cache.go-clean`：Go 构建缓存（`%LOCALAPPDATA%\go-build`，B 级、manual）；计划用 `go env GOCACHE` 复核目录，执行 `go clean -cache`，不动 GOMODCACHE；缓存清理仍永远不进自动批次。
+- 进程结束计划新增只读「为什么在这里」：父链、进程组、启动项/计划任务/服务匹配与保护原因；只使用巡检已有证据，不读取命令行。
+- 空间采集新增传递优化只读枚举：`MSFT_DeliveryOptimizationFile` 的数量/合计/固定状态/前 50 条明细；不收集含签名参数的 SourceURL，查询失败记未知而不是 0；**5.0 不提供 DO 删除**。
+- `devenv` 新增 Go 工具检测；`managerBusy` 支持 `go`；空间页新增 Go/DO 卡片，证据报告新增 DO 只读小节。
+
+**结构与接口收尾**
+
+- `server.js` 拆为 `src/http/{routes,jobs,static,security}.js`；`cli.js` 拆为 `src/commands/*` 命令表；`web/js/main.js` 抽出 `core/store.js` 与 `ui/confirm.js`。
+- 新增 `state/` 数据目录（`CM_DATA_DIR` 可整体改道）与 `config.ledger`（复核期限、路径样本上限）。
+- `apiVersion` 3 → 4；`scan.json` schema 仍为 2，新增字段只增不改。
+
+**验证**
+
+- `node --test "tests/*.test.js"`：**368/368 通过，0 失败 0 跳过**（新增台账/差异/基线/报告拆分/API/Go/DO/进程解释用例）。
+- 黄金回放：5 个输入 × 47 个文件（新增 `evidence.md`、`handoff.json`，`report.md` 改为摘要），已登记并更新基线。
+- 界面冒烟：`npm run smoke` 空数据与 `--with-data` 均 0 console 错误 / 异常；11 个路由有内容。
+- 真机：连续两次巡检第二次 **0 新增 / 29 已知**；`diff.json` 正确把未重测区块标为 `notMeasured`；真实空间采集枚举 DO 15 个文件/5.47 GiB；Go 动作在夹具上完成计划/执行/核验。
+- 明确留到 5.1：DO 删除、Windows Update/组件存储维护、AI 会话归档；本版不提供这些不可逆入口。
+
 ## 4.0.0（2026-10-19）
 
 规划见 [docs/refactor-4.0-plan.md](docs/refactor-4.0-plan.md)，架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。已确认的决定：4.0 移除 `aggressive` 修复级别与 `playbook` 兼容入口，报告拆分暂缓，导航只做视觉分组，各阶段串行。

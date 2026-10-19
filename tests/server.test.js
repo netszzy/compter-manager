@@ -60,7 +60,7 @@ test('缺少或错误 token 被拒绝', async () => {
   assert.strictEqual((await request({ urlPath: '/api/state', headers: { 'x-cm-token': 'deadbeef' } })).status, 401);
   assert.strictEqual((await request({ urlPath: '/api/state', headers: { 'x-cm-token': token } })).status, 200);
   const state = JSON.parse((await request({ urlPath: '/api/state', headers: { 'x-cm-token': token } })).text);
-  assert.strictEqual(state.apiVersion, 3);
+  assert.strictEqual(state.apiVersion, 4);
   assert.strictEqual(state.scanSchema, 2);
 });
 
