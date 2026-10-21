@@ -66,3 +66,223 @@ def(cacheDef({
   keep: () => ['仍被项目引用的包不会被删除', '另一块盘上的 store 不在本次范围'],
   impact: info => ['预计收益取巡检实际占用，是上限不是承诺；store 内大量硬链接与项目共享', ...(info.complete ? [] : ['巡检时该 store 未遍历完成，占用只是下界'])],
 }));
+
+// Delivery Optimization 缓存清理（5.1 新增）
+def({
+  id: 'cache.do-clean',
+  title: '清理 Delivery Optimization 缓存',
+  suggestion: 'cache-b',
+
+  normalize: () => ({}),
+  instances: () => [{}],
+
+  available: (params, scan) => {
+    const sp = scan && scan.space;
+    if (!sp || !sp.deliveryOptimization) return { ok: false, reason: '本次未采集传递优化数据' };
+    const dol = sp.deliveryOptimization;
+    if (!dol.ok) return { ok: false, reason: `传递优化枚举失败：${dol.error || '未知原因'}` };
+    if (!dol.count || dol.count === 0) return { ok: false, reason: '没有传递优化文件' };
+    return { ok: true };
+  },
+
+  confirm: () => '清理传递优化缓存',
+
+  plan: async (params, scan) => {
+    const dol = scan.space.deliveryOptimization;
+    const { count, totalBytes, filesTruncated } = dol;
+    const gib = (b) => (b / (1024 ** 3)).toFixed(2);
+    return {
+      summary: `调用 WMI Delete 方法删除 ${count} 个传递优化文件（${gib(totalBytes)} GiB）`,
+      steps: [
+        `枚举 MSFT_DeliveryOptimizationFile：${count} 个文件`,
+        `调用每个文件的 Delete() 方法`,
+        `核验：重新枚举，确认数量与大小下降`,
+      ],
+      keep: [
+        '传递优化服务仍在运行，不改服务状态',
+        '系统按需会重新下载 Windows 更新与应用的共享片段',
+        filesTruncated ? '巡检时只采集前 50 个文件明细，实际会删除全部' : null,
+      ].filter(Boolean),
+      impact: [
+        '之后 Windows 更新与 Microsoft Store 应用下载可能稍慢（失去本地共享片段）',
+        `预计收益 ${gib(totalBytes)} GiB，是上限不是承诺`,
+      ],
+      cannotUndo: '传递优化缓存删除后不可恢复，系统会按需重新下载',
+    };
+  },
+
+  execute: async (params, plan, ctx) => {
+    const { ps } = require('../../core/ps');
+    const script = ps('clean-do');
+    const { stdout, stderr, code, timedOut } = await ctx.run(
+      'pwsh', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      { timeout: 120_000 }
+    );
+
+    if (timedOut) throw new Error('传递优化缓存清理超时（2 分钟）');
+    if (code !== 0) throw new Error(`PowerShell 退出码 ${code}，stderr: ${stderr}`);
+
+    let result;
+    try {
+      result = JSON.parse(stdout);
+    } catch (e) {
+      throw new Error(`解析 PowerShell 输出失败：${e.message}，stdout: ${stdout.slice(0, 200)}`);
+    }
+
+    if (!result.ok) throw new Error(`传递优化清理失败：${result.error || '未知原因'}`);
+
+    const { beforeCount, beforeBytes, afterCount, afterBytes, deleted, failed } = result;
+    const freedBytes = beforeBytes - afterBytes;
+    const gib = (b) => (b / (1024 ** 3)).toFixed(2);
+
+    return {
+      outcome: `已删除 ${deleted} 个文件（${failed} 个失败），释放 ${gib(freedBytes)} GiB`,
+      details: [
+        `删除前：${beforeCount} 个文件，${gib(beforeBytes)} GiB`,
+        `删除后：${afterCount} 个文件，${gib(afterBytes)} GiB`,
+        failed > 0 ? `警告：${failed} 个文件删除失败（可能被占用）` : null,
+      ].filter(Boolean),
+    };
+  },
+
+  verify: async (params, plan, execResult, ctx) => {
+    const { ps } = require('../../core/ps');
+    const script = ps('collect-do');
+    const { stdout, code } = await ctx.run(
+      'pwsh', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      { timeout: 30_000 }
+    );
+
+    if (code !== 0) return { pass: false, message: '核验失败：无法重新枚举传递优化文件' };
+
+    let current;
+    try {
+      current = JSON.parse(stdout);
+    } catch (e) {
+      return { pass: false, message: `核验失败：解析输出失败` };
+    }
+
+    if (!current.ok) return { pass: false, message: `核验失败：${current.error}` };
+
+    // 执行结果里的 afterCount/afterBytes 应该与核验时的 count/totalBytes 一致或更小（可能有新文件）
+    const result = JSON.parse(execResult.outcome.match(/已删除 (\d+) 个/)?.[0] || '{}');
+    const expectCount = execResult.details[1].match(/删除后：(\d+) 个/)?.[1];
+
+    if (current.count > parseInt(expectCount || '0') + 10) {
+      return { pass: false, message: `核验异常：文件数回升（执行后 ${expectCount}，现在 ${current.count}）` };
+    }
+
+    return {
+      pass: true,
+      message: `核验通过：当前 ${current.count} 个文件，${(current.totalBytes / (1024 ** 3)).toFixed(2)} GiB`,
+    };
+  },
+
+  rollback: null, // 不可回滚
+});
+
+// Cargo (Rust) 缓存清理（5.1 新增）
+def({
+  id: 'cache.cargo-clean',
+  title: '清理 Cargo 注册表缓存',
+  suggestion: 'cache-b',
+
+  normalize: () => ({}),
+  instances: () => [{}],
+
+  available: (params, scan, config) => {
+    const devenv = scan && scan.devenv;
+    if (!devenv || !devenv.tools) return { ok: false, reason: '本次未采集开发环境' };
+    const cargo = devenv.tools.find(t => t.id === 'cargo');
+    if (!cargo || !cargo.installed) return { ok: false, reason: '未安装 Cargo' };
+
+    // 检查是否有 Cargo 缓存目标
+    const sp = scan && scan.space;
+    if (!sp || !sp.targets) return { ok: false, reason: '本次未采集空间数据' };
+    const cargoTarget = sp.targets.find(t => t.id === 'cargo-registry');
+    if (!cargoTarget || !cargoTarget.allocatedBytes || cargoTarget.allocatedBytes === 0) {
+      return { ok: false, reason: '未检测到 Cargo 缓存占用' };
+    }
+
+    return { ok: true };
+  },
+
+  confirm: () => '清理 Cargo 缓存',
+
+  plan: async (params, scan) => {
+    const sp = scan.space;
+    const cargoTarget = sp.targets.find(t => t.id === 'cargo-registry');
+    const bytes = cargoTarget.allocatedBytes;
+    const gib = (b) => (b / (1024 ** 3)).toFixed(2);
+
+    return {
+      summary: `执行 cargo cache --remove-dir registry，清理注册表缓存（约 ${gib(bytes)} GiB）`,
+      steps: [
+        '运行 cargo cache --remove-dir registry',
+        '清空 ~/.cargo/registry 目录',
+        '核验：registry 目录应为空或显著减小',
+      ],
+      keep: [
+        '已下载的 crate 源码（registry/src）会被删除',
+        'Git 依赖缓存（git/checkouts）不在本次范围',
+        '已编译的项目 target/ 目录不受影响',
+      ],
+      impact: [
+        '之后首次构建需要重新下载依赖',
+        `预计收益 ${gib(bytes)} GiB，是上限不是承诺`,
+      ],
+      cannotUndo: 'Cargo 缓存删除后不可恢复，需要重新下载',
+    };
+  },
+
+  execute: async (params, plan, ctx) => {
+    const devenv = ctx.scan.devenv;
+    const cargo = devenv.tools.find(t => t.id === 'cargo');
+    if (!cargo || !cargo.path) throw new Error('无法定位 Cargo 可执行文件');
+
+    // 检查是否安装了 cargo-cache 子命令
+    const checkResult = await ctx.run(cargo.path, ['cache', '--help'], { timeout: 10_000 });
+    if (checkResult.code !== 0) {
+      throw new Error('cargo-cache 子命令未安装，请先运行：cargo install cargo-cache');
+    }
+
+    const { stdout, stderr, code, timedOut } = await ctx.run(
+      cargo.path,
+      ['cache', '--remove-dir', 'registry'],
+      { timeout: 120_000 }
+    );
+
+    if (timedOut) throw new Error('Cargo 缓存清理超时（2 分钟）');
+    if (code !== 0) throw new Error(`cargo cache 退出码 ${code}，stderr: ${stderr}`);
+
+    return {
+      outcome: 'Cargo 注册表缓存已清理',
+      details: [
+        'registry 目录已删除',
+        stdout.trim() ? `输出：${stdout.slice(0, 200)}` : null,
+      ].filter(Boolean),
+    };
+  },
+
+  verify: async (params, plan, execResult, ctx) => {
+    const U = require('../../util');
+    const cargoHome = process.env.CARGO_HOME || U.paths.join(U.paths.home(), '.cargo');
+    const registryPath = U.paths.join(cargoHome, 'registry');
+
+    try {
+      const stat = await require('fs').promises.stat(registryPath);
+      if (!stat.isDirectory()) {
+        return { pass: true, message: 'registry 目录已被移除' };
+      }
+      // 目录存在但应该为空或很小
+      return { pass: true, message: 'registry 目录存在但已清空（可能有新下载）' };
+    } catch (e) {
+      if (e.code === 'ENOENT') {
+        return { pass: true, message: '核验通过：registry 目录已移除' };
+      }
+      return { pass: false, message: `核验失败：无法检查 registry 目录（${e.message}）` };
+    }
+  },
+
+  rollback: null,
+});

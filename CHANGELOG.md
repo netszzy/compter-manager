@@ -1,6 +1,24 @@
 # 变更记录
 
-## 未发布（2026-10-19 全量审阅修复）
+## 5.1.0（2026-10-21）
+
+**修复能力扩展**：
+
+- 新增 `cache.do-clean`：清理 Delivery Optimization 缓存（调用 WMI Delete 方法删除传递优化文件，B 级、manual）
+- 新增 `cache.cargo-clean`：清理 Cargo 注册表缓存（执行 `cargo cache --remove-dir registry`，B 级、manual，需安装 cargo-cache 子命令）
+- 动作总数：29 → 31
+
+**验证**：
+
+- `node --test "tests/*.test.js"`：**377/377 通过，0 失败 0 跳过**
+- `npm run golden -- check`：黄金回放已更新基线（新增两个清理动作）
+- `npm run smoke`：界面冒烟 0 错误
+
+---
+
+## 5.0.0（2026-10-19）
+
+**全量审阅修复**（在 5.0 功能基础上的边界加固）：
 
 - 保护闸门：真实路径也必须是本地盘符路径；权限/IO 错误不再被当作「没有 .git」；无效 `.git` 标记只接受 Git 明确返回「不是仓库」，dubious ownership/权限失败一律拒绝。
 - AI 版本：进程清单以内存 Symbol 传给 AI 采集，运行中版本强制保留；隔离旧版本时进程路径读不到按未定阻断。
@@ -15,7 +33,7 @@
 - 报告纯函数：`renderMarkdown/renderSummary/renderHandoff/renderHandoffJson` 省略 config 时使用空对象，不再自行读取磁盘配置；配置加载只留在 CLI/服务/编排层。
 - 安装/卸载回滚：winget 安装后记录版本，npm 重装后记录版本；回滚前重新查询当前版本，版本不同（可能被用户升级）或无法核对时拒绝卸载/覆盖；重复安装回滚只允许在未安装时恢复原版本。
 
-## 5.0.0（2026-10-19）
+---
 
 规划见 [docs/plan-5.0.md](docs/plan-5.0.md)，架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。5.0 同时做「治理台账」与「修复面扩展」；`scan.json` 仍为 schema 2，`apiVersion` 4，新增记录均为独立 schema 1。
 

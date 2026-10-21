@@ -21,9 +21,9 @@ const row = (o = {}) => ({
 const issuesOf = (defs, meta) => C.registryIssues(defs, meta);
 const has = (issues, re) => issues.some(s => re.test(s));
 
-test('真实注册表：元数据表自检无问题，29 个动作与行为一一配对', () => {
+test('真实注册表：元数据表自检无问题，31 个动作与行为一一配对', () => {
   assert.deepEqual(AM.validate(), []);
-  assert.equal(AM.IDS.length, 29);
+  assert.equal(AM.IDS.length, 31);
   assert.deepEqual([...C.ACTION_IDS].sort(), [...AM.IDS].sort());
   for (const d of C.DEFS) assert.equal(d.risk, AM.get(d.id).risk, d.id);
   assert.deepEqual([...C.PURGEABLE].sort(), ['ai.quarantine-old', 'build.quarantine', 'codex.quarantine-old']);

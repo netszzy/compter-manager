@@ -183,12 +183,12 @@ async function wrapperFixture(dir) {
 
 // ---------- 目录与一致性 ----------
 
-test('listActions：29 个动作（2.0 新增 git.quarantine-marker、path.user-clean；3.4 新增进程结束与 AI 旧版本隔离；5.0 新增 Go 缓存）元数据取自单表，带可用性与实例', async () => {
+test('listActions：31 个动作（2.0 新增 git.quarantine-marker、path.user-clean；3.4 新增进程结束与 AI 旧版本隔离；5.0 新增 Go 缓存；5.1 新增 DO 清理与 Cargo 缓存）元数据取自单表，带可用性与实例', async () => {
   const dir = await caseDir('list');
   const fx = await wrapperFixture(dir);
   const out = await A.listActions(fx.scan, clone(BASE_CONFIG));
   assert.equal(out.scanId, fx.scan.id);
-  assert.equal(out.actions.length, 29);
+  assert.equal(out.actions.length, 31);
   const AM = require('../src/rules/actionMeta');
   for (const a of out.actions) {
     const m = AM.get(a.id);

@@ -75,6 +75,12 @@ const ROWS = {
   'cache.pnpm-prune': { kind: 'cleanup', risk: 'medium', tier: 'B', ui: PLAN, refresh: ['space'],
     traits: { writesDisk: true, needsIdle: 'packageManager' },
     autofix: { level: 'manual', why: CACHE_WHY_IRREVERSIBLE, rollback: CACHE_ROLLBACK } },
+  'cache.do-clean': { kind: 'cleanup', risk: 'medium', tier: 'B', ui: PLAN, refresh: ['space'],
+    traits: { writesDisk: true },
+    autofix: { level: 'manual', why: '清理传递优化缓存：不可回滚，但系统会按需重新下载', rollback: '不可回滚（系统按需重新下载）' } },
+  'cache.cargo-clean': { kind: 'cleanup', risk: 'medium', tier: 'B', ui: PLAN, refresh: ['space'],
+    traits: { writesDisk: true },
+    autofix: { level: 'manual', why: CACHE_WHY_REDOWNLOAD, rollback: CACHE_ROLLBACK } },
 
   'build.quarantine': { kind: 'quarantine', risk: 'medium', tier: 'B', ui: PLAN, refresh: ['space'], purgeable: true,
     traits: { writesDisk: true },
