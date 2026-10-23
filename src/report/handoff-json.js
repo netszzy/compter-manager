@@ -3,6 +3,7 @@
 const { ensureAnalysis, objs, strs, isNum } = require('./util.js');
 
 const arr = v => (Array.isArray(v) ? v : []);
+const pathsOf = (list, limit = 50) => arr(list).map(x => x && x.path).filter(Boolean).slice(0, limit);
 const briefFinding = f => ({
   id: f.id, key: f.key || null, severity: f.severity, category: f.category, section: f.section,
   title: f.title, paths: arr(f.paths).slice(0, 20),
@@ -70,6 +71,25 @@ function renderHandoffJson(scan, config, context = {}) {
       changed: arr(d.findings && d.findings.changed).map(x => x.key),
       notMeasured: arr(d.findings && d.findings.notMeasured).map(x => x.key),
       limits: arr(d.limits),
+      repos: d.repos ? {
+        comparable: d.repos.comparable === true,
+        counts: d.repos.counts || null,
+        added: pathsOf(d.repos.added),
+        removed: pathsOf(d.repos.removed),
+        dirtyAdded: pathsOf(arr(d.repos.changed).filter(x => arr(x.changes).includes('dirty') && x.after && x.after.dirty === true)),
+        dirtyRemoved: pathsOf(arr(d.repos.changed).filter(x => arr(x.changes).includes('dirty') && x.after && x.after.dirty === false)),
+        unknown: pathsOf(d.repos.unknown),
+        truncated: d.repos.truncated === true,
+      } : null,
+      spaceTargets: d.spaceTargets ? {
+        comparable: d.spaceTargets.comparable === true,
+        counts: d.spaceTargets.counts || null,
+        changed: arr(d.spaceTargets.targets).filter(x => isNum(x.delta) && x.delta !== 0).slice(0, 20)
+          .map(x => ({ id: x.id, label: x.label || null, delta: x.delta })),
+        added: arr(d.spaceTargets.added).map(x => x.id).slice(0, 50),
+        removed: arr(d.spaceTargets.removed).map(x => x.id).slice(0, 50),
+        truncated: d.spaceTargets.truncated === true,
+      } : null,
     } : null,
     baseline: context.baseline || null,
   };

@@ -1,7 +1,12 @@
 // 视图：执行记录（Phase 5 自 app.js 迁出，正文未改）。
 // 所有依赖经 ctx 注入：视图之间不互相调用，只读共享状态对象。
+const REPO_CHANGE_LABEL = {
+  dirty: '改动状态', tracked: '已跟踪改动', untracked: '未跟踪条目', conflicts: '冲突', stash: 'stash',
+  branch: '分支', head: '提交', upstream: '上游', ahead: '领先', behind: '落后', worktree: 'Worktree',
+};
+
 export function createHistoryView(ctx) {
-  const { S, api, callout, checkList, chip, clearBaseline, empty, fmtBytes, fmtNum, fmtTime, h, isLatest, kv, render, sectionHead, setBaseline, sevChip, showRollback, startAction, statusChip, table } = ctx;
+  const { S, api, callout, checkList, chip, clearBaseline, empty, fmtBytes, fmtNum, fmtTime, h, isLatest, kv, pathText, render, sectionHead, setBaseline, sevChip, showRollback, startAction, statusChip, table } = ctx;
 
   function diffPanel() {
     const d = S.diff;
@@ -55,6 +60,56 @@ export function createHistoryView(ctx) {
       { key: 'label', label: '指标' }, { key: 'before', label: `源 ${d.from}`, num: true },
       { key: 'after', label: `目标 ${d.to}`, num: true }, { key: 'delta', label: '变化', num: true },
     ], rows));
+
+    const repo = d.repos;
+    if (repo && repo.comparable) {
+      const repoRows = [];
+      const changeText = x => (x.changes || []).map(c => REPO_CHANGE_LABEL[c] || c).join('、');
+      const stateText = r => `${r.dirty === true ? '有改动' : r.dirty === false ? '干净' : '未知'}${r.branch ? ` · ${r.branch}` : ''}`;
+      for (const x of (repo.changed || [])) repoRows.push({ kind: '变化', path: x.path, detail: changeText(x), before: stateText(x.before), after: stateText(x.after) });
+      for (const x of (repo.added || [])) repoRows.push({ kind: '新发现', path: x.path, detail: x.dirty ? '有改动' : '干净', before: '未发现', after: stateText(x) });
+      for (const x of (repo.removed || [])) repoRows.push({ kind: '不再发现', path: x.path, detail: x.dirty ? '删除前有改动' : '', before: stateText(x), after: '未发现' });
+      for (const x of (repo.unknown || [])) repoRows.push({ kind: '状态未知', path: x.path, detail: '', before: '', after: '未知' });
+      if (repoRows.length) {
+        const body = table([
+          { key: 'kind', label: '变化', render: r => chip(r.kind, r.kind === '变化' ? 'medium' : r.kind === '状态未知' ? 'outline' : 'accent') },
+          { key: 'path', label: '工作副本', render: r => pathText(r.path) },
+          { key: 'detail', label: '说明' },
+          { key: 'before', label: `源 ${d.from}`, render: r => h('span', { class: 'small sub' }, r.before || '') },
+          { key: 'after', label: `目标 ${d.to}`, render: r => h('span', { class: 'small sub' }, r.after || '') },
+        ], repoRows);
+        box.append(h('h4', null, '仓库变化'), repoRows.length > 12
+          ? h('details', { class: 'fold' }, h('summary', null, `展开 ${repoRows.length} 条`), body)
+          : body);
+      } else if (repo.counts && (repo.counts.notMeasuredAdded || repo.counts.notMeasuredRemoved)) {
+        box.append(h('p', { class: 'muted small' }, `仓库列表不完整：新增至少 ${repo.counts.notMeasuredAdded} 个、不再发现至少 ${repo.counts.notMeasuredRemoved} 个，未列明细。`));
+      }
+    }
+
+    const space = d.spaceTargets;
+    if (space && space.comparable) {
+      const spaceRows = [];
+      const bytes = v => (v == null ? '未知' : fmtBytes(v));
+      for (const x of (space.targets || [])) spaceRows.push({
+        label: x.label || x.id, path: x.path, before: bytes(x.before), after: bytes(x.after),
+        delta: x.delta == null ? '未知' : `${x.delta > 0 ? '+' : '-'}${fmtBytes(Math.abs(x.delta))}`,
+        grown: x.delta > 0, unknown: x.delta == null,
+      });
+      for (const x of (space.added || [])) spaceRows.push({ label: x.label || x.id, path: x.path, before: '未测量', after: bytes(x.bytes), delta: '新增', grown: false, unknown: true });
+      for (const x of (space.removed || [])) spaceRows.push({ label: x.label || x.id, path: x.path, before: bytes(x.bytes), after: '未测量', delta: '移除', grown: false, unknown: true });
+      if (spaceRows.length) {
+        const body = table([
+          { key: 'label', label: '空间目标', render: r => h('div', null, h('strong', null, r.label), r.path ? h('div', { class: 'mono muted small' }, r.path) : null) },
+          { key: 'before', label: `源 ${d.from}`, num: true },
+          { key: 'after', label: `目标 ${d.to}`, num: true },
+          { key: 'delta', label: '变化', num: true, render: r => chip(r.delta, r.unknown ? 'outline' : r.grown ? 'medium' : 'ok') },
+        ], spaceRows);
+        box.append(h('h4', null, '空间目标变化（正数表示增长）'), spaceRows.length > 12
+          ? h('details', { class: 'fold' }, h('summary', null, `展开 ${spaceRows.length} 项`), body)
+          : body);
+      }
+    }
+
     if ((d.limits || []).length) box.append(h('details', null, h('summary', { class: 'small muted' }, `口径限制 ${d.limits.length} 条`),
       h('ul', { class: 'small sub' }, d.limits.map(x => h('li', null, x)))));
     return box;

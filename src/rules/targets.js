@@ -15,6 +15,7 @@ const TARGET_ACTION = {
   'pip-cache': 'cache.pip-purge',
   'uv-cache': 'cache.uv-prune',
   'go-build-cache': 'cache.go-clean',
+  'cargo-registry': 'cache.cargo-clean',
   'pnpm-store-c': 'cache.pnpm-prune',
   'pnpm-store-e': 'cache.pnpm-prune',
 };

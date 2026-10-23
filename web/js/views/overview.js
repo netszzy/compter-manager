@@ -61,11 +61,14 @@ export function createOverviewView(ctx) {
     if (a) {
       const d = S.diff;
       if (d && d.from) {
+        const repoCounts = d.repos && d.repos.counts;
         const chips = h('div', { class: 'chips' },
           chip(`新增 ${d.findings.added.length}`, 'accent'),
           d.findings.removed.length ? chip(`消失 ${d.findings.removed.length}`, 'ok') : null,
           d.findings.changed.length ? chip(`变化 ${d.findings.changed.length}`, 'medium') : null,
-          d.findings.notMeasured.length ? chip(`未判定 ${d.findings.notMeasured.length}`, 'outline') : null);
+          d.findings.notMeasured.length ? chip(`未判定 ${d.findings.notMeasured.length}`, 'outline') : null,
+          repoCounts && repoCounts.dirtyAdded ? chip(`新变脏仓库 ${repoCounts.dirtyAdded}`, 'medium') : null,
+          repoCounts && repoCounts.dirtyRemoved ? chip(`变干净仓库 ${repoCounts.dirtyRemoved}`, 'ok') : null);
         const rows = [];
         for (const v of d.metrics.volumes || []) {
           if (v.delta == null || v.delta === 0) continue;
@@ -80,8 +83,11 @@ export function createOverviewView(ctx) {
           if (!x || x.delta == null || x.delta === 0) continue;
           rows.push({ label: `${tier} 级清理候选`, delta: x.delta, text: `${x.delta > 0 ? '+' : '-'}${fmtBytes(Math.abs(x.delta))}`, worse: x.delta > 0 });
         }
+        for (const x of ((d.spaceTargets && d.spaceTargets.targets) || []).filter(t => typeof t.delta === 'number' && t.delta !== 0).slice(0, 3)) {
+          rows.push({ label: `空间目标 ${x.label || x.id}`, delta: x.delta, text: `${x.delta > 0 ? '+' : '-'}${fmtBytes(Math.abs(x.delta))}`, worse: x.delta > 0 });
+        }
         main.append(h('div', { class: 'section' },
-          sectionHead('自上次相比', `${d.from} → ${d.to}`), chips,
+          sectionHead('自上次相比', h('span', null, `${d.from} → ${d.to} · `, h('a', { class: 'small', href: '#/history' }, '仓库与空间明细'))), chips,
           rows.length ? table([
             { key: 'label', label: '指标' },
             { key: 'text', label: '变化', num: true },

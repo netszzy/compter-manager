@@ -40,3 +40,34 @@ test('证据全文仍保留九章；交接 JSON 稳定、可序列化、路径�
   const text = JSON.stringify(json, null, 2);
   assert.doesNotThrow(() => JSON.parse(text));
 });
+
+test('摘要与交接 JSON 带仓库级/空间目标级变化，并保持路径上限', () => {
+  const repo = path => ({ path, dirty: true, branch: 'main', trackedChanges: 1, untrackedEntries: 0, conflicts: 0, stashCount: 0, statusOk: true });
+  const diff = {
+    from: '20261018-000001', to: '20261019-000001',
+    findings: { added: [], removed: [], changed: [], notMeasured: [] },
+    metrics: { volumes: [], cleanup: { A: { delta: 0 }, B: { delta: 0 } }, git: { comparable: true, dirtyRepos: { delta: 1 } } },
+    repos: {
+      comparable: true,
+      counts: { added: 1, removed: 1, changed: 1, dirtyAdded: 1, dirtyRemoved: 0, discoveredDirty: 0, removedDirty: 0, statusUnknown: 0, notMeasuredAdded: 0, notMeasuredRemoved: 0 },
+      added: [], removed: [], unknown: [],
+      changed: [{ path: 'C:\\repo\\new-dirty', changes: ['dirty'], before: repo('C:\\repo\\new-dirty'), after: repo('C:\\repo\\new-dirty') }],
+      truncated: false,
+    },
+    spaceTargets: {
+      comparable: true,
+      counts: { added: 0, removed: 0, changed: 1, grew: 1, shrank: 0, unknown: 0 },
+      targets: [{ id: 'npm-cache', label: 'npm 缓存', before: 100, after: 200, delta: 100 }],
+      added: [], removed: [], truncated: false,
+    },
+    limits: [],
+  };
+  const md = R.renderSummary(scan, config, { diff });
+  assert.match(md, /新增变脏仓库 1/);
+  assert.match(md, /新增变脏：.*new-dirty/);
+  assert.match(md, /空间目标 npm 缓存 \+100 B/);
+  const json = R.renderHandoffJson(scan, config, { diff });
+  assert.deepEqual(json.diff.repos.dirtyAdded, ['C:\\repo\\new-dirty']);
+  assert.deepEqual(json.diff.spaceTargets.changed, [{ id: 'npm-cache', label: 'npm 缓存', delta: 100 }]);
+  assert.equal(json.diff.spaceTargets.counts.grew, 1);
+});

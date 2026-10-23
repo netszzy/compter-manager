@@ -12,6 +12,8 @@ const H = require('./_sys-helpers');
 const TOOL_DEFS = [
   { id: 'git', name: 'Git', how: 'exec' },
   { id: 'go', name: 'Go', how: 'exec' },
+  { id: 'cargo', name: 'Cargo', how: 'exec' },
+  { id: 'cargo-cache', name: 'cargo-cache', how: 'exec' },
   { id: 'node', name: 'Node.js', how: 'exec' },
   { id: 'python', name: 'Python', how: 'exec' },
   { id: 'npm', name: 'npm', how: 'package', pkgNames: ['npm'] },

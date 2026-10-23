@@ -6,12 +6,14 @@ try {
   $all = @(Get-CimInstance -Namespace $ns -ClassName MSFT_DeliveryOptimizationFile -ErrorAction Stop)
   $sum = [int64]0
   foreach ($f in $all) { if ($null -ne $f.FileSize) { $sum += [int64]$f.FileSize } }
-  $top = @($all | Sort-Object FileSize -Descending | Select-Object -First 50 | ForEach-Object {
+  $full = $env:CM_DO_FULL -eq '1'
+  $selected = if ($full) { $all } else { @($all | Sort-Object FileSize -Descending | Select-Object -First 50) }
+  $top = @($selected | ForEach-Object {
     [ordered]@{
       fileId = [string]$_.FileId
       fileSize = [int64]$_.FileSize
-      fileSizeInCache = [int64]$_.FileSizeInCache
-      isPinned = [bool]$_.IsPinned
+      fileSizeInCache = if ($null -eq $_.FileSizeInCache) { $null } else { [int64]$_.FileSizeInCache }
+      isPinned = if ($null -eq $_.IsPinned) { $null } else { [bool]$_.IsPinned }
       status = [int]$_.Status
     }
   })
@@ -20,7 +22,8 @@ try {
     count = [int]$all.Count
     totalBytes = $sum
     files = $top
-    filesTruncated = [bool]($all.Count -gt 50)
+    filesTruncated = [bool](-not $full -and $all.Count -gt 50)
+    isAdmin = if ($full) { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } else { $null }
     error = $null
   } | ConvertTo-Json -Depth 4 -Compress
 } catch {

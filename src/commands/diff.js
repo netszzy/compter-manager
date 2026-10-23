@@ -38,6 +38,25 @@ async function run() {
     if (!x || x.delta == null || x.delta === 0) continue;
     out(`  ${tier} 级候选 ${x.delta > 0 ? '+' : ''}${(x.delta / 1073741824).toFixed(2)} GiB`);
   }
+  if (d.repos && d.repos.comparable) {
+    const c = d.repos.counts || {};
+    if (c.added || c.removed || c.changed || c.statusUnknown) {
+      out(`  仓库：新发现 ${c.added || 0} / 不再发现 ${c.removed || 0} / 变化 ${c.changed || 0}`
+        + `（新增变脏 ${c.dirtyAdded || 0}，变干净 ${c.dirtyRemoved || 0}${c.statusUnknown ? `，状态未知 ${c.statusUnknown}` : ''}）`);
+    }
+    for (const x of (d.repos.changed || []).slice(0, 10)) out(`    ~ ${x.path}（${x.changes.join('、')}）`);
+    for (const x of (d.repos.added || []).slice(0, 10)) out(`    + ${x.path}`);
+    for (const x of (d.repos.removed || []).slice(0, 10)) out(`    - ${x.path}`);
+    if (d.repos.truncated) out('    （明细已截断，完整内容见 diff.json）');
+  }
+  if (d.spaceTargets && d.spaceTargets.comparable) {
+    const rows = (d.spaceTargets.targets || []).filter(x => typeof x.delta === 'number' && x.delta !== 0);
+    if (rows.length) {
+      out('  空间目标：');
+      for (const x of rows.slice(0, 10)) out(`    ${x.label || x.id} ${x.delta > 0 ? '+' : ''}${(x.delta / 1073741824).toFixed(2)} GiB`);
+      if (rows.length > 10) out(`    （另有 ${rows.length - 10} 项）`);
+    }
+  }
   for (const l of d.limits) out(`  限制：${l}`);
 }
 

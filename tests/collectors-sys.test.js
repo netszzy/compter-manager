@@ -720,6 +720,8 @@ test('devenv.run：打桩 runner 与夹具目录，WSL 只用 --list --verbose',
   const py311 = mkfile(path.join(L, 'Programs', 'Python', 'Python311', 'python.exe'));
   const storePy = path.join(L, 'Microsoft', 'WindowsApps', 'python.exe');
   const uvExe = mkfile(path.join(UP, '.local', 'bin', 'uv.exe'));
+  const cargoExe = mkfile(path.join(UP, '.cargo', 'bin', 'cargo.exe'));
+  const cargoCacheExe = mkfile(path.join(UP, '.cargo', 'bin', 'cargo-cache.exe'));
   const winget = mkfile(path.join(L, 'Microsoft', 'WindowsApps', 'winget.exe'));
   const pyExe = mkfile(path.join(L, 'Programs', 'Python', 'Launcher', 'py.exe'));
   const wslExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wsl.exe');
@@ -730,6 +732,7 @@ test('devenv.run：打桩 runner 与夹具目录，WSL 只用 --list --verbose',
       git: [git], node: [nodeSys, nodePnpm], python: [py311, storePy], npm: [path.join(PF, 'nodejs', 'npm'), npmCmd],
       pnpm: [pnpmCmd], uv: [uvExe], corepack: [corepackCmd], winget: [winget], scoop: [], choco: [],
       wsl: [wslExe], docker: [], py: [pyExe],
+      cargo: [cargoExe], 'cargo-cache': [cargoCacheExe],
     },
     appx: { appInstaller: '1.29.380.0', wsl: '2.7.13.0' },
     lxss: [{ name: 'Ubuntu', basePath: String.raw`\\?\C:\Users\u\wsl-distros\ubuntu`, version: 2 }],
@@ -754,6 +757,8 @@ test('devenv.run：打桩 runner 与夹具目录，WSL 只用 --list --verbose',
     const out = s => ({ ...okRes, stdout: s });
     const k = file.toLowerCase();
     if (k === git.toLowerCase()) return out('git version 2.55.0.windows.5\n');
+    if (k === cargoExe.toLowerCase()) { assert.deepEqual(args, ['--version']); return out('cargo 1.90.0\n'); }
+    if (k === cargoCacheExe.toLowerCase()) { assert.deepEqual(args, ['--version']); return out('cargo-cache 0.8.3\n'); }
     if (k === nodeSys.toLowerCase()) return out('v24.20.0\n');
     if (k === nodePnpm.toLowerCase()) return out('v22.23.0\n');
     if (k === nodeCodex.toLowerCase()) return out('v24.14.0\n');
@@ -774,7 +779,9 @@ test('devenv.run：打桩 runner 与夹具目录，WSL 只用 --list --verbose',
   const data = await devenv.run(ctx);
   const tool = id => data.tools.find(x => x.id === id);
 
-  assert.deepEqual(data.tools.map(x => x.id), ['git', 'go', 'node', 'python', 'npm', 'pnpm', 'uv', 'corepack', 'winget', 'scoop', 'choco', 'wsl', 'docker']);
+  assert.deepEqual(data.tools.map(x => x.id), ['git', 'go', 'cargo', 'cargo-cache', 'node', 'python', 'npm', 'pnpm', 'uv', 'corepack', 'winget', 'scoop', 'choco', 'wsl', 'docker']);
+  assert.equal(tool('cargo').version, '1.90.0');
+  assert.equal(tool('cargo-cache').version, '0.8.3');
   assert.equal(tool('git').version, '2.55.0.windows.5');
   assert.equal(tool('node').version, '24.20.0');
   assert.equal(tool('python').version, '3.11.9');

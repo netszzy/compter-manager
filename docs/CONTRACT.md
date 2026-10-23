@@ -608,7 +608,7 @@ statusChangedAt,reason,reviewAt,needsReview,lastNotMeasuredScanId,pathCount,path
 ### 8.3 差异与基线
 
 - `src/governance/diff.js`：`diffScans(from,to,{now}) → diff.json`（schema 1）。只比较双方区块都 `status:'ok'`、未复用、未取消的发现；否则进 `findings.notMeasured` 与 `limits`，绝不把「未测」写成「消失」。
-- 输出：`{schema,from,to,generatedAt,comparable,findings:{added,removed,changed,notMeasured},metrics:{counts,volumes,cleanup,git,ai,health},limits}`。未知值保持 `null`，差值为 `null`。
+- 输出：`{schema,from,to,generatedAt,comparable,findings:{added,removed,changed,notMeasured},metrics:{counts,volumes,cleanup,git,ai,health},repos,spaceTargets,limits}`。未知值保持 `null`，差值为 `null`。
 - 基线：`state/baseline.json` 只存一个 scanId；`runs.referencedRunIds` 会保留基线巡检，轮换不删除。基线不是清理授权。
 
 ### 8.4 修复面扩展（5.0）
@@ -616,3 +616,24 @@ statusChangedAt,reason,reviewAt,needsReview,lastNotMeasuredScanId,pathCount,path
 - `cache.go-clean`：`kind:'cleanup'`、`risk:'medium'`、`tier:'B'`、manual；目标 `go-build-cache`（`%LOCALAPPDATA%\go-build`），计划用 `go env GOCACHE` 复核目录，命令 `go clean -cache`，不动 GOMODCACHE。
 - `process.end` / `process.force-end` 计划新增只读 `explanation: string[]`：父链、进程组、启动项/计划任务/服务匹配与保护原因；只使用巡检已有证据，不读取命令行。
 - `space.data.deliveryOptimization`：`{ok,count,totalBytes,files,filesTruncated,error,ms}`；成功时 `files[]` 最多 50 条（fileId/fileSize/fileSizeInCache/isPinned/status），不输出 SourceURL；失败时 `count/totalBytes=null`，并写 limit「不是 0」。**5.0 不提供删除动作**。
+
+### 8.5 缓存动作补全（5.1.1）
+
+- `cache.do-clean`：B 级、manual、不可回滚。`available` 读取 `scan.sections.space.data.deliveryOptimization`；计划通过只读脚本完整复查（不受报告前 50 条限制），把未固定且缓存字节大于 0 的 `FileId/bytes` 写入 `targets` 和指纹。`expectedGainBytes` 使用 `FileSizeInCache` 合计，不把原始下载大小当作释放量。权限、缓存字节、固定状态或清单完整性未知时阻断；不自动提权。
+- DO 执行脚本先校验整个确认集合，再调用 `MSFT_DeliveryOptimizationFile.Delete(fileId, deletePinned=false)`；不得省略 `fileId`、不得清理计划外文件、不得忽略非零返回码。结构化结果保留 `deleted/failed/failures`，部分失败为 `failed`；核验完整重新枚举，按计划 ID 全部消失判定，不解析中文输出，也不因计划外的新下载误判失败。
+- `cache.cargo-clean`：B 级、manual、不可回滚。目标 `cargo-registry` 默认 `%USERPROFILE%\.cargo\registry`，需要采集到 `cargo-cache` 的 `found/path`。计划核对目标与当前 `CARGO_HOME/registry` 一致、目标及 helper 无链接、来源可信、完整测量且 Cargo/Rust 空闲；目录身份、文件数、实测字节、helper 身份和绑定的 `CARGO_HOME` 参与指纹。
+- Cargo 命令直接调用已验证的 `cargo-cache.exe --remove-dir registry`，显式传入计划的 `CARGO_HOME`，不借助可漂移的 Cargo 子命令解析；不安装 helper。核验 `index/cache/src` 均不存在或完整测得文件数为 0；零字节残留文件、权限错误、遍历未完或链接均不得报成功。保留 `bin`、Git 依赖、项目 `target/` 和 registry 根标记文件。
+- 两项动作均遵循第 6 节统一的确认、占锁、现场指纹复核、执行与核验记录；台账不改变这些闸门，自动修复策略仍为 `manual`。
+
+### 8.6 变化下钻（5.2）
+
+`diff.json` 仍为 schema 1，只增字段；`diffScans` 额外输出：
+
+- `repos`：`{comparable,completeBefore,completeAfter,counts,added[],removed[],changed[],unknown[],truncated}`。
+  - 仓库身份用 `findingKeys.normalizePath(path)`；`changed[].changes` 取值 `dirty|tracked|untracked|conflicts|stash|branch|head|upstream|ahead|behind|worktree`，`before/after` 是只读摘要。
+  - `counts = {added,removed,changed,dirtyAdded,dirtyRemoved,discoveredDirty,removedDirty,statusUnknown,notMeasuredAdded,notMeasuredRemoved}`；`dirtyAdded` 只统计双方都存在且由干净变脏的仓库，`discoveredDirty` 单列新发现即脏的仓库。
+  - 只有双方 `discovery.truncated=false` 且 `summary.unchecked=0` 时才列出 `added/removed`；否则只记 `notMeasuredAdded/notMeasuredRemoved`（「至少」语义）。`statusOk:false` 或 `dirty:null` 进入 `unknown[]`，不参与变干净/变脏判断。变化/新增/不再发现每类最多 200 条，未知最多 100 条。
+- `spaceTargets`：`{comparable,counts,targets[],added[],removed[],truncated}`。`targets[]` 为 `{id,label,path,before,after,delta,lowerBoundBefore,lowerBoundAfter,existsBefore,existsAfter}`；只有双方 `complete:true` 且 `allocatedBytes` 非空时才计算 `delta`，否则 `delta:null` 并写 `limits`。`delta>0` 表示目标增长。最多 30 条。
+- 区块不可比时两个对象仍存在但 `comparable:false`、明细为空；如果区块级 limit 已经说明未实测，不再重复写细节 limit。
+
+`renderSummary` 在「与上次相比」列出新增变脏仓库与前 3 个空间目标变化；`renderHandoffJson` 的 `diff.repos` 与 `diff.spaceTargets` 是同一份数据的裁剪版（路径 50、目标 20）；CLI `diff` 与窗口执行记录页显示完整表（窗口最多先展开 12 条，其余折叠）。

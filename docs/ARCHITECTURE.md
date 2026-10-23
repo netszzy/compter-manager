@@ -1,4 +1,4 @@
-# 架构：多 Agent 巡检台 5.0
+# 架构：多 Agent 巡检台 5.2
 
 > 读者：要改这个工具的人。想知道「为什么这么分层」「加一个采集器/动作/发现要动哪些文件」看这里；
 > 字段级约定看 [CONTRACT.md](CONTRACT.md)，安全边界看 [README.md](../README.md) 与 [CONTRACT.md](CONTRACT.md) 第 7 节。
@@ -42,9 +42,9 @@ collectors/*  ──→  scan.sections（原始证据 + limits/errors）
 actions/defs/* ──→ catalog.js（注册表）→ plan → 确认 → 执行 → 核验 → runs/…/records
 ```
 
-台账/差异/基线是**独立治理层**：`scan.json` 仍是巡检时刻的纯快照，不回写台账状态；报告摘要与交接 JSON 可以读取治理视图，但动作可用性与闸门完全不读取它们。
+台账/差异/基线是**独立治理层**：`scan.json` 仍是巡检时刻的纯快照，不回写台账状态；报告摘要与交接 JSON 可以读取治理视图，但动作可用性与闸门完全不读取它们。`diff.json` 在 5.2 增加 `repos` 与 `spaceTargets` 明细，仍只依赖两次巡检的原始区块；截断、状态未知与未完成测量不产生「变干净/消失」结论。
 
-## 4. 目录地图（5.0）
+## 4. 目录地图（5.2）
 
 ```
 src/
@@ -59,7 +59,7 @@ src/
   report/        index util summary handoff handoff-json protectList paneChecklist chapters/（9 章）
   http/          routes jobs static security
   commands/      scan list report summary actions fix trend rules ledger diff baseline
-  ps/            21 段 PowerShell（core/ps.js 读取；含 collect-do 只读枚举）
+  ps/            22 段 PowerShell（core/ps.js 读取；含 collect-do 只读枚举与 clean-do 清理）
   ledgerStore.js baselineStore.js
   runs.js history.js scan.js autofix.js server.js cli.js input.js schema.js version.js elevated.js
 web/

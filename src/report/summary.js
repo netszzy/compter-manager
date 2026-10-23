@@ -65,7 +65,23 @@ function renderSummary(scan, config, context = {}) {
       const x = d.metrics && d.metrics.cleanup && d.metrics.cleanup[tier];
       if (x && isNum(x.delta) && x.delta !== 0) metricRows.push(`${tier} 级候选 ${deltaText(x.delta)}`);
     }
+    const repoCounts = d.repos && d.repos.counts;
+    if (repoCounts) {
+      if (repoCounts.added) metricRows.push(`新发现工作副本 ${repoCounts.added}`);
+      if (repoCounts.removed) metricRows.push(`不再发现工作副本 ${repoCounts.removed}`);
+      if (repoCounts.dirtyAdded) metricRows.push(`新增变脏仓库 ${repoCounts.dirtyAdded}`);
+      if (repoCounts.dirtyRemoved) metricRows.push(`变干净的仓库 ${repoCounts.dirtyRemoved}`);
+      if (repoCounts.statusUnknown) metricRows.push(`仓库状态未知 ${repoCounts.statusUnknown}`);
+    }
+    const targetRows = arr(d.spaceTargets && d.spaceTargets.targets)
+      .filter(x => isNum(x.delta) && x.delta !== 0).slice(0, 3);
+    if (targetRows.length) metricRows.push(`空间目标 ${targetRows.map(x => `${x.label || x.id} ${deltaText(x.delta)}`).join('、')}`);
     if (metricRows.length) out.push('', `关键指标：${metricRows.join('；')}。`);
+    const newlyDirtyAll = arr(d.repos && d.repos.changed)
+      .filter(x => arr(x.changes).includes('dirty') && x.after && x.after.dirty === true);
+    if (newlyDirtyAll.length) {
+      out.push('', `新增变脏：${newlyDirtyAll.slice(0, 5).map(x => mdText(x.path)).join('、')}${newlyDirtyAll.length > 5 ? ` 等 ${newlyDirtyAll.length} 个` : ''}。`);
+    }
     if (arr(d.limits).length) out.push('', `口径限制：${arr(d.limits).slice(0, 6).map(mdText).join('；')}。`);
     out.push('');
   }

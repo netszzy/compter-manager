@@ -484,6 +484,15 @@
       "doc": "https://pkg.go.dev/cmd/go#hdr-Build_and_test_caching"
     },
     {
+      "id": "cargo-registry",
+      "name": "Cargo 注册表缓存",
+      "path": "%USERPROFILE%\\.cargo\\registry",
+      "category": "cache",
+      "tier": "B",
+      "manager": "cargo-cache --remove-dir registry（需已安装 cargo-cache）",
+      "doc": "https://github.com/matthiaskrgr/cargo-cache"
+    },
+    {
       "id": "pnpm-store-c",
       "name": "C 盘 pnpm store",
       "path": "%LOCALAPPDATA%\\pnpm\\store",

@@ -3,7 +3,7 @@
 把「Windows 11 原生多 AI Agent 巡检」固化成一个本机窗口工具：一键只读巡检，分级给出下一步建议；你可以逐项确认后执行隔离、缓存清理或结束一个已确认身份的进程；隔离可回滚，缓存与进程结束会明确标注不可回滚，全程留痕。
 
 - 技术栈：Node 24 标准库 + PowerShell 7 + 系统自带 Edge（应用窗口模式）。零第三方依赖。
-- 版本 5.0.0（契约 schema 2、apiVersion 4；变更见 [CHANGELOG.md](CHANGELOG.md)）。5.0 新增治理台账、巡检差异/固定基线、报告摘要/证据分层与机器可读 `handoff.json`；修复面新增 Go 构建缓存（手动）、进程「为什么在这里」解释与传递优化只读枚举。4.0 的模块化重构与 3.4 的修复边界见 CHANGELOG 与历史文档。
+- 版本 5.2.0（契约 schema 2、apiVersion 4；变更见 [CHANGELOG.md](CHANGELOG.md)）。5.2 把「自上次相比」下钻到具体工作副本与空间目标：新增变脏、变干净、分支/提交变化、新发现与不再发现，以及各缓存/构建目标的增长与缩小；未知或不可比仍保持未知。5.1 的 DO / Cargo 缓存清理与 5.0 的治理台账、基线、报告分层保持不变。
 - 流程说明：[docs/WORKFLOW.md](docs/WORKFLOW.md)；模块契约：[docs/CONTRACT.md](docs/CONTRACT.md)；架构与不变量：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；5.0 规划：[docs/plan-5.0.md](docs/plan-5.0.md)；源规格：[docs/history/source-report-2026-10-15.md](docs/history/source-report-2026-10-15.md)。
 
 ## 启动
@@ -54,7 +54,7 @@ node src/cli.js fix --level standard --dry-run
 
 4.0 已移除 `playbook` 兼容入口：旧命令会提示改用 `fix --level safe`，并以退出码 2 结束；不再有 `resolved/appeared/remaining` 形状。新报告统一是 `*-fix-safe.md` 或 `*-fix-standard.md`，历史 `*-optimize-safe.md` 保留。
 
-治理台账、差异与基线（5.0，只写本工具 `state/`）：
+治理台账、差异、基线与变化下钻（5.0–5.2，只写本工具 `state/`）：
 
 ```bash
 node src/cli.js ledger list
@@ -64,6 +64,8 @@ node src/cli.js diff --baseline
 node src/cli.js baseline set 20261019-092721 --label "正常状态"
 node src/cli.js handoff 20261019-092721 --json
 ```
+
+5.2 起 `diff` 同时给出仓库级与空间目标级明细：新增/不再发现的工作副本、新增变脏与变干净、分支与提交变化，以及各缓存/构建目标的增长与缩小。发现截断、状态未知或测量未完成时不猜测，只在 `limits` 里写明「未判定」。窗口「执行记录 → 巡检差异」与总览「自上次相比」显示同一份数据；`--json` 输出完整明细。
 
 也支持清理目录的只读评估（不删除任何东西，逐条给出能不能清、大概多少、被什么挡住）：
 
@@ -102,7 +104,9 @@ AI 数据治理（3.3 起只读采集，3.4 起可逐根隔离旧版本，随 `a
 - 进程结束只按巡检前 25 个进程中的 PID + 创建时间确认身份；拒绝 PID≤4、本工具自身/父进程/子进程、读不到程序路径、Windows/Program Files/ProgramData 内进程、系统关键进程、`config.protectedNames` 与巡检勿动名单。温和结束没有主窗口就失败，必须另生成「强制结束」计划；每项都要逐字确认，**不可回滚**。
 - 电池只读 `Win32_Battery` 与 `root\wmi` 的三个 `Battery*` 类；不退电、不改电源计划、不据此暂停任务。
 - 治理台账只写本工具 `state/`：状态、原因、复核日期与路径摘要。**台账只影响呈现与提醒，不改变动作可用性、保护闸门、一键修复挑选或勿动清单**；接受高风险项必须填原因与 30 天内的复核日期，页首始终计数、报告附录保留。
-- 传递优化只读枚举 `MSFT_DeliveryOptimizationFile` 的数量/大小/固定状态；不收集含签名参数的 SourceURL，**5.0 不提供删除入口**。Go 构建缓存只执行 `go clean -cache`，不动模块缓存，且永远逐项确认。
+- 传递优化采集仍只读，不收集含签名参数的 SourceURL。清理计划会重新枚举完整清单，按 `FileSizeInCache` 估算上限，只绑定未固定文件的 `FileId`；执行前再次复核，只向系统提供程序提交这些 ID，保留固定文件与计划外文件。非管理员计划会阻断，**不自动提权、不停止服务**；删除或核验失败不会报成功。
+- Cargo 清理需要已安装且来源可信的 `cargo-cache.exe`，本工具不自动安装。默认采集 `%USERPROFILE%\.cargo\registry`；自定义 `CARGO_HOME` 时，需把 `spaceTargets` 中 `cargo-registry.path` 配成同一位置后重新巡检，否则计划阻断。执行绑定该 `CARGO_HOME`，只清注册表 `index/cache/src`，不动 `bin`、Git 依赖与项目 `target/`；忙碌、链接、未知状态会阻断，核验确认三个子目录确实清空。
+- Go 构建缓存只执行 `go clean -cache`，不动模块缓存。DO、Cargo 和 Go 缓存清理均不可回滚，始终逐项确认，不进入自动修复批次。
 - 变更只能经「生成计划 → 逐字确认 → 服务端复核指纹 → 保护闸门 → 执行 → 核验」，文件与目录先同卷改名隔离，永久删除需单独确认。
 - 一键修复只批量执行可回滚的隔离与导出；卸载、安装、清理缓存、永久删除、改 PATH/注册表/服务在代码层固定为逐项确认，任何级别都不会自动执行。批量执行以「预演清单」为门票：命令行、窗口与 Claude 工作流都必须在执行前拿到 `--expect` 清单，缺省只能预演（`runFix` 单一收口，不在各入口重复判断）。
 - Claude 工作流 `pc-optimize` 默认只到预演为止；要真正执行，必须由你本人核对清单后把级别短语与该 `expect` 清单一起作为入参回传，工作流不再代填短语、也不再自行从预演拼清单。

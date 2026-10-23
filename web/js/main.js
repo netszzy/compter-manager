@@ -1335,7 +1335,7 @@ import { createReportView } from './views/report.js';
   const { viewProcesses } = createProcessesView({ I, S, TASK_STATE_LABEL, analysis, callout, chip, dat, isDrawerBusy: () => drawerBusy, fmtBytes, fmtPct, fmtTime, h, isLatest, pathText, render, sectionBrief, sectionHead, sectionMeta, startAction, table });
   const { viewGit } = createGitView({ S, callout, chip, dat, fmtBytes, fmtNum, h, kv, pathText, render, sectionBrief, sectionHead, sectionMeta, table });
   const { viewSpace } = createSpaceView({ FRESHNESS_LABEL, analysis, callout, chip, completenessChip, dat, fmtBytes, fmtNum, fmtTime, freshnessChip, h, itemBytes, kv, measureView, pathText, render, safeHttpUrl, sectionBrief, sectionHead, sectionMeta, table, totalText });
-  const { viewHistory } = createHistoryView({ S, api, callout, checkList, chip, clearBaseline, empty, fmtBytes, fmtNum, fmtTime, h, isLatest, kv, render, sectionHead, setBaseline, sevChip, showRollback, startAction, statusChip, table });
+  const { viewHistory } = createHistoryView({ S, api, callout, checkList, chip, clearBaseline, empty, fmtBytes, fmtNum, fmtTime, h, isLatest, kv, pathText, render, sectionHead, setBaseline, sevChip, showRollback, startAction, statusChip, table });
   const { viewReport } = createReportView({ I, S, api, callout, empty, h, icon, isLatest, render, renderMd, startAction, toast });
 
   const VIEWS = {
