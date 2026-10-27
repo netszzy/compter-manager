@@ -6,6 +6,7 @@
 const fsp = require('fs').promises;
 const path = require('path');
 const U = require('../util');
+const lockfile = require('../core/lockfile');
 const catalog = require('./catalog');
 const guard = require('./guard');
 const occupancy = require('../probes/occupancy');
@@ -141,15 +142,16 @@ const busyError = owner => reject('BUSY', `另一个变更动作正在执行${ow
 // 本进程的启动时间（毫秒），写进锁文件用于识别 PID 复用
 const PROC_START_MS = Math.round(Date.now() - process.uptime() * 1000);
 
-// 锁的持有者是否真的还活着：PID 存在之外，还要求进程启动时间与锁里登记的一致（Windows 会复用 PID）
-async function lockOwnerAlive(cur, deps) {
-  if (!cur || !Number.isInteger(cur.pid) || cur.pid === process.pid) return false;
-  if (!pidAlive(cur.pid)) return false;
-  if (!Number.isFinite(cur.procStart)) return true; // 旧格式锁，无法核对身份，保守按占用处理
+// 锁持有者的状态：alive（PID 与启动时间都对得上）、dead（PID 已退出或已被复用）、
+// unknown（旧格式锁或查不到启动时间，无法核对身份，保守按占用处理）。
+async function lockOwnerState(cur, deps) {
+  if (!cur || !Number.isInteger(cur.pid) || cur.pid === process.pid) return 'dead';
+  if (!pidAlive(cur.pid)) return 'dead';
+  if (!Number.isFinite(cur.procStart)) return 'unknown';
   const query = (deps && deps.processStartMs) || defaultProcessStartMs;
   const started = await query(cur.pid).catch(() => null);
-  if (started == null) return true; // 查不到启动时间时保守按占用处理
-  return Math.abs(started - cur.procStart) < 5000;
+  if (started == null) return 'unknown';
+  return Math.abs(started - cur.procStart) < 5000 ? 'alive' : 'dead';
 }
 async function defaultProcessStartMs(pid) {
   const res = await U.pwsh(`$p = Get-Process -Id ${Number(pid)} -ErrorAction Stop; [long]([DateTimeOffset]$p.StartTime).ToUnixTimeMilliseconds()`, { timeoutMs: 15000 });
@@ -163,34 +165,26 @@ async function acquireLock(dirs, owner, deps) {
   // 先同步占住进程内标记，避免两个并发请求都通过上面的检查。
   memLock = { ...owner, token };
   try {
-    await fsp.mkdir(dirs.actions, { recursive: true });
     const file = path.join(dirs.actions, LOCK_NAME);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        await fsp.writeFile(file, JSON.stringify({ pid: process.pid, procStart: PROC_START_MS, token, ...owner, at: U.nowIso() }), { flag: 'wx' });
-        // 回读确认：另一个实例若在同一瞬间接管了陈旧锁，以文件里最终的 token 为准
-        const mine = await U.readJson(file);
-        if (!mine || mine.token !== token) throw busyError(mine);
-        return { file, token };
-      } catch (e) {
-        if (e.code !== 'EEXIST') throw e;
-      }
-      const cur = await U.readJson(file);
-      const st = await fsp.stat(file).catch(() => null);
-      const age = st ? Date.now() - st.mtimeMs : Infinity;
-      const alive = await lockOwnerAlive(cur, deps);
-      // 内容为空且刚创建：可能是另一个实例正在写入，按占用处理。
-      if ((alive && age < LOCK_STALE_MS) || (!cur && age < 10000)) throw busyError(cur);
-      // 删除前再读一次：只删刚才判定为陈旧的那一份，不误删别的实例刚建好的新锁
-      const again = await U.readJson(file);
-      const st2 = await fsp.stat(file).catch(() => null);
-      const same = cur ? !!again && again.token === cur.token : !again && !!st && !!st2 && st2.mtimeMs === st.mtimeMs;
-      if (!same) throw busyError(again);
-      await fsp.rm(file, { force: true });
-    }
-    throw reject('BUSY', '无法获取执行锁，请稍后重试');
+    const stateOf = cur => lockOwnerState(cur, deps);
+    const res = await lockfile.acquire(file, {
+      token,
+      payload: { procStart: PROC_START_MS, ...owner },
+      staleMs: LOCK_STALE_MS,
+      maxAttempts: 6,
+      // 只有确认已死才接管；身份无法核对（旧格式/查询失败）时沿用 3 小时上限兜底。
+      isStale: async (cur, st, age) => {
+        const state = await stateOf(cur);
+        if (state === 'dead') return true;
+        if (state === 'alive') return false;
+        return age > LOCK_STALE_MS;
+      },
+      ownerAlive: async cur => (await stateOf(cur)) !== 'dead',
+    });
+    return { file: res.file, token: res.token };
   } catch (e) {
     memLock = null;
+    if (e && e.code === 'BUSY') throw busyError(e.owner || null);
     throw e;
   }
 }

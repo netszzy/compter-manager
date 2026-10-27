@@ -66,7 +66,7 @@ async function runScan({ phases, onEvent = () => {}, signal, incremental = true,
   // 显式点了阶段但一个都没落到实测上（上面已拦未识别 id，这里是双保险）：拒绝持久化。
   const emptySelection = requested.length > 0 && wanted.size === 0;
   const started = new Date();
-  const scanId = await runs.allocateScanId(started);
+  const scanId = await runs.allocateScanId(started, { reserve: persist !== false });
   const scan = {
     schema: require('./schema').SCAN_SCHEMA,
     id: scanId,

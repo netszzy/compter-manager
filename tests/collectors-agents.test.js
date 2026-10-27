@@ -80,6 +80,47 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
     'C:\\y\\node_modules\\@q\\q\\cli.js', '参数里的 UNC 不影响本地目标');
 });
 
+test('entryTrust：信任绑定实际执行链，不可信包装器不因目标可信而放行', () => {
+  const bases = { npm: 'C:\\npm', pnpm: 'C:\\pnpm', standalone: ['C:\\standalone'], programs: ['C:\\Program Files'], home: 'C:\\Users\\u' };
+  const trust = (res, b = bases) => A._entryTrust(res, b);
+  // 入口本身可信
+  assert.equal(trust({ path: 'C:\\npm\\claude.cmd', kind: 'wrapper' }).ok, true);
+  // 不可信包装器 + 可信目标：不执行包装器，改为直接执行目标
+  const skip = trust({ path: 'C:\\evil\\claude.cmd', kind: 'wrapper', wrapperTarget: 'C:\\Program Files\\Claude\\claude.exe', targetExists: true });
+  assert.equal(skip.ok, true);
+  assert.equal(skip.execPath, 'C:\\Program Files\\Claude\\claude.exe');
+  assert.equal(skip.skippedShim, 'C:\\evil\\claude.cmd');
+  assert.notEqual(skip.execPath, 'C:\\evil\\claude.cmd');
+  // 可信包装器 + 不可信目标：目标会被 shim 执行，必须拒绝
+  assert.equal(trust({ path: 'C:\\npm\\claude.cmd', kind: 'wrapper', wrapperTarget: 'C:\\evil\\payload.exe', targetExists: true }).ok, false);
+  // 转发链中间跳不可信也拒绝
+  assert.equal(trust({ path: 'C:\\npm\\claude.cmd', kind: 'wrapper', wrapperTarget: 'C:\\npm\\cli.js', targetExists: true,
+    wrapperChain: ['C:\\npm\\claude.cmd', 'C:\\evil\\hop.cmd', 'C:\\npm\\cli.js'] }).ok, false);
+  // 两头都不可信
+  assert.equal(trust({ path: 'C:\\evil\\claude.cmd', kind: 'wrapper', wrapperTarget: 'C:\\evil\\claude.exe', targetExists: true }).ok, false);
+  // 用户目录点目录安装
+  assert.equal(trust({ path: 'C:\\Users\\u\\.kimi-code\\bin\\kimi.exe', kind: 'native' }).ok, true);
+  assert.equal(trust({ path: 'C:\\Users\\u\\Documents\\kimi.exe', kind: 'native' }).ok, false);
+});
+
+test('statExists：经过指向 UNC 的 junction 返回未知且不触网；本地 junction 正常跟随', async t => {
+  const base = W.join(U.DIRS.tmp, 'test-agents', `stat-${process.pid}-${U.randomId(3)}`);
+  fs.mkdirSync(W.join(base, 'real'), { recursive: true });
+  fs.writeFileSync(W.join(base, 'real', 'f.txt'), 'x');
+  const localLink = W.join(base, 'local-link');
+  const netLink = W.join(base, 'net-link');
+  try {
+    try { fs.symlinkSync(W.join(base, 'real'), localLink, 'junction'); fs.symlinkSync(String.raw`\\server\share`, netLink, 'junction'); }
+    catch (e) { t.skip(`无法创建 junction：${e.code}`); return; }
+    assert.equal(await L.statExists(W.join(localLink, 'f.txt')), true, '本地 junction 应能跟随');
+    assert.equal(await L.statExists(W.join(localLink, 'missing.txt')), false);
+    assert.equal(await L.statExists(W.join(netLink, 'f.txt')), null, '指向 UNC 的 junction 必须按未知处理');
+  } finally {
+    for (const p of [localLink, netLink]) { try { fs.rmSync(p, { recursive: true, force: true }); } catch { /* 非目录 */ } }
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test('pathHasReparse：遇到 junction 不进入目标，普通本地目录返回 false', async t => {
   const base = W.join(U.DIRS.tmp, 'test-agents', `reparse-${process.pid}-${U.randomId(3)}`);
   const target = W.join(base, 'target');
@@ -247,7 +288,9 @@ async function runFixture() {
     runVersion: async res => {
       calls.push(res.path);
       if (/kimi\.exe$/i.test(res.path)) return ok('0.36.0');
+      // 不可信目录里的 dsh.cmd 不会被直接执行；工具跳过它，直接跑可信目标 exe
       if (/ccbin\\dsh\.cmd$/i.test(res.path)) return ok('0.2.0-rc.2');
+      if (/DeepSeek Harness\.exe$/i.test(res.path)) return ok('0.2.0-rc.2');
       if (/new222\\codex\.exe$/i.test(res.path)) return ok('0.162.0-alpha.17.2');
       return { attempted: true, ok: false, code: 1, timedOut: false, error: 'boom', version: null };
     },
@@ -382,6 +425,9 @@ test.describe('agents 夹具完整流程', () => {
     assert.equal(r.targetExists, true);
     assert.equal(r.manager, 'desktop-bundled');
     assert.equal(d.version, '0.2.0-rc.2');
+    // 执行的是可信目标，不是不可信目录里的包装器（包装器里的额外命令不会运行）
+    assert.ok(R.calls.some(p => /DeepSeek Harness\.exe$/i.test(p)), JSON.stringify(R.calls));
+    assert.ok(!R.calls.some(p => /ccbin\\dsh\.cmd$/i.test(p)), '不可信的包装器不得被执行');
     assert.deepEqual(d.installs.map(i => [i.manager, i.version]), [['desktop-bundled', '0.2.0-rc.2'], ['npm', '0.2.0-rc.2']]);
     assert.equal(d.issues.find(i => i.code === 'multiple-installs').severity, 'low', '版本一致的双份安装只算 low');
     assert.equal(d.issues.find(i => i.code === 'shadowed'), undefined);

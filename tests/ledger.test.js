@@ -103,3 +103,13 @@ test('overlay 不修改 scan，也不改分析结论（I5 的结构性保证）'
   assert.equal(view.findings.length, 2);
   assert.equal(view.findings[0].lifecycle.status, 'new');
 });
+
+test('git 发现被拒绝访问时，消失的发现不标为已解决', () => {
+  const a = L.applyScan(L.emptyLedger(), mkScan('20261019-000001', [f1, f2]), { now: NOW });
+  const denied = L.applyScan(a.ledger,
+    mkScan('20261019-000002', [f1], { git: { data: { discovery: { truncated: false, denied: 1 } } } }),
+    { now: NOW + 60000 });
+  assert.notEqual(denied.ledger.entries['git:f2'].status, 'resolved');
+  assert.equal(denied.resolved, 0);
+  assert.equal(denied.ledger.entries['git:f2'].lastNotMeasuredScanId, '20261019-000002');
+});

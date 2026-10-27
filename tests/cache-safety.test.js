@@ -333,3 +333,21 @@ test('DO new eligible IDs invalidate the plan without deleting new arrivals', as
   await assert.rejects(A.executePlan(p.planId, p.confirmPhrase, null, fx.deps), { code: 'DRIFT' });
   assert.equal(fx.cleanCalls.length, 0);
 });
+
+test('严格缓存核验：遍历不完整时 0 B 的下界不得当成"已缩小"', async t => {
+  const fx = await fixture(t);
+  const cache = path.join(fx.root, 'npm-cache');
+  await fs.mkdir(path.join(cache, 'sub'), { recursive: true });
+  await fs.writeFile(path.join(cache, 'sub', 'f.bin'), Buffer.alloc(4096));
+  const lstat = fs.lstat;
+  t.mock.method(fs, 'lstat', async (p, ...args) => {
+    if (String(p).includes(`npm-cache${path.sep}sub`)) throw Object.assign(new Error('fixture denied'), { code: 'EACCES' });
+    return lstat(p, ...args);
+  });
+  const p = { targets: [{ path: cache, bytes: 100 * U.MiB }], commands: [{ file: process.execPath, display: 'npm cache clean --force', args: [] }] };
+  const env = { runShim: async () => ({ code: 0, stdout: '10.0.0', stderr: '', error: null }), run: async () => ({ code: 0, stdout: '10.0.0', stderr: '', error: null }) };
+  const v = await catalog.get('cache.npm-clean').verify(env, p);
+  assert.equal(v.ok, false, '下界 0 B 不能证明缩小');
+  assert.match(v.checks[0].detail, /无法确认是否已缩小/);
+  assert.equal(v.freedBytes, null);
+});

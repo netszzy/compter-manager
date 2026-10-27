@@ -83,6 +83,10 @@ function fakeAnalysis(actions, findings = []) {
   return { suggestions: [{ id: 'entry', title: '入口', recommended: true, rationale: 'r', actions }], findings };
 }
 const WRAP = c => ({ actionId: 'entry.quarantine-wrapper', params: { command: c }, label: `隔离 ${c}` });
+// 与 harness 的计划指纹同口径（真实实现是 U.hash({targets, commands, actionId, params})；
+// 单测只验证「携带并复核」这一机制，不复制真实动作的 targets 形状）
+const planFp = (id, params) => U.hash({ id, params });
+const expectFor = list => list.map(a => ({ actionId: a.actionId, params: a.params, planFingerprint: planFp(a.actionId, a.params) }));
 
 function harness({ pre, rescans = [], exec = {}, rollbackOk = true }) {
   const calls = { scans: [], scanOptions: [], exec: [], rollback: [], plans: [], planOptions: [] };
@@ -106,6 +110,7 @@ function harness({ pre, rescans = [], exec = {}, rollbackOk = true }) {
       calls.planOptions.push(options);
       const blocked = exec[params.command] === 'blocked';
       return { planId: `p-${params.command}`, confirmPhrase: `隔离 ${params.command} 失效入口`, blocked, summary: 's', targets: [{ path: `C:\\bin\\${params.command}.cmd` }],
+        fingerprint: planFp(id, params),
         prechecks: blocked ? [{ name: '锁', blocking: true, ok: false, detail: '被占用' }] : [] };
     },
     async executePlan(planId, phrase) {
@@ -152,7 +157,7 @@ test('runFix：执行→复扫核验通过保留；核验失败与复扫出现�
   const pre = fakeAnalysis([WRAP('a'), WRAP('b'), WRAP('c'), WRAP('d')], [{ id: 'dirty-repos', section: 'git', severity: 'low', paths: ['E:\\r1'] }]);
   const regress = fakeAnalysis([], [{ id: 'agents-new-broken', section: 'agents', severity: 'medium', title: '新的失效入口', paths: ['C:\\x'] }]);
   const h = harness({ pre, exec: { b: 'verify-failed', d: 'blocked' }, rescans: [pre, regress] });
-  const r = await run(h, 'safe', { confirmText: '执行安全修复', expect: pre.suggestions[0].actions.map(a => ({ actionId: a.actionId, params: a.params })) });
+  const r = await run(h, 'safe', { confirmText: '执行安全修复', expect: expectFor(pre.suggestions[0].actions) });
   assert.equal(r.beforeScanPersisted, true);
   assert.equal(h.calls.scanOptions[0].persist, true, '执行前复扫保留为正式巡检');
   assert.equal(h.calls.planOptions[0].ephemeralPlan, false, '执行计划正常注册');
@@ -171,7 +176,7 @@ test('runFix：执行→复扫核验通过保留；核验失败与复扫出现�
 
 test('runFix：复扫失败按「无法确认」自愈；自动回滚失败则停止本批其余动作', async () => {
   const pre = fakeAnalysis([WRAP('a'), WRAP('b'), WRAP('c')]);
-  const expect = pre.suggestions[0].actions.map(a => ({ actionId: a.actionId, params: a.params }));
+  const expect = expectFor(pre.suggestions[0].actions);
   const h = harness({ pre, rescans: ['throw', { status: 'error' }], rollbackOk: true });
   const r = await run(h, 'safe', { confirmText: '执行安全修复', expect });
   assert.deepEqual(r.items.map(x => x.status), ['healed', 'healed', 'succeeded']);
@@ -188,10 +193,30 @@ test('runFix：复扫失败按「无法确认」自愈；自动回滚失败则�
 test('runFix：预演之后才出现的项目不执行（expect 过滤）；被拒绝的计划记为未改动', async () => {
   const pre = fakeAnalysis([WRAP('a'), WRAP('new')]);
   const h = harness({ pre, exec: { a: 'reject' } });
-  const r = await run(h, 'safe', { confirmText: '执行安全修复', expect: [{ actionId: 'entry.quarantine-wrapper', params: { command: 'a' } }] });
+  const r = await run(h, 'safe', { confirmText: '执行安全修复', expect: [{ actionId: 'entry.quarantine-wrapper', params: { command: 'a' }, planFingerprint: planFp('entry.quarantine-wrapper', { command: 'a' }) }] });
   assert.deepEqual(r.items.map(x => [x.params.command, x.status]), [['a', 'rejected']]);
   assert.ok(r.deferred.some(d => d.params.command === 'new' && /预演之后才出现/.test(d.why)));
   assert.equal(h.calls.plans.length, 1);
+});
+
+test('runFix：预演清单缺少计划指纹时不执行（无法证明看过的就是将要做的）', async () => {
+  const pre = fakeAnalysis([WRAP('a')]);
+  const h = harness({ pre });
+  const r = await run(h, 'safe', { confirmText: '执行安全修复', expect: [{ actionId: 'entry.quarantine-wrapper', params: { command: 'a' } }] });
+  assert.equal(r.items.length, 0);
+  assert.ok(r.deferred.some(d => d.params.command === 'a' && /没有携带目标指纹/.test(d.why)));
+  assert.equal(h.calls.exec.length, 0);
+  assert.equal(h.calls.plans.length, 0);
+});
+
+test('runFix：同一动作复扫后目标变化（指纹不符）时拒绝执行，不顺手做掉新对象', async () => {
+  const pre = fakeAnalysis([WRAP('a')]);
+  const h = harness({ pre });
+  const expect = [{ actionId: 'entry.quarantine-wrapper', params: { command: 'a' }, planFingerprint: 'a'.repeat(64) }];
+  const r = await run(h, 'safe', { confirmText: '执行安全修复', expect });
+  assert.deepEqual(r.items.map(x => x.status), ['skipped-error']);
+  assert.match(r.items[0].error, /目标发生变化/);
+  assert.equal(h.calls.exec.length, 0, '不得执行');
 });
 
 test('expectKey：导出类忽略随复扫变化的 scanId，其余动作参数逐字比对', async () => {

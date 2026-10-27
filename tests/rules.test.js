@@ -234,3 +234,15 @@ test('目录可被评估层枚举（回归：不抛异常）', async () => {
   assert.equal(rows.length, RULES.length);
   assert.ok(rows.every(r => ['ready', 'review', 'blocked', 'empty', 'unknown'].includes(r.status)), JSON.stringify(rows.map(r => [r.id, r.status])));
 });
+
+test('评估：根目录读不到（EACCES）是未知，不是确认空', async () => {
+  const fsx = {
+    lstat: async () => { const e = new Error('EACCES'); e.code = 'EACCES'; throw e; },
+    readdir: async () => { const e = new Error('EACCES'); e.code = 'EACCES'; throw e; },
+  };
+  const r = await assess(F({ id: 'user-temp', root: 'UserTemp', pattern: null, minAgeDays: 7 }), { folders: FOLDERS, now: NOW, fsx, isAdmin: true });
+  assert.equal(r.status, 'unknown', JSON.stringify(r));
+  assert.equal(r.bytes, 0);
+  assert.equal(r.lowerBound, true);
+  assert.ok(r.reasons.some(x => /下界/.test(x)));
+});

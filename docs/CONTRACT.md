@@ -475,11 +475,11 @@ Plan = PlanBody & { planId, actionId, params, createdAt, expiresAt, fingerprint,
 - `admits(level, lv, recommended)`：级别 ≤ 本次级别；safe 级还要求所在建议被推荐。
 - `select(level, analysis, defs) → { picks, deferred }`：纯函数，launch 与试点清单忽略；`deferred` 带 `why` 与 `advice`。
 - `regressions(before, after, sections, expect)`：复扫区块里新出现、级别升高或新增对象的非 info 发现；本动作改名后的路径与 `entry-disabled-<命令>` 视为预期。
-- `runFix(level, { dryRun, confirmText, expect, io, onEvent, signal, scanner, actions, deps, reportsDir, config })`：校验短语 → 复扫 devenv/agents/git → `select` →（`expect` 过滤：预演后才出现的不执行）→ 逐个 `createPlan` →（dryRun 返回）→ 逐个 `executePlan`（各计划自己的短语；指纹、闸门、互斥照常）→ 动作自身核验失败，或按 `rescan` 复扫失败/出现回归 → 自动 `rollback`（`回滚 <id前6位>`）并记 `healed.reason`（自愈）；自动回滚失败 → `heal-failed` 并停止本批其余动作（`aborted`）。`config.autoFix.rescanAfterEach = false` 时只看动作自身核验。
+- `runFix(level, { dryRun, confirmText, expect, io, onEvent, signal, scanner, actions, deps, reportsDir, config })`：校验短语 → 复扫 devenv/agents/git → `select` →（`expect` 过滤：预演后才出现的不执行；非 export 动作的条目必须带 `planFingerprint`，否则视为「没看过目标」不执行）→ 逐个 `createPlan` →（非 export 且计划指纹与 `planFingerprint` 不符 → 目标已变化，跳过该项；dryRun 返回）→ 逐个 `executePlan`（各计划自己的短语；指纹、闸门、互斥照常）→ 动作自身核验失败，或按 `rescan` 复扫失败/出现回归 → 自动 `rollback`（`回滚 <id前6位>`）并记 `healed.reason`（自愈）；自动回滚失败 → `heal-failed` 并停止本批其余动作（`aborted`）。`config.autoFix.rescanAfterEach = false` 时只看动作自身核验。
 - 结果 `{ kind:'fix', level, dryRun, confirmPhrase, beforeScanId, afterScanId, aborted, items[{actionId, params, label, risk, kind, level, levelWhy, rollbackHow, planId, blocked, targets, failedChecks, status, execId, verify, resultSummary, rescan{scanId, ok, regressions}, healed{reason, rolledBack, summary}}], deferred, reportPath }`；`status ∈ planned/succeeded/failed/verify-failed/healed/heal-failed/skipped-blocked/skipped-error/skipped-aborted/rejected`。非预演写 `reports/<stamp>-fix-<level>.md` 与同名 `.json`。
 - 动作 traits（3.1）：`src/rules/skipReasons.js` 的 `traitsOf(actionId, kind)` 给每个动作标注 `{ writesDisk, needsIdle: 'installer'|'packageManager'|null, requiresAdmin }`；未登记但 kind 属于 cleanup/uninstall/install/purge 或 id 含 quarantine/purge/cache 时兜底为「写盘」，宁可多提示也不默认无害。`select()` 的 picks/deferred 与 `policyTable()` 每行都带 `traits`；`--policy` 行打印「写盘 / 待安装器空闲 / 需管理员」。
 - 跳过分类（3.1）：`classify({status, failedChecks, targetCount, traits, lastRunAt, now, graceHours})` 把既有 `status` 与阻断文案映射为稳定码（`notNeeded|busy|requiresAdmin|restartPending|recentlyDone|planFailed|rejected|verifyFailed|healed|healFailed|aborted|unplanned|done`），`deferCode()` 给待决定项（`unavailable|manual|levelOff|levelHigher|notRecommended|missingAction`）。每个 `items[]` 与 `deferred[]` 带 `skip: {code, reason, advice, writesDisk, needsIdle}`，结果新增 `skips: [{code, reason, advice, writesDisk, needsIdle, actions[], count}]`，报告新增「为什么没做（按原因归类）」表。`config.autoFix.recentGraceHours`（缺省 0 = 关闭）配合注入的 `o.recentActions`（`actionKey → ISO 时间`）才会把已完成项降级为 `recentlyDone`；不接历史数据源时行为与 3.0 完全一致。
-- CLI：`node src/cli.js fix --level safe|standard [--dry-run] [--confirm 短语 --expect JSON] [--policy]`；非预演**必须**带 `--expect` 数组（缺省即 `NO_EXPECT` 拒绝执行，且不产生复扫产物），有 failed/verify-failed/rejected/heal-failed/aborted 时退出码 4。
+- CLI：`node src/cli.js fix --level safe|standard [--dry-run] [--confirm 短语 (--expect JSON | --expect-b64 BASE64)] [--policy]`；非预演**必须**带 `--expect`/`--expect-b64` 数组（缺省即 `NO_EXPECT` 拒绝执行，且不产生复扫产物），条目可带 `planFingerprint`（工作流用 base64 传递，避免把预演数据拼进 shell），有 failed/verify-failed/rejected/heal-failed/aborted 时退出码 4。
 
 ## 6.2 历史趋势 `src/history.js`（3.0 扩展）
 
@@ -500,7 +500,7 @@ R.assessDeletion(kind, target, { folders, allowList, secretMarkers })
   // → { allowed: true, path, ... } 或 { allowed: false, code, reason }（code 英文可回溯，reason 中文）
 await R.assess(rule, { folders, now, isAdmin, processNames, fsx })
   // → { id, label, section, status, bytes, files, candidates[], reasons[], limits[], safety, requiresAdmin, minAgeDays }
-  // status: ready | review | blocked | empty（fsx 可注入假 fs，测试不触真实磁盘）
+  // status: ready | review | blocked | empty | unknown（empty=确认空；unknown=下界且一个可删单位都没测到，不能当成空；fsx 可注入假 fs，测试不触真实磁盘）
 ```
 
 执行前硬闸：`src/actions/guard.js` 的 `staticCheck()` 末尾接入 `R.ruleVetoes()`（见 §5）；`assess` 只做只读预评估，不是执行许可。

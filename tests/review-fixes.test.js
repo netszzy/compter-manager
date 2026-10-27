@@ -251,32 +251,40 @@ test('永久删除入口由动作目录下发，界面不再自己抄清单', as
   assert.deepEqual(purgeable, ['ai.quarantine-old', 'build.quarantine', 'codex.quarantine-old']);
 });
 
-test('提权路径的两个 SHA-256 失配分支都必须拒绝启动 UAC', async () => {
+test('提权路径：脚本读不到时不启动 UAC；启动命令把校验值交给提权进程自行核验', async () => {
   const E = require('../src/elevated');
-  const src = await require('fs').promises.readFile(E.RELIABILITY_PS1);
-  const good = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), src]);
-  const evil = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('tampered')]);
-  const mkFs = (tamperFrom) => {
-    let n = 0;
-    return {
-      mkdir: async () => {}, writeFile: async () => {}, unlink: async () => {},
-      readFile: async (p) => {
-        if (!String(p).includes('health-rel')) return src;
-        n++;
-        return n >= tamperFrom ? evil : good;
-      },
-    };
-  };
+  const crypto = require('crypto');
+  const fs = require('fs');
+  const { EventEmitter } = require('events');
+  const src = fs.readFileSync(E.RELIABILITY_PS1);
   let spawned = 0;
-  const spawnFn = () => { spawned++; throw new Error('校验失败时不该启动'); };
-  const base = { ps1Path: E.RELIABILITY_PS1, outFile: path.join(U.DIRS.tmp, 'cm-elev-test.json'), scanId: 't', tmpDir: U.DIRS.tmp, spawnFn };
-  const afterCopy = await E.runElevated({ ...base, fsx: mkFs(2) });
-  assert.equal(afterCopy.ok, false);
-  assert.match(String(afterCopy.error), /SHA-256/, JSON.stringify(afterCopy));
-  const beforeUac = await E.runElevated({ ...base, fsx: mkFs(4) });
-  assert.equal(beforeUac.ok, false);
-  assert.match(String(beforeUac.error), /SHA-256/, JSON.stringify(beforeUac));
-  assert.equal(spawned, 0, '两次校验失败都不该启动提权进程');
+  const base = { ps1Path: E.RELIABILITY_PS1, outFile: path.join(U.DIRS.tmp, 'cm-elev-test.json'), scanId: 't', spawnFn: () => { spawned++; throw new Error('不该启动'); } };
+  const unreadable = await E.runElevated({ ...base, fsx: { readFile: async () => { throw Object.assign(new Error('EACCES: 读不到脚本'), { code: 'EACCES' }); } } });
+  assert.equal(unreadable.ok, false);
+  assert.match(String(unreadable.error), /EACCES|读不到/);
+  assert.equal(spawned, 0, '读不到脚本时不得启动提权进程');
+
+  // 正常路径：命令里编码的 loader 必须带真实哈希、先校验再用同一份字节执行，且不再传 -File
+  let command = null;
+  const spawnFn = (file, args) => {
+    command = args.at(-1);
+    const child = new EventEmitter();
+    child.pid = 1;
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    setImmediate(() => { child.stdout.emit('data', Buffer.from('0')); child.emit('close', 0); });
+    return child;
+  };
+  const ok = await E.runElevated({ ...base, spawnFn, timeoutMs: 2000 });
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.doesNotMatch(command, /'-File'|'-OutFile'/);
+  const encoded = command.match(/-EncodedCommand','([A-Za-z0-9+/=]+)'/);
+  assert.ok(encoded, command);
+  const loader = Buffer.from(encoded[1], 'base64').toString('utf16le');
+  const expected = crypto.createHash('sha256').update(src).digest('hex');
+  assert.ok(loader.includes(expected), 'loader 必须携带实际字节的 SHA-256');
+  assert.match(loader, /exit 91/);
+  assert.match(loader, /ScriptBlock\]::Create/);
 });
 
 test('磁盘迟滞阈值非法时不得静默关掉告警，恢复系数不得反转方向', () => {  const DP = require('../src/rules/diskPolicy');

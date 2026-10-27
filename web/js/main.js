@@ -1196,7 +1196,8 @@ import { createReportView } from './views/report.js';
       run.addEventListener('click', () => {
         run.disabled = true;
         confirm.input.disabled = true;
-        const expect = runnable.map(x => ({ actionId: x.actionId, params: x.params }));
+        // 预演清单带计划指纹：执行前复核目标仍是用户看过的那一批（新增对象会被拒绝对待）
+        const expect = runnable.map(x => ({ actionId: x.actionId, params: x.params, planFingerprint: x.planFingerprint || null }));
         runFixJob({ level, dryRun: false, confirmText: confirm.input.value, expect }, result, async out => {
           if (out) {
             result.append(h('h4', null, '修复结果'), fixItemsTable(out.items));

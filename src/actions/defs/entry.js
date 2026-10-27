@@ -235,18 +235,24 @@ def({
     const res = await H.runCommand(env, plan.commands[0], io, { timeoutMs: 20 * MIN });
     const ok = res.code === 0;
     let installedVersion = null, versionError = null;
+    // 回滚必须绑定「这次安装实际落在哪个前缀」，而不是计划时看到的那份：计划到执行之间前缀可能被改。
+    let actualPrefix = plan.facts.prefix || null;
     if (ok) {
-      // 安装用的是 npm 当前配置的全局前缀；查询不需要再传 --prefix（含空格的路径也不能传给 .cmd shim）。
-      const q = await queryManagerVersion(env, { manager: 'npm', file: plan.commands[0].file, pkg: plan.facts.pkg })
+      const p = await H.query(env, plan.commands[0].file, ['prefix', '-g'], { cwd: home() }).catch(() => null);
+      if (p) actualPrefix = p;
+      else if (!actualPrefix) versionError = 'npm prefix -g 未返回全局前缀，已放弃自动回滚';
+      const q = await queryManagerVersion(env, { manager: 'npm', file: plan.commands[0].file, pkg: plan.facts.pkg, prefix: actualPrefix })
         .catch(e => ({ ok: false, error: e && e.message ? e.message : String(e) }));
       if (q.ok && q.installed) installedVersion = q.version;
-      else versionError = q.ok ? 'npm ls 未列出该包' : q.error;
+      else if (q.ok) versionError = 'npm ls 未列出该包';
+      else versionError = q.error;
     }
     return {
       ok, summary: ok ? `已安装 ${plan.facts.pkg}` : `npm install 失败（退出码 ${res.code}）`,
-      details: { exitCode: res.code, installedVersion, versionError },
-      undo: ok && !plan.facts.wasInstalled
-        ? { npm: plan.commands[0].file, uninstall: plan.facts.pkg, prefix: plan.facts.prefix || null, installedVersion, versionError }
+      details: { exitCode: res.code, installedVersion, versionError, prefix: actualPrefix },
+      // 没有可核对的前缀就不提供自动回滚：按默认前缀卸载可能动到另一份安装。
+      undo: ok && !plan.facts.wasInstalled && actualPrefix
+        ? { npm: plan.commands[0].file, uninstall: plan.facts.pkg, prefix: actualPrefix, installedVersion, versionError }
         : undefined,
     };
   },
@@ -271,18 +277,22 @@ def({
     if (!u.uninstall || !PKG_RE.test(u.uninstall)) return { ok: false, summary: '记录中没有可卸载的包' };
     const npm = (u.npm && await U.exists(u.npm)) ? u.npm : await resolveNpm(env);
     if (!npm) return { ok: false, summary: '找不到 npm' };
-    const q = await queryManagerVersion(env, { manager: 'npm', file: npm, pkg: u.uninstall })
+    // 必须绑定安装时的全局前缀：npm 的默认前缀可能在安装后被改掉，按当前默认前缀卸载会动到另一份安装。
+    const prefix = typeof u.prefix === 'string' && u.prefix ? u.prefix : null;
+    if (!prefix) return { ok: false, summary: '安装时没有记录 npm 全局前缀，无法确认卸载的是同一份安装，拒绝自动卸载，请人工核对' };
+    const q = await queryManagerVersion(env, { manager: 'npm', file: npm, pkg: u.uninstall, prefix })
       .catch(e => ({ ok: false, error: e && e.message ? e.message : String(e) }));
-    if (!q.ok) return { ok: false, summary: `无法核对 ${u.uninstall} 的当前版本（${q.error}），拒绝自动卸载` };
-    if (!q.installed) return { ok: true, summary: `${u.uninstall} 已不在 npm 全局列表，无需卸载` };
+    if (!q.ok) return { ok: false, summary: `无法按原前缀 ${prefix} 核对 ${u.uninstall} 的当前版本（${q.error}），拒绝自动卸载` };
+    if (!q.installed) return { ok: true, summary: `${u.uninstall} 已不在原前缀 ${prefix} 的全局列表，无需卸载` };
     if (!u.installedVersion) {
       return { ok: false, summary: `安装时未记录到可核对的版本（当前 ${q.version || '未知'}），拒绝自动卸载，请人工核对` };
     }
     if (q.version !== u.installedVersion) {
-      return { ok: false, summary: `当前版本 ${q.version || '未知'} 与安装时 ${u.installedVersion} 不同（可能已被升级），拒绝自动卸载` };
+      return { ok: false, summary: `原前缀下的当前版本 ${q.version || '未知'} 与安装时 ${u.installedVersion} 不同（可能已被升级），拒绝自动卸载` };
     }
-    const res = await H.runCommand(env, { display: `npm uninstall -g ${u.uninstall}`, file: npm, args: ['uninstall', '-g', u.uninstall], cwd: home() }, io, { timeoutMs: 10 * MIN });
-    return { ok: res.code === 0, summary: res.code === 0 ? `已卸载 ${u.uninstall}` : `卸载失败（退出码 ${res.code}）` };
+    const args = ['uninstall', '-g', '--prefix', prefix, u.uninstall];
+    const res = await H.runCommand(env, { display: `npm uninstall -g --prefix "${prefix}" ${u.uninstall}`, file: npm, args, cwd: home() }, io, { timeoutMs: 10 * MIN });
+    return { ok: res.code === 0, summary: res.code === 0 ? `已从 ${prefix} 卸载 ${u.uninstall}` : `卸载失败（退出码 ${res.code}）` };
   },
 });
 def({

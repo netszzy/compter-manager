@@ -27,7 +27,7 @@ const STEP_LIMITS = {
   'disks-fallback': '物理盘型号、接口与容量未知',
   physicalDisks: 'Get-PhysicalDisk 查询失败：SSD/HDD 介质类型未知',
   logonUi: 'LogonUI 进程查询失败：锁屏状态未知，未知不等于未锁屏',
-  monitor: '显示器电源状态查询失败：亮屏与否未知，不能当成熄屏',
+  monitor: '活动显示器属性查询失败：这不是显示器电源状态，亮屏与否仍未知',
 };
 
 const MEDIA_UNKNOWN = new Set(['', 'unspecified', 'unknown', '0']);

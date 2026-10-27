@@ -101,11 +101,13 @@ function repoState(scan) {
   return {
     map,
     truncated: discovery.truncated === true,
+    // 发现阶段有目录拒绝访问时，某个仓库没出现在列表里可能只是没扫到，不能当成"不再发现"。
+    denied: num(discovery.denied) || 0,
     unchecked: reported == null ? inferred : reported,
   };
 }
 
-const repoComplete = state => !state.truncated && state.unchecked === 0;
+const repoComplete = state => !state.truncated && state.denied === 0 && state.unchecked === 0;
 
 function repoChangeList(before, after) {
   const changes = [];
@@ -197,7 +199,8 @@ function repoChanges(from, to, comparable, limits) {
   }
   if (out.counts.statusUnknown) limits.add(`git 有 ${out.counts.statusUnknown} 个工作副本状态未知，未判定其变化`);
   if (out.counts.notMeasuredAdded || out.counts.notMeasuredRemoved) {
-    limits.add(`git 列表不完整：新增至少 ${out.counts.notMeasuredAdded} 个、不再发现至少 ${out.counts.notMeasuredRemoved} 个，未列入明细`);
+    // 只出现在一侧、而列表本身不完整：无法判定是新增、消失，还是本次没扫到——不写方向结论。
+    limits.add(`git 列表不完整：${out.counts.notMeasuredAdded + out.counts.notMeasuredRemoved} 个条目无法归类（可能是新增/不再发现，也可能本次没扫到），未列入明细`);
   }
   if (out.changed.length > MAX_REPO_ROWS) { out.changed = out.changed.slice(0, MAX_REPO_ROWS); out.truncated = true; }
   if (out.added.length > MAX_REPO_ROWS) { out.added = out.added.slice(0, MAX_REPO_ROWS); out.truncated = true; }
@@ -293,6 +296,15 @@ function diffScans(from, to, { now = Date.now() } = {}) {
   if (!analysesOk) out.limits.push('至少一侧巡检的分析未完成（analysis.error 或 findings 缺失），未判定发现增减');
   const notMeasured = new Map();
   const limitFor = section => notMeasured.set(`section:${section}`, `${section} 在本次或上次未实测，未判定增减`);
+  // git 发现目录有拒绝访问/截断时，某条发现没出现可能只是没扫到：不能算作"消失"或"新增"。
+  const gitDiscoveryIncomplete = scan => {
+    if (!scan || !sectionOk(scan, 'git')) return false;
+    const disc = scan.sections.git.data && scan.sections.git.data.discovery;
+    return !!disc && (disc.truncated === true || (num(disc.denied) || 0) > 0);
+  };
+  const fromDiscovery = gitDiscoveryIncomplete(from);
+  const toDiscovery = gitDiscoveryIncomplete(to);
+  if (fromDiscovery || toDiscovery) notMeasured.set('section:git-discovery', 'git 项目发现不完整（截断或有目录拒绝访问），发现的增减无法完全判定');
 
   if (from) {
     for (const [key, f] of toFindings) {
@@ -303,7 +315,11 @@ function diffScans(from, to, { now = Date.now() } = {}) {
         limitFor(section);
         continue;
       }
-      if (!prev) { out.findings.added.push(brief(f)); continue; }
+      if (!prev) {
+        if (section === 'git' && fromDiscovery) { out.findings.notMeasured.push(brief(f)); continue; }
+        out.findings.added.push(brief(f));
+        continue;
+      }
       const changes = [];
       if (prev.severity !== f.severity) changes.push('severity');
       if (String(prev.title || '') !== String(f.title || '')) changes.push('title');
@@ -313,11 +329,12 @@ function diffScans(from, to, { now = Date.now() } = {}) {
     for (const [key, f] of fromFindings) {
       if (toFindings.has(key)) continue;
       const section = f.section || 'unknown';
-      if (comparable[section]) out.findings.removed.push(brief(f));
-      else {
+      if (!comparable[section]) {
         out.findings.notMeasured.push(brief(f));
         limitFor(section);
-      }
+      } else if (section === 'git' && toDiscovery) {
+        out.findings.notMeasured.push(brief(f));
+      } else out.findings.removed.push(brief(f));
     }
   } else {
     for (const f of toFindings.values()) out.findings.notMeasured.push(brief(f));
@@ -366,9 +383,18 @@ function diffScans(from, to, { now = Date.now() } = {}) {
   };
   const cfa = analysesOk ? cleanup(from) : null, cta = analysesOk ? cleanup(to) : null;
   if (cfa && cta) {
-    const row = (a, b) => ({ before: a && a.bytes, after: b && b.bytes, delta: delta(a && a.bytes, b && b.bytes),
-      lowerBoundBefore: !!(a && a.lowerBound), lowerBoundAfter: !!(b && b.lowerBound) });
+    const row = (a, b) => {
+      const lowerBoundBefore = !!(a && a.lowerBound), lowerBoundAfter = !!(b && b.lowerBound);
+      // 任一侧是下界时相减不是确定变化：只给两端的账面数，delta 记 null。
+      const certain = !lowerBoundBefore && !lowerBoundAfter;
+      return { before: a && a.bytes, after: b && b.bytes, delta: certain ? delta(a && a.bytes, b && b.bytes) : null,
+        lowerBoundBefore, lowerBoundAfter };
+    };
     out.metrics.cleanup = { A: row(cfa.A, cta.A), B: row(cfa.B, cta.B) };
+    const bounded = x => x && (x.lowerBoundBefore || x.lowerBoundAfter);
+    if (bounded(out.metrics.cleanup.A) || bounded(out.metrics.cleanup.B)) {
+      out.limits.push('清理分级 A/B 至少一侧是下界（测量未完成），未计算确定增减');
+    }
   }
 
   const gitOk = comparable.git;

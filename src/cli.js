@@ -11,10 +11,11 @@ process.env.UV_THREADPOOL_SIZE = process.env.UV_THREADPOOL_SIZE || '16';
 //   node src/cli.js summary [scanId]                输出分析摘要 JSON（headline/counts/findings/suggestions）
 //   node src/cli.js actions                         列出动作目录及其对最新巡检的可用实例
 //   node src/cli.js plan <动作> [--params JSON]      只生成计划（只读前置检查），不执行
-//   node src/cli.js do <动作> [--params JSON] --confirm <短语>   生成计划并在同一进程执行（短语必须与计划一致）
+//   node src/cli.js do <动作> [--params JSON]        生成并展示计划（不执行，给出下一步命令）
+//   node src/cli.js do --plan <计划ID> --confirm <短语>          执行此前展示过的计划（短语必须与计划一致）
 //   node src/cli.js history                         执行记录
 //   node src/cli.js rollback <执行ID> --confirm "回滚 <ID前6位>"
-//   node src/cli.js fix [--level safe|standard] [--dry-run] [--confirm 执行标准修复] [--expect JSON]
+//   node src/cli.js fix [--level safe|standard] [--dry-run] [--confirm 执行标准修复] [--expect JSON | --expect-b64 BASE64]
 //                                                   自动修复（2.0）：按级别一次确认，逐个执行后复扫核验，失败或意外新发现自动回滚，写修复报告
 //   node src/cli.js fix --policy                    打印自动修复分级表（动作 → 级别 → 回滚方式）
 //   node src/cli.js trend [--limit N]               历史趋势（runs/history.jsonl）与上次相比的变化
@@ -40,7 +41,7 @@ const COMMANDS = {
   baseline: require('./commands/baseline'),
 };
 
-const USAGE = '用法：node src/cli.js scan [--phases a,b] [--incremental|--full] [--elevated-reliability --confirm 采集磁盘可靠性计数] [--trigger cli|pc-audit] | list | report [id] | evidence [id] | handoff [id] | summary [id] | actions | plan <动作> | do <动作> --confirm <短语> | history | rollback <执行ID> --confirm <短语> | fix [--level safe|standard] [--dry-run|--confirm <短语>] [--policy] | trend [--limit N] | ledger list|init|set|reopen | diff [--from ID] [--to ID] [--baseline] [--json] | baseline set|show|clear\n';
+const USAGE = '用法：node src/cli.js scan [--phases a,b] [--incremental|--full] [--elevated-reliability --confirm 采集磁盘可靠性计数] [--trigger cli|pc-audit] | list | report [id] | evidence [id] | handoff [id] | summary [id] | actions | plan <动作> | do <动作> | do --plan <计划ID> --confirm <短语> | history | rollback <执行ID> --confirm <短语> | fix [--level safe|standard] [--dry-run|--confirm <短语>] [--expect JSON | --expect-b64 BASE64] [--policy] | trend [--limit N] | ledger list|init|set|reopen | diff [--from ID] [--to ID] [--baseline] [--json] | baseline set|show|clear\n';
 
 async function main() {
   const [cmd, rawArg] = process.argv.slice(2);

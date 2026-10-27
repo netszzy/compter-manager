@@ -61,13 +61,14 @@ test('电源设置只认 GUID_MONITOR_POWER_ON，其他设置不驱动亮屏与�
   assert.equal(ok.state.displayOn, false, 'GUID 大小写不敏感');
 });
 
-test('derivePresence：查询失败交给采集步骤说明，这里只补"来源没上报"', () => {
+test('derivePresence：Active 是活动显示器属性，不是电源状态；亮屏与否保持未知', () => {
   const a = P.derivePresence({ logonUi: { ok: true, present: false }, monitor: { ok: true, count: 1, active: [true] } });
-  assert.deepEqual({ away: a.away, lock: a.sessionLocked, disp: a.displayOn }, { away: false, lock: false, disp: true });
-  assert.deepEqual(a.limits, [], '两条来源都可用时不制造覆盖缺口');
+  assert.deepEqual({ away: a.away, lock: a.sessionLocked, disp: a.displayOn }, { away: null, lock: false, disp: null });
+  assert.match(a.limits[0], /不是显示器电源状态/, '不能把 Active=true 当成亮屏/在场');
 
   const b = P.derivePresence({ logonUi: { ok: true, present: true }, monitor: { ok: true, count: 1, active: [false] } });
-  assert.equal(b.away, true);
+  assert.equal(b.away, true, '锁屏本身足以判定不在场');
+  assert.equal(b.displayOn, null, '不能把 Active=false 当成熄屏');
 
   const c = P.derivePresence({ logonUi: { ok: false }, monitor: { ok: false } });
   assert.equal(c.sessionLocked, null);
@@ -82,9 +83,7 @@ test('derivePresence：查询失败交给采集步骤说明，这里只补"来�
   assert.match(d.limits[0], /不能当成熄屏/);
 
   const e = P.derivePresence({ logonUi: { ok: true, present: false }, monitor: { ok: true, count: 2, active: [true, null] } });
-  assert.equal(e.displayOn, true, '任一显示器亮屏即亮屏');
-  const f = P.derivePresence({ logonUi: { ok: true, present: false }, monitor: { ok: true, count: 2, active: [false, null] } });
-  assert.equal(f.displayOn, null, '有显示器取值读不到就不宣布熄屏');
+  assert.equal(e.displayOn, null, '没有电源状态来源时任何 Active 组合都不能推出亮屏');
   assert.deepEqual(P.derivePresence(undefined).away, null);
 });
 
@@ -92,7 +91,7 @@ test('describe 分开表达未采集、未知与判定结果', () => {
   assert.equal(P.describe(null), '未采集');
   assert.equal(P.describe(undefined), '未采集');
   assert.equal(P.describe(P.derivePresence({ logonUi: { ok: true, present: true }, monitor: { ok: true, count: 1, active: [false] } })),
-    '锁屏（推断），熄屏；判定为不在场');
+    '锁屏（推断），亮屏状态未知；判定为不在场');
   assert.match(P.describe(P.derivePresence({ logonUi: { ok: false }, monitor: { ok: false } })), /^锁屏状态未知，亮屏状态未知；是否在场未知$/);
 });
 

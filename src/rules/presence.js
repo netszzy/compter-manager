@@ -59,13 +59,14 @@ function derivePresence(facts) {
   const sessionLocked = lu.ok !== true ? null : lu.present === true ? true : lu.present === false ? false : null;
   if (lu.ok === true && sessionLocked === null) limits.push('锁屏来源没有返回可用结果，锁屏与否未知，未知不等于未锁屏');
 
-  let displayOn = null;
-  if (mo.ok === true && mo.count > 0 && Array.isArray(mo.active)) {
-    if (mo.active.some(x => x === true)) displayOn = true;
-    else if (mo.active.every(x => x === false)) displayOn = false;
-  }
-  if (mo.ok === true && displayOn === null) {
-    limits.push('root\\wmi 未上报可读的显示器电源状态（没有该来源，或部分显示器取值未知），亮屏与否未知，不能当成熄屏');
+  // WmiMonitorBasicDisplayParams.Active 是"活动显示器"属性（显示器被识别/启用），Microsoft 文档
+  // 没有把它定义为电源状态：Active=true 不代表亮屏、用户在场，Active=false 也不代表熄屏。
+  // 在没有可靠电源状态来源（例如事件驱动的显示器电源通知）之前，亮屏与否一律保持未知。
+  const displayOn = null;
+  if (mo.ok === true && Array.isArray(mo.active) && mo.active.length) {
+    limits.push('root\\wmi 只提供活动显示器属性（Active），不是显示器电源状态；亮屏与否未知，不据此判定在场');
+  } else if (mo.ok === true) {
+    limits.push('没有可用的显示器电源状态来源，亮屏与否未知，不能当成熄屏');
   }
 
   return { away: isAway({ displayOn, sessionLocked }), sessionLocked, displayOn, limits };

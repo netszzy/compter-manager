@@ -63,32 +63,47 @@ function knownBases(bases) {
   return out;
 }
 
-function entryTrust(res, bases) {
-  // 真正被执行的是解析后的目标：shim 本身往往只是转发（`%LOCALAPPDATA%\Programs\...` 里的桌面 exe）。
-  // 所以判定顺序是「入口在已知基内」或「包装目标存在且在已知基内」；两者都不成立才算来源未验证。
-  const cands = [];
-  if (res && typeof res.path === 'string' && res.path.trim()) cands.push(res.path);
-  if (res && res.kind === 'wrapper' && res.targetExists === true && typeof res.wrapperTarget === 'string' && res.wrapperTarget.trim()) {
-    cands.push(res.wrapperTarget);
-  }
-  if (!cands.length) return { ok: false, reason: '入口路径无效' };
-  for (const p of cands) {
-    for (const b of knownBases(bases)) {
-      try { if (U.isInside(b.dir, p)) return { ok: true, via: b.label }; } catch { /* 比不出来的基跳过 */ }
-    }
+const TRUST_BASIS = 'npm/pnpm 前缀、独立安装、Programs、Codex 后端目录、用户目录点目录';
+
+function trustedPath(p, bases) {
+  if (typeof p !== 'string' || !p.trim()) return null;
+  for (const b of knownBases(bases)) {
+    try { if (U.isInside(b.dir, p)) return b.label; } catch { /* 比不出来的基跳过 */ }
   }
   const home = bases && bases.home;
   if (typeof home === 'string' && home) {
-    for (const p of cands) {
-      try {
-        if (U.isInside(home, p)) {
-          const rel = W.relative(W.normalize(home), W.normalize(p)).replace(/\//g, '\\');
-          if (/^[^\\]+\\.[^\\]+(?:\\|$)/.test(rel)) return { ok: true, via: '用户目录下的点目录安装' };
-        }
-      } catch { /* 按未命中处理 */ }
-    }
+    try {
+      if (U.isInside(home, p)) {
+        const rel = W.relative(W.normalize(home), W.normalize(p)).replace(/\//g, '\\');
+        // 只认 <home>\.点目录\…：第一级目录名必须以字面点开头，否则 home 下任意子目录都会被当成安装基。
+        if (/^\.[^\\]*(?:\\|$)/.test(rel)) return '用户目录下的点目录安装';
+      }
+    } catch { /* 按未命中处理 */ }
   }
-  return { ok: false, reason: `入口 ${res.path} 与其包装目标都不在已知安装基（npm/pnpm 前缀、独立安装、Programs、Codex 后端目录、用户目录点目录）内` };
+  return null;
+}
+
+function entryTrust(res, bases) {
+  // 实际被执行的是入口本身（shim 会依次执行它转发的每一跳），所以信任必须绑定到实际执行链，
+  // 不能因为「包装目标在可信目录」就替一个位于不可信目录的包装器背书。
+  if (!res || typeof res.path !== 'string' || !res.path.trim()) return { ok: false, reason: '入口路径无效' };
+  const targetTrusted = res.kind === 'wrapper' && res.targetExists === true
+    && typeof res.wrapperTarget === 'string' && res.wrapperTarget.trim() && trustedPath(res.wrapperTarget, bases);
+  const shimVia = trustedPath(res.path, bases);
+  if (!shimVia) {
+    // 入口本身不可信就绝不执行它；如果它只是一个转发到可信目标的包装器，
+    // 直接执行目标、跳过这层包装器，恶意包装器里的额外命令不会运行。
+    if (targetTrusted) return { ok: true, via: '直接执行可信目标（跳过不可信包装器）', execPath: res.wrapperTarget, skippedShim: res.path };
+    return { ok: false, reason: `入口 ${res.path} 不在已知安装基（${TRUST_BASIS}）内` };
+  }
+  for (const hop of Array.isArray(res.wrapperChain) ? res.wrapperChain : []) {
+    if (!hop || U.norm(hop) === U.norm(res.path)) continue;
+    if (!trustedPath(hop, bases)) return { ok: false, reason: `包装器转发链上的 ${hop} 不在已知安装基（${TRUST_BASIS}）内` };
+  }
+  if (res.kind === 'wrapper' && res.targetExists === true && typeof res.wrapperTarget === 'string' && res.wrapperTarget.trim() && !targetTrusted) {
+    return { ok: false, reason: `包装器目标 ${res.wrapperTarget} 不在已知安装基（${TRUST_BASIS}）内` };
+  }
+  return { ok: true, via: shimVia, execPath: res.path };
 }
 
 // ---------- 真实依赖（仅 run() 使用；测试注入桩） ----------
@@ -427,6 +442,7 @@ async function collect(d) {
       const w = await L.resolveWrapper(r.path, env);
       r.readState = w.readState || null;
       r.error = w.error || null;
+      r.wrapperChain = Array.isArray(w.chain) ? w.chain : null;
       if (w.readState === 'native') {
         // 内容是二进制：这是以无扩展名发布的原生入口，不是坏包装，也不能因为解析不出目标就从安装清单里消失。
         r.kind = 'native';
@@ -513,7 +529,14 @@ async function collect(d) {
       untrusted.push({ name: a.name || a.id, path: primaryRes.path });
       return Promise.resolve({ attempted: false, skipReason: `入口来源未验证：${trust.reason}` });
     }
-    return limitExec(() => (aborted() ? { attempted: false, skipReason: '巡检被取消' } : d.runVersion(primaryRes, `${a.id} --version`)));
+    let execRes = primaryRes;
+    if (trust.skippedShim) {
+      untrusted.push({ name: a.name || a.id, path: trust.skippedShim });
+      ctx.addLimit(`${a.name || a.id} 的首选入口 ${trust.skippedShim} 不在已知安装基内，已跳过该包装器、直接执行可信目标 ${trust.execPath} 查询版本`);
+      // 跳过包装器后按目标自己的扩展名分派；无扩展名目标无法确定解释器，runVersion 会拒绝执行。
+      execRes = { ...primaryRes, path: trust.execPath, ext: W.extname(trust.execPath).toLowerCase() };
+    }
+    return limitExec(() => (aborted() ? { attempted: false, skipReason: '巡检被取消' } : d.runVersion(execRes, `${a.id} --version`)));
   });
 
   const backendsJob = (async () => {
@@ -937,4 +960,4 @@ async function run(ctx) {
   return data;
 }
 
-module.exports = { id: 'agents', run, _collect: collect, _defaultBases: defaultBases, _readRegistryEnv: readRegistryEnv, _realInventory: realInventory };
+module.exports = { id: 'agents', run, _collect: collect, _defaultBases: defaultBases, _entryTrust: entryTrust, _readRegistryEnv: readRegistryEnv, _realInventory: realInventory };

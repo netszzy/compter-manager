@@ -391,9 +391,10 @@ function cacheDef(o) {
       const gone = !m.exists && m.statErrorCode === 'ENOENT';
       const unmeasurable = !m.exists && m.statErrorCode != null && m.statErrorCode !== 'ENOENT';
       const after = m.exists ? m.allocatedBytes : 0;
-      const shrunk = gone || (t.bytes ? after < t.bytes * 0.5 : true) || after < 64 * U.MiB;
       // 精确释放量要求遍历完整且没有拒绝访问，否则只能给下界
       const precise = m.complete && m.denied === 0;
+      // 未完成遍历 / 有拒绝访问时 after 只是下界，不能拿来判断"缩小"：否则 0 B 的下界会让核验假通过。
+      const shrunk = gone || (precise && (t.bytes ? after < t.bytes * 0.5 : true)) || (precise && after < 64 * U.MiB);
       const freed = (t.bytes == null || !precise) ? null : Math.max(0, t.bytes - after);
       const freedText = freed != null ? `约释放 ${H.fmtBytes(freed)}` : '释放量只是下界（未能完成精确测量）';
       const rmName = o.strict ? '重新测量' : '重新测量（prune 释放量取决于现场）';
@@ -401,7 +402,7 @@ function cacheDef(o) {
         ? { name: rmName, ok: false, blocking: true,
             detail: `无法确认目录是否已清空：读取 ${t.path} 出错（${m.statErrorCode}）` }
         : { name: rmName, ok: o.strict ? shrunk : true, blocking: o.strict,
-            detail: `巡检时 ${H.fmtBytes(t.bytes)}，现在 ${m.exists ? `${H.fmtBytes(after)}${precise ? '' : '（至少，测量未完成）'}` : '目录已不存在'}；${freedText}${o.strict ? '' : '（prune 只删未引用条目，释放量取决于现场）'}` };
+            detail: `巡检时 ${H.fmtBytes(t.bytes)}，现在 ${m.exists ? `${H.fmtBytes(after)}${precise ? '' : '（至少，测量未完成）'}` : '目录已不存在'}；${freedText}${m.exists && !precise && o.strict ? '；遍历未完成或有拒绝访问，无法确认是否已缩小' : ''}${o.strict ? '' : '（prune 只删未引用条目，释放量取决于现场）'}` };
       const checks = [recheck];
       const exe = plan.commands[0].file;
       const out = await H.query(env, exe, o.versionArgs, { cwd: home() });

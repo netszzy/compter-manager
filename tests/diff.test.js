@@ -169,3 +169,35 @@ test('仓库/空间区块不可比时明确写 limit，不产生空明细的结�
   assert.ok(d.limits.some(x => /git 在本次或上次未实测/.test(x)));
   assert.ok(d.limits.some(x => /(空间|space) ?在本次或上次未实测/.test(x)));
 });
+
+test('git 发现被拒绝访问：不再发现只记未测量，不报消失', () => {
+  const a = scan('20261019-000001', { git: { data: gitData([repo('C:\gone', { dirty: true }), repo('C:\same')]) } });
+  const b = scan('20261019-000002', { git: { data: gitData([repo('C:\same')], { discovery: { truncated: false, denied: 2 } }) } });
+  const d = diffScans(a, b, { now: NOW });
+  assert.deepEqual(d.repos.removed.map(x => x.path), [], '发现不完整时不得报「不再发现」');
+  assert.equal(d.repos.counts.removedDirty, 0);
+  assert.equal(d.repos.counts.notMeasuredRemoved, 1);
+  assert.ok(d.limits.some(x => /仓库列表在至少一侧不完整/.test(x)));
+});
+
+test('清理分级 A/B 任一侧是下界时不算确定增减', () => {
+  const a = scan('20261019-000001');
+  const b = scan('20261019-000002');
+  b.analysis.cleanup.tiers[0].lowerBound = true;
+  const d = diffScans(a, b, { now: NOW });
+  assert.equal(d.metrics.cleanup.A.delta, null, '下界相减不是确定变化');
+  assert.equal(d.metrics.cleanup.A.lowerBoundAfter, true);
+  assert.equal(d.metrics.cleanup.B.delta, 0);
+  assert.ok(d.limits.some(x => /下界/.test(x)));
+});
+
+test('git 发现不完整时，发现的消失/新增只记未测量', () => {
+  const a = scan('20261019-000001', { findings: [finding('gone', ['C:\Gone'])],
+    git: { data: gitData([repo('C:\r')], { discovery: { truncated: false, denied: 1 } }) } });
+  const b = scan('20261019-000002', { findings: [],
+    git: { data: gitData([repo('C:\r')], { discovery: { truncated: false, denied: 1 } }) } });
+  const d = diffScans(a, b, { now: NOW });
+  assert.deepEqual(d.findings.removed.map(x => x.key), [], '发现不完整时不能报「发现消失」');
+  assert.ok(d.findings.notMeasured.some(x => x.key === 'git:gone'));
+  assert.ok(d.limits.some(x => /git 项目发现不完整/.test(x)));
+});

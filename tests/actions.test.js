@@ -497,16 +497,23 @@ test('entry.reinstall：失效包装器排在 PATH 前面时阻断；隔离后�
   const scan = clone(fx.scan);
   scan.sections.devenv = { status: 'ok', data: { tools: [{ id: 'node', found: true, path: path.join(dir, 'nodejs', 'node.exe') }, { id: 'npm', found: true, path: npmCmd }] }, evidence: [], limits: [], errors: [] };
   scan.sections.agents.data.pathDirs.push({ index: 3, dir: prefix, scope: 'user', exists: true });
-  let installedVersion = null;
+  let currentPrefix = prefix;
+  const installedAt = new Map();
   const runShim = stubRunner(async (file, args) => {
     const line = args.join(' ');
-    if (line === 'prefix -g') return { stdout: `${prefix}\n` };
-    if (line.startsWith('ls -g') && line.includes('@google/gemini-cli')) {
-      return { stdout: JSON.stringify(installedVersion ? { dependencies: { '@google/gemini-cli': { version: installedVersion } } } : {}) };
+    if (line === 'prefix -g') return { stdout: `${currentPrefix}\n` };
+    if (args[0] === 'ls') {
+      const at = args.includes('--prefix') ? args[args.indexOf('--prefix') + 1] : currentPrefix;
+      const v = installedAt.get(at) || null;
+      return { stdout: JSON.stringify(v ? { dependencies: { '@google/gemini-cli': { version: v } } } : {}) };
     }
-    if (line === 'install -g @google/gemini-cli') { installedVersion = '0.9.0'; await writeFile(path.join(prefix, 'gemini.cmd'), '@echo off'); return { stdout: 'added 1 package' }; }
+    if (line === 'install -g @google/gemini-cli') { installedAt.set(currentPrefix, '0.9.0'); await writeFile(path.join(currentPrefix, 'gemini.cmd'), '@echo off'); return { stdout: 'added 1 package' }; }
     if (file.endsWith('gemini.cmd') && line === '--version') return { stdout: '0.9.0\n' };
-    if (line === 'uninstall -g @google/gemini-cli') { installedVersion = null; return { stdout: 'removed 1 package' }; }
+    if (args[0] === 'uninstall') {
+      const at = args.includes('--prefix') ? args[args.indexOf('--prefix') + 1] : currentPrefix;
+      installedAt.delete(at);
+      return { stdout: 'removed 1 package' };
+    }
     return null;
   });
   const d = depsFor(dir, { scan, runShim });
@@ -526,19 +533,39 @@ test('entry.reinstall：失效包装器排在 PATH 前面时阻断；隔离后�
   assert.deepEqual(rec.undo, { npm: npmCmd, uninstall: '@google/gemini-cli', prefix, installedVersion: '0.9.0', versionError: null });
   const rb = await A.rollback(rec.id, `回滚 ${rec.id.slice(0, 6)}`, mkio(), d);
   assert.equal(rb.ok, true, rb.summary);
-  assert.deepEqual(runShim.calls.at(-1).args, ['uninstall', '-g', '@google/gemini-cli']);
+  assert.deepEqual(runShim.calls.at(-1).args, ['uninstall', '-g', '--prefix', prefix, '@google/gemini-cli'], '卸载必须绑定安装时的前缀');
 
   // 安装后用户升级了版本：回滚必须拒绝卸载，而不是删掉新版本
   const p3 = await A.createPlan('entry.reinstall', { command: 'gemini' }, d);
   const rec3 = await A.executePlan(p3.planId, '重新安装 gemini', mkio(), d);
   assert.equal(rec3.status, 'succeeded');
-  installedVersion = '1.0.0';
+  installedAt.set(prefix, '1.0.0');
   const callsBefore = runShim.calls.length;
   const rb2 = await A.rollback(rec3.id, `回滚 ${rec3.id.slice(0, 6)}`, mkio(), d);
   assert.equal(rb2.ok, false);
   assert.match(rb2.summary, /不同.*拒绝/);
   assert.equal(runShim.calls.slice(callsBefore).filter(c => c.args[0] === 'uninstall').length, 0, '拒绝后不应执行卸载');
-  assert.equal(installedVersion, '1.0.0');
+  assert.equal(installedAt.get(prefix), '1.0.0');
+
+  // 用户把 npm 全局前缀改到别处后安装：记录安装时实际前缀；之后前缀又被改回，回滚仍锁定记录里的那份
+  const other = path.join(dir, 'npm-other');
+  await fsp.mkdir(other, { recursive: true });
+  currentPrefix = other;
+  const p4 = await A.createPlan('entry.reinstall', { command: 'gemini' }, d);
+  assert.equal(p4.blocked, false, JSON.stringify(p4.prechecks));
+  const rec4 = await A.executePlan(p4.planId, '重新安装 gemini', mkio(), d);
+  assert.equal(rec4.status, 'succeeded', JSON.stringify(rec4.verify));
+  assert.equal(rec4.undo.prefix, other, '回滚绑定的是安装后实际使用的前缀');
+  currentPrefix = prefix;
+  const callsBefore4 = runShim.calls.length;
+  const rb3 = await A.rollback(rec4.id, `回滚 ${rec4.id.slice(0, 6)}`, mkio(), d);
+  assert.equal(rb3.ok, true, rb3.summary);
+  const tail = runShim.calls.slice(callsBefore4);
+  const un = tail.filter(c => c.args[0] === 'uninstall').at(-1);
+  assert.deepEqual(un.args, ['uninstall', '-g', '--prefix', other, '@google/gemini-cli'], '不得按当前默认前缀卸载另一份安装');
+  for (const c of tail.filter(x => x.args[0] === 'ls')) {
+    assert.equal(c.args[c.args.indexOf('--prefix') + 1], other, '核对也必须带原前缀');
+  }
 });
 
 test('winget 安装回滚：安装后版本被升级时拒绝卸载', async () => {
@@ -919,11 +946,13 @@ test('guard.pickLockSample：超过 500 个文件时按 .exe/.dll/.node/.pdb 优
   assert.deepEqual(r.files.slice(0, 4), ['C:\\x\\a.exe', 'C:\\x\\b.dll', 'C:\\x\\c.node', 'C:\\x\\d.pdb']);
 });
 
-test('guard.managerBusy：只返回 pid 与进程名，不带命令行', async () => {
+test('guard.managerBusy：只返回 pid 与进程名，不带命令行；命令行读不到时返回未知', async () => {
   const r = await MGR.managerBusy('npm');
-  assert.equal(r.error, null);
-  assert.equal(typeof r.busy, 'boolean');
-  for (const p of r.procs) assert.deepEqual(Object.keys(p).sort(), ['name', 'pid']);
+  // 机器上有提权 node 进程时命令行读不到，按 unknown（busy=null）返回；不能伪装成空闲。
+  assert.ok(typeof r.busy === 'boolean' || r.busy === null, JSON.stringify(r));
+  if (r.busy === null) assert.match(r.error, /命令行无法读取/);
+  else assert.equal(r.error, null);
+  for (const p of [...r.procs, ...(r.unknown || [])]) assert.deepEqual(Object.keys(p).sort(), ['name', 'pid']);
   await assert.rejects(MGR.managerBusy('rm-rf'), /未知的包管理器类型/);
 });
 

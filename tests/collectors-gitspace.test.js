@@ -10,6 +10,7 @@ const U = require('../src/util');
 const { measure } = require('../src/probes/fswalk');
 const git = require('../src/collectors/git');
 const space = require('../src/collectors/space');
+const { PROCS } = require('../src/collectors/processes/constants.js');
 
 const FX = path.join(U.DIRS.tmp, 'test-gitspace', `fx-${process.pid}-${U.randomId(3)}`);
 const alloc = p => { const s = fs.lstatSync(p, { bigint: true }); return Number(s.blocks * 512n); };
@@ -371,6 +372,8 @@ describe('space 采集器（夹具）', () => {
       codexStandalone: { root: path.join(sroot, 'standalone'), keep: 2 },
     };
     ctx = U.createContext({ config, phase: 'space' });
+    // 进程表通过 Symbol 键传递（不会写进 scan.json）：最旧的版本正在运行，必须保留。
+    ctx.sections = { processes: { status: 'ok', data: { [PROCS]: [{ pid: 4242, name: 'codex.exe', exePath: path.join(sroot, 'standalone', 'releases', '0.1.0-x', 'bin', 'codex.exe') }] } } };
     const orig = fs.promises.readdir;
     const denied = path.resolve(path.join(sroot, 'wintemp'));
     fs.promises.readdir = async (p, o) => {
@@ -440,8 +443,9 @@ describe('space 采集器（夹具）', () => {
 
     const cs = data.codexStandalone;
     assert.equal(path.basename(cs.current), '0.3.0-x');
-    assert.deepEqual(cs.versions.map(v => [v.name, v.isCurrent, v.keep]),
-      [['0.3.0-x', true, true], ['0.2.0-x', false, true], ['0.1.0-x', false, false]]);
+    assert.deepEqual(cs.versions.map(v => [v.name, v.isCurrent, v.keep, v.running]),
+      [['0.3.0-x', true, true, false], ['0.2.0-x', false, true, false], ['0.1.0-x', false, true, true]],
+      '运行中的旧版本必须保留（进程表来自 Symbol 键）');
     assert.ok(cs.versions.every(v => v.allocatedBytes > 0));
   });
 });

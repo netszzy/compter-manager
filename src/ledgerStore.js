@@ -4,6 +4,7 @@
 const fsp = require('fs').promises;
 const path = require('path');
 const U = require('./util');
+const lockfile = require('./core/lockfile');
 const L = require('./governance/ledger');
 const { LEDGER_INIT_CONFIRM } = require('../web/shared/phrases.js');
 
@@ -60,30 +61,24 @@ async function writeLedger(ledger) {
 }
 
 async function acquireLock() {
-  await fsp.mkdir(U.DIRS.state, { recursive: true });
-  const file = LOCK();
   const token = U.randomId(6);
-  for (let attempt = 0; attempt < 50; attempt++) {
-    try {
-      await fsp.writeFile(file, JSON.stringify({ pid: process.pid, token, at: U.nowIso() }), { flag: 'wx' });
-      let released = false;
-      return async () => {
-        if (released) return;
-        released = true;
-        const cur = await U.readJson(file);
-        if (cur && cur.token === token) await fsp.rm(file, { force: true }).catch(() => {});
-      };
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-    }
-    const st = await fsp.stat(file).catch(() => null);
-    if (!st || Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-      await fsp.rm(file, { force: true }).catch(() => {});
-      continue;
-    }
-    await new Promise(r => setTimeout(r, 20 + Math.floor(Math.random() * 30)));
+  let lease;
+  try {
+    // 临界区只有几毫秒：超过 15 秒的锁按陈旧接管（与原语义一致），接管过程由代际票串行化。
+    lease = await lockfile.acquire(LOCK(), {
+      token, staleMs: LOCK_STALE_MS, maxAttempts: 50, waitWhileHeld: true,
+      isStale: async (cur, st, age) => !st || age > LOCK_STALE_MS,
+    });
+  } catch (e) {
+    if (e && e.code === 'BUSY') throw Object.assign(new Error('台账写锁等待超时'), { code: 'LEDGER_LOCK_TIMEOUT' });
+    throw e;
   }
-  throw Object.assign(new Error('台账写锁等待超时'), { code: 'LEDGER_LOCK_TIMEOUT' });
+  let released = false;
+  return async () => {
+    if (released) return;
+    released = true;
+    await lease.release();
+  };
 }
 
 async function withLock(fn) {

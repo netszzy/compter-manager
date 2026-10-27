@@ -10,6 +10,7 @@ const { measure, emptyMeasure, PRIORITY_EXT } = require('../probes/fswalk');
 const I = require('../incremental');
 // 占用与进程查询是只读探针（L1），采集层与动作层共用；不再依赖变更层。
 const occupancy = require('../probes/occupancy');
+const { PROCS } = require('./processes/constants.js');
 
 const BUILD_DISCOVERY_CONCURRENCY = 16;
 const BUILD_MEASURE_PARALLEL = 3;
@@ -508,8 +509,9 @@ async function codexStandalone(config, ctx, defaults) {
   if (!currentName) ctx.addLimit('Codex 独立版 current 链接缺失或不指向 releases 下的版本，按最新版本保留');
 
   // 运行中的版本即使不在 current/上一版窗口内也必须保留；processes 区块已在本阶段之前采集。
-  const procs = ctx.sections && ctx.sections.processes && ctx.sections.processes.data
-    && Array.isArray(ctx.sections.processes.data.procs) ? ctx.sections.processes.data.procs : [];
+  // 完整进程表只放在本轮内存的 Symbol 键上（不进 scan.json），契约里的 data.procs 不存在。
+  const procsData = ctx.sections && ctx.sections.processes && ctx.sections.processes.data;
+  const procs = procsData && Array.isArray(procsData[PROCS]) ? procsData[PROCS] : [];
   const running = new Set(names.filter(n => procs.some(p => p && p.exePath && U.isInside(path.join(relDir, n), p.exePath))));
   // 输出新版在前，便于界面直接展示。
   const plan = planKeep(names, currentName, cfg.keep).reverse();

@@ -69,12 +69,14 @@ function buildBattery(raw) {
     : dischargeRate != null && dischargeRate > 0 ? -dischargeRate
       : chargeRate === 0 && dischargeRate === 0 ? 0 : null;
   const flow = B.powerFlow(rate);
-  const runtime = num(raw.estimatedRunTime);
+  // Win32_Battery.EstimatedRunTime 的单位是分钟，界面字段是秒；在边界统一换算。
+  const runtimeMin = num(raw.estimatedRunTime);
   return {
     present: true, count: num(raw.count) || 1, name: H.nonEmpty(raw.name) || '', status,
     statusLabel: B.statusLabel(status), percent,
-    // Win32_Battery 的 71582788 秒是"未知"哨兵；超过 5 年的剩余时间也不当作有效读数。
-    estimatedRunTimeSec: runtime != null && runtime > 0 && runtime !== 71582788 && runtime < 5 * 365 * 24 * 3600 ? runtime : null,
+    // Win32_Battery 的 71582788（分钟）是"未知"哨兵；超过 5 年的剩余时间也不当作有效读数。
+    estimatedRunTimeSec: runtimeMin != null && runtimeMin > 0 && runtimeMin !== 71582788 && runtimeMin < 5 * 365 * 24 * 60
+      ? runtimeMin * 60 : null,
     designCapacityMilliwattHours: design, fullChargeCapacityMilliwattHours: full,
     cycleCount: cycles, voltageMillivolts: numU16(raw.voltage),
     onAc, charging, powerFlow: flow, activelyCharging: B.isActivelyCharging(flow, charging),
@@ -124,8 +126,10 @@ function buildHealthData(raw) {
     // 拿 Get-PhysicalDisk 的 DeviceId（形如 1-0）去套 Get-Disk 盘号是跨命名空间错配，会把 A 盘的分区安到 B 盘上。
     const nums = H.arr(d.diskNumbers).map(Number).filter(Number.isInteger);
     const deviceId = H.nonEmpty(d.deviceId);
-    const number = nums.length ? nums[0] : num(d.deviceId);
-    const srcNums = nums.length ? nums : (Number.isInteger(number) ? [number] : []);
+    // 没有 PowerShell 侧确证的 diskNumbers 时，盘号记为未知：把 Get-PhysicalDisk 的 DeviceId
+    // 猜成 Get-Disk 盘号会把别的盘的分区/盘符安到这块盘上。
+    const number = nums.length ? nums[0] : null;
+    const srcNums = nums;
     const diskLetters = [...new Set(srcNums.flatMap(k => lettersByDisk.get(k) || []))].sort();
     const mt = H.nonEmpty(d.mediaType);
     return {
@@ -192,7 +196,7 @@ function applyReliability(disks, reliabilityArray) {
         reliabilityError = '控制器没有提供可靠性计数（字段全部为空）';
       }
     } else reliabilityError = r ? (r.error || '读取失败') : '没有返回这块盘的可靠性计数';
-    if (reliabilityError) relFailed.push(d.number);
+    if (reliabilityError && Number.isInteger(d.number)) relFailed.push(d.number);
     return { ...d, reliability, reliabilityError };
   });
   return { disks: updated, relFailed };

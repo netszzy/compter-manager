@@ -224,7 +224,8 @@ async function assess(rule, opts = {}) {
   const lowerBound = limits.length > 0 || [...limAgg.keys()].some(code => TRUNCATING_CODES.includes(code));
   allLimits = allLimits.concat(formatLimits(limAgg, rule.id));
 
-  if (status !== 'blocked' && !measured.length) status = 'empty';
+  // 有内容但一个都没测到、且结果只是下界（拒绝访问/超限）时是"未知"，不是"确认空"。
+  if (status !== 'blocked' && !measured.length) status = lowerBound ? 'unknown' : 'empty';
   else if (status !== 'blocked' && rule.safety === 'ReviewOnly') status = 'review';
 
   // 带 age/filePatterns 过滤的规则不得给出"整目录可以清"的裸结论：候选只是统计口径筛出来的子集。

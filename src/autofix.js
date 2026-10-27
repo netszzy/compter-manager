@@ -203,9 +203,28 @@ async function runFix(levelArg, o = {}) {
   const deferred = sel.deferred;
   let picks = sel.picks;
   if (!o.dryRun && Array.isArray(o.expect)) {
-    const ok = new Set(o.expect.map(expectKey));
-    for (const p of picks.filter(x => !ok.has(expectKey(x)))) deferred.push({ ...p, suggestionTitle: '预演后新出现', why: '预演之后才出现，没有给你看过计划，本次未执行', advice: '重新预演，确认后再执行' });
-    picks = picks.filter(x => ok.has(expectKey(x)));
+    // 确认必须绑定到对象：只看 actionId + params 时，同一动作在重新复扫后可能多出目标
+    // （例如旧版本 A 之外又发现 B），却没给用户看过。预演清单携带计划指纹，执行前逐项复核。
+    const presented = new Map();
+    for (const x of o.expect) {
+      if (!x || typeof x.actionId !== 'string') continue;
+      presented.set(expectKey(x), x);
+    }
+    const kept = [];
+    for (const p of picks) {
+      const hit = presented.get(expectKey(p));
+      if (!hit) {
+        deferred.push({ ...p, suggestionTitle: '预演后新出现', why: '预演之后才出现，没有给你看过计划，本次未执行', advice: '重新预演，确认后再执行' });
+        continue;
+      }
+      // 导出类只写 reports/，参数里的 scanId 每次复扫都变，无法用指纹绑定；其余动作必须有指纹。
+      if (!/^export\./.test(p.actionId) && typeof hit.planFingerprint !== 'string') {
+        deferred.push({ ...p, suggestionTitle: '预演清单缺少目标指纹', why: '预演清单没有携带目标指纹，无法证明执行的就是你看过的那批对象，本次未执行', advice: '重新预演（--dry-run），用返回的 next 命令执行' });
+        continue;
+      }
+      kept.push({ ...p, expectFingerprint: typeof hit.planFingerprint === 'string' ? hit.planFingerprint : null });
+    }
+    picks = kept;
   }
   const scanLabel = o.dryRun ? `临时复扫完成（未保存，巡检 ${before.id}）` : `复扫完成（巡检 ${before.id}）`;
   log(`${scanLabel}：自动修复 ${picks.length} 项，需你决定 ${deferred.length} 项。`);
@@ -214,6 +233,12 @@ async function runFix(levelArg, o = {}) {
   for (const p of picks) {
     try {
       const plan = await actions.createPlan(p.actionId, p.params, { ...deps, scan: before, ephemeralPlan: !!o.dryRun });
+      if (!o.dryRun && p.expectFingerprint && plan.fingerprint !== p.expectFingerprint) {
+        // 复扫后同一动作的目标集合变了：用户确认的是预演时那批对象，不能顺手把新对象一起做掉。
+        planned.push({ ...p, plan: null, error: '预演之后目标发生变化（计划指纹不符），本次未执行；请重新预演确认' });
+        log(`  计划 ${p.actionId} 的目标已变化，跳过`);
+        continue;
+      }
       planned.push({ ...p, plan });
       log(`  计划 ${p.actionId} ${JSON.stringify(p.params)}：${plan.blocked ? '有阻断项，跳过' : '前置检查通过'}`);
     } catch (e) {
@@ -229,6 +254,8 @@ async function runFix(levelArg, o = {}) {
       actionId: x.actionId, params: x.params, label: x.label, risk: x.risk, kind: x.kind, level: x.level, levelWhy: x.levelWhy, rollbackHow: x.rollbackHow,
       traits: x.traits || SK.traitsOf(x.actionId, x.kind), skip: null,
       planId: x.plan && !o.dryRun ? x.plan.planId : null, blocked: x.plan ? x.plan.blocked : null, error: x.error || null,
+      // 预演清单的绑定依据：执行时必须复核这枚指纹，不能只比 actionId + params。
+      planFingerprint: x.plan ? (x.plan.fingerprint || null) : null,
       summary: x.plan ? x.plan.summary : null,
       targets: x.plan ? x.plan.targets.map(t => t.path || t.label) : [],
       failedChecks: x.plan ? x.plan.prechecks.filter(c => c.blocking && !c.ok).map(c => `${c.name}：${c.detail}`) : [],

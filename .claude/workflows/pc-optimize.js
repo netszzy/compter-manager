@@ -4,7 +4,7 @@ export const meta = {
   whenToUse: '用户要求「根据巡检结果落地优化 / 一键修复」、复跑安全修复或核对上次修复效果时；args.dryRun=true 只预演；args.level=\'standard\' 才纳入标准级（隔离构建目录、旧 Codex、无效 .git 标记）',
   phases: [
     { title: 'Preview', detail: 'node src/cli.js fix --level <safe|standard> --dry-run（只读复扫与计划）' },
-    { title: 'Execute', detail: 'node src/cli.js fix --level <级别> --confirm <级别短语> --expect <预演清单>（每项执行后自动复扫，失败自动回滚）' },
+    { title: 'Execute', detail: 'node src/cli.js fix --level <级别> --confirm <级别短语> --expect-b64 <base64 预演清单>（每项执行后自动复扫，失败自动回滚）' },
     { title: 'Verify', detail: '全新 pwsh 进程独立复核每个已执行动作' },
     { title: 'Report', detail: '中文结果与待决定事项' },
   ],
@@ -14,7 +14,7 @@ const ROOT = 'E:/cc/compter_manager'
 // 级别只能由调用方显式给出 standard；其余一律按 safe。4.0 起只有 off/safe/standard。
 const LEVEL = args && args.level === 'standard' ? 'standard' : 'safe'
 const PHRASE = LEVEL === 'standard' ? '执行标准修复' : '执行安全修复'
-const RULES = `这是用户的真实工作机。你唯一允许执行的变更命令是 \`node src/cli.js fix --level ${LEVEL} --confirm ${PHRASE} --expect <预演清单>\`（只做本级别允许的可回滚隔离改名与导出，且只限预演展示过的动作；每项执行后工具自动复扫，核验失败自动回滚）。
+const RULES = `这是用户的真实工作机。你唯一允许执行的变更命令是 \`node src/cli.js fix --level ${LEVEL} --confirm ${PHRASE} --expect-b64 <base64 预演清单>\`（只做本级别允许的可回滚隔离改名与导出，且只限预演展示过的动作；每项执行后工具自动复扫，核验失败自动回滚）。
 禁止：单独调用 node src/cli.js do / rollback、改用其他 --level、任何卸载/安装/清理缓存/永久删除、停止进程、改注册表/PATH/计划任务/服务、git 写操作。
 外部命令用 PowerShell 7（C:/Program Files/PowerShell/7/pwsh.exe -NoProfile），永不用 powershell.exe。不读取凭据与会话数据库内容。`
 
@@ -22,7 +22,7 @@ const PREVIEW = {
   type: 'object',
   properties: {
     exitCode: { type: 'number' }, beforeScanId: { type: 'string' },
-    items: { type: 'array', items: { type: 'object', properties: { actionId: { type: 'string' }, params: { type: 'object' }, blocked: { type: 'boolean' }, targets: { type: 'array', items: { type: 'string' } } }, required: ['actionId'] } },
+    items: { type: 'array', items: { type: 'object', properties: { actionId: { type: 'string' }, params: { type: 'object' }, planFingerprint: { type: 'string' }, blocked: { type: 'boolean' }, targets: { type: 'array', items: { type: 'string' } } }, required: ['actionId'] } },
     deferredCount: { type: 'number' }, error: { type: 'string' },
   },
   required: ['exitCode', 'items'],
@@ -65,17 +65,24 @@ ${JSON.stringify(preview, null, 2)}`, { label: 'report', phase: 'Report' })
   return {
     dryRun: true, preview, report: text, authorized: false,
     // 只到预演为止：要真正执行，必须由用户本人确认短语并把这份清单回传。
-    howToExecute: `复核下面 items 后，用 { "level": "${LEVEL}", "confirm": "${PHRASE}", "expect": ${JSON.stringify(runnable.map(x => ({ actionId: x.actionId, params: x.params || {} })))} } 再次调用本工作流`,
+    howToExecute: `复核下面 items 后，用 { "level": "${LEVEL}", "confirm": "${PHRASE}", "expect": ${JSON.stringify(runnable.map(x => ({ actionId: x.actionId, params: x.params || {}, planFingerprint: x.planFingerprint || null })))} } 再次调用本工作流`,
   }
 }
 
 phase('Execute')
 // 清单来自用户本人回传的 args.expect，不再由程序从预演结果自行拼装。
-const expect = JSON.stringify(USER_EXPECT.map(x => ({ actionId: x.actionId, params: (x && x.params) || {} })))
+// planFingerprint 必须一起回传：它把确认绑定到预演时那批对象，执行前后新增的目标会被拒绝。
+const expect = JSON.stringify(USER_EXPECT.map(x => {
+  const item = { actionId: x.actionId, params: (x && x.params) || {} }
+  if (x && typeof x.planFingerprint === 'string' && x.planFingerprint) item.planFingerprint = x.planFingerprint
+  return item
+}))
+// 不把 JSON 拼进 shell：路径/参数里的引号会破坏参数边界。base64 只含 [A-Za-z0-9+/=]。
+const expectB64 = Buffer.from(expect, 'utf8').toString('base64')
 const run = await agent(`${RULES}
 
-在 ${ROOT} 用 Bash 运行下面这条命令（超时 600000 毫秒；--expect 的 JSON 用单引号整体包住，原样传入，不要改动）：
-\`node src/cli.js fix --level ${LEVEL} --confirm ${PHRASE} --expect '${expect}'\`
+在 ${ROOT} 用 Bash 运行下面这条命令（超时 600000 毫秒；--expect-b64 的值原样传入，不要改动）：
+\`node src/cli.js fix --level ${LEVEL} --confirm ${PHRASE} --expect-b64 '${expectB64}'\`
 stdout 是 JSON，stderr 是过程日志。
 返回退出码、reportPath、items（actionId、params、status、execId、targets）。退出码 4 表示有失败或自愈回滚，照实返回。不要运行其他变更命令；失败就如实返回 error。`, { label: 'execute', phase: 'Execute', schema: RUN })
 

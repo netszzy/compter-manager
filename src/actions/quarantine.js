@@ -10,6 +10,24 @@ const QUAR_TAG = '.cm-quarantine';
 const WRAPPER_TAG = '.disabled-by-compter-manager';
 
 const lstatSafe = async p => { try { return await fsp.lstat(p); } catch { return null; } };
+const psLiteral = value => `'${String(value).replace(/'/g, "''")}'`;
+
+/**
+ * 对象指纹：目录/文件在改名后保持同一 inode，回滚时用它区分「当初隔离的那一份」和
+ * 「原位置后来新建的同名对象」。老记录没有指纹，回滚时不再猜测。
+ */
+async function identityOf(p) {
+  const st = await lstatSafe(p);
+  if (!st) return null;
+  return { dev: st.dev, ino: st.ino, birthtimeMs: Math.round(st.birthtimeMs || 0) };
+}
+
+function sameIdentity(a, b) {
+  if (!a || !b) return false;
+  if (a.ino !== b.ino || a.dev !== b.dev) return false;
+  if (a.birthtimeMs && b.birthtimeMs && a.birthtimeMs !== b.birthtimeMs) return false;
+  return true;
+}
 
 /** 本工具隔离产生的路径：目录名带 .cm-quarantine- 后缀，或位于名为 .cm-quarantine 的容器目录内。 */
 function isQuarantinePath(p) {
@@ -23,10 +41,58 @@ async function assertSameVolume(src, destDir) {
   if (a.dev !== b.dev) throw new Error(`${src} 与 ${destDir} 不在同一卷，拒绝跨卷移动`);
 }
 
-// fs.rename 在 Windows 上会静默覆盖同名文件，所以每次都先确认目标不存在。
+/**
+ * 不覆盖的改名（Windows 上 fs.rename 会静默覆盖同名文件/把目录盖到文件上）：
+ *   - 目录：走 .NET Directory.Move，目标存在即失败，同卷原子；
+ *   - 文件：先用硬链接原子占住目标名（EEXIST 即拒绝），再删源名，全程不覆盖。
+ * 检查目标是否存在与真正改名之间没有可插入的窗口。
+ */
 async function renameNoReplace(from, to) {
-  if (await lstatSafe(to)) throw new Error(`目标已存在，拒绝覆盖：${to}`);
-  await fsp.rename(from, to);
+  const st = await lstatSafe(from);
+  if (!st) throw new Error(`源路径不存在：${from}`);
+  if (st.isSymbolicLink()) throw new Error(`源路径是 junction/symlink，拒绝移动：${from}`);
+  if (st.isDirectory()) {
+    const script = [
+      `$src = ${psLiteral(path.resolve(from))}`,
+      `$dst = ${psLiteral(path.resolve(to))}`,
+      'try { [System.IO.Directory]::Move($src, $dst); "OK" }',
+      'catch { if (Test-Path -LiteralPath $dst) { "EXISTS" } else { "ERR " + $_.Exception.Message } }',
+    ].join('\n');
+    const res = await U.pwsh(script, { timeoutMs: 60000 });
+    const out = String(res.stdout || '').trim();
+    if (out === 'OK') return;
+    if (out === 'EXISTS') throw new Error(`目标已存在，拒绝覆盖：${to}`);
+    const why = (out.replace(/^ERR\s*/, '') || String(res.stderr || '').trim() || res.error || `exit ${res.code}`).trim();
+    throw new Error(`移动目录失败：${why}`);
+  }
+  try {
+    await fsp.link(from, to);
+  } catch (e) {
+    if (e.code === 'EEXIST' || ((e.code === 'EPERM' || e.code === 'EACCES') && await lstatSafe(to))) {
+      throw new Error(`目标已存在，拒绝覆盖：${to}`);
+    }
+    if (!['EXDEV', 'EPERM', 'ENOSYS', 'ENOTSUP', 'EACCES'].includes(e.code)) throw e;
+    // 不支持硬链接的卷：退回 .NET File.Move（同样目标存在即失败）
+    const script = [
+      `$src = ${psLiteral(path.resolve(from))}`,
+      `$dst = ${psLiteral(path.resolve(to))}`,
+      'try { [System.IO.File]::Move($src, $dst); "OK" }',
+      'catch { if (Test-Path -LiteralPath $dst) { "EXISTS" } else { "ERR " + $_.Exception.Message } }',
+    ].join('\n');
+    const res = await U.pwsh(script, { timeoutMs: 60000 });
+    const out = String(res.stdout || '').trim();
+    if (out === 'OK') return;
+    if (out === 'EXISTS') throw new Error(`目标已存在，拒绝覆盖：${to}`);
+    const why = (out.replace(/^ERR\s*/, '') || String(res.stderr || '').trim() || res.error || `exit ${res.code}`).trim();
+    throw new Error(`移动文件失败：${why}`);
+  }
+  try {
+    await fsp.unlink(from);
+  } catch (e) {
+    // 源名没删掉：撤掉新链接，保持「要么全成、要么原样」，绝不留下两份名字让回滚判断不了状态。
+    await fsp.unlink(to).catch(() => {});
+    throw new Error(`移动文件失败（源文件未删除）：${e.message}`);
+  }
 }
 
 async function moveDir(from, to) {
@@ -47,11 +113,12 @@ async function freeName(base) {
   throw new Error(`找不到可用的隔离名：${base}`);
 }
 
-const manifestOf = (from, to, facts) => ({
+const manifestOf = async (from, to, facts) => ({
   from, to,
   files: facts && Number.isFinite(facts.files) ? facts.files : null,
   allocatedBytes: facts && Number.isFinite(facts.allocatedBytes) ? facts.allocatedBytes : null,
   complete: facts ? !!facts.complete : false,
+  id: await identityOf(to),
 });
 
 /**
@@ -62,7 +129,7 @@ async function quarantineInPlace(dir, stamp, facts, log = () => {}) {
   const to = await freeName(`${path.resolve(dir)}${QUAR_TAG}-${stamp}`);
   await moveDir(dir, to);
   log(`已隔离：${dir} → ${to}`);
-  return manifestOf(path.resolve(dir), to, facts);
+  return await manifestOf(path.resolve(dir), to, facts);
 }
 
 /** 构建目录的隔离容器根：同卷盘符根下的 .cm-quarantine（不在任何仓库工作树里）。 */
@@ -99,7 +166,7 @@ async function quarantineOutside(dir, stamp, facts, log = () => {}) {
   const to = path.join(container, encodePath(from));
   await moveDir(from, to);
   log(`已隔离：${from} → ${to}`);
-  return manifestOf(from, to, facts);
+  return await manifestOf(from, to, facts);
 }
 
 /**
@@ -115,7 +182,7 @@ async function quarantineMarker(marker, stamp, facts, log = () => {}) {
   const to = await freeName(`${from}${QUAR_TAG}-${stamp}`);
   await renameNoReplace(from, to);
   log(`已隔离：${from} → ${to}`);
-  return manifestOf(from, to, facts);
+  return await manifestOf(from, to, facts);
 }
 
 /**
@@ -134,7 +201,7 @@ async function quarantineInto(dirs, root, stamp, factsByPath = {}, log = () => {
       return { ok: false, container, moves, error: e.message };
     }
     log(`已隔离：${dir} → ${to}`);
-    moves.push(manifestOf(path.resolve(dir), to, factsByPath[U.norm(dir)]));
+    moves.push(await manifestOf(path.resolve(dir), to, factsByPath[U.norm(dir)]));
   }
   return { ok: true, container, moves, error: null };
 }
@@ -146,21 +213,29 @@ async function quarantineInto(dirs, root, stamp, factsByPath = {}, log = () => {
 async function restoreMoves(moves, log = () => {}) {
   const list = Array.isArray(moves) ? moves : [];
   if (!list.length) return { ok: false, summary: '记录里没有可回滚的隔离条目', restored: [] };
-  // 半途失败后重试：已经恢复过的条目（to 不存在、from 已存在）跳过，不再让整次回滚因预检失败而卡死。
+  // 半途失败后重试：已经恢复过的条目（to 不存在、from 已存在）跳过，但要先确认 from 上确实是
+  // 当初隔离的那一份（对象指纹）；没有指纹的旧记录无法区分，按失败报告而不是当成已恢复。
   const pending = [];
   const restored = [];
   for (const m of list) {
     const to = await lstatSafe(m.to);
     const from = await lstatSafe(m.from);
-    if (!to && from) { restored.push(m.from); continue; }
+    if (!to && from) {
+      if (!m.id) return { ok: false, summary: `隔离目录已不在，原路径上已有对象，但记录没有对象指纹，无法确认它就是隔离的那一份：${m.from}`, restored };
+      if (!sameIdentity(m.id, await identityOf(m.from))) return { ok: false, summary: `原路径上的对象不是当初隔离的那一份（可能已被重新生成），拒绝回滚：${m.from}`, restored };
+      restored.push(m.from);
+      continue;
+    }
     if (!to && !from) return { ok: false, summary: `隔离目录和原路径都不存在，无法判断状态：${m.to}`, restored };
     if (to && from) return { ok: false, summary: `原路径已被占用（可能已重新生成），拒绝回滚：${m.from}`, restored };
+    if (m.id && !sameIdentity(m.id, await identityOf(m.to))) return { ok: false, summary: `隔离位置上的对象与记录不符（可能已被替换），拒绝回滚：${m.to}`, restored };
     pending.push(m);
   }
   for (const m of [...pending].reverse()) {
     try {
       await assertSameVolume(m.to, path.dirname(m.from));
       await renameNoReplace(m.to, m.from);
+      if (m.id && !sameIdentity(m.id, await identityOf(m.from))) throw new Error(`恢复后的对象与记录不符：${m.from}`);
     } catch (e) {
       log(`回滚失败：${m.to}：${e.message}`);
       return { ok: false, summary: `部分回滚失败：${e.message}（已恢复 ${restored.length} 项）`, restored };
@@ -208,7 +283,7 @@ async function disableFiles(files, log = () => {}) {
       log(`隔离失败：${from}：${e.message}`);
       return { ok: false, renames, error: `${from}：${e.message}` };
     }
-    renames.push({ from, to });
+    renames.push({ from, to, id: await identityOf(to) });
     log(`已隔离：${from} → ${path.basename(to)}`);
   }
   return { ok: true, renames, error: null };
@@ -224,14 +299,21 @@ async function restoreRenames(renames, log = () => {}) {
     if (!String(r.to).endsWith(WRAPPER_TAG)) return { ok: false, summary: `记录异常，拒绝回滚：${r.to}`, restored };
     const to = await lstatSafe(r.to);
     const from = await lstatSafe(r.from);
-    if (!to && from) { restored.push(r.from); continue; }
+    if (!to && from) {
+      if (!r.id) return { ok: false, summary: `隔离文件已不在，原名上已有对象，但记录没有对象指纹，无法确认它就是被隔离的那一份：${r.from}`, restored };
+      if (!sameIdentity(r.id, await identityOf(r.from))) return { ok: false, summary: `原名上的对象不是当初被隔离的那一份，拒绝回滚：${r.from}`, restored };
+      restored.push(r.from);
+      continue;
+    }
     if (!to && !from) return { ok: false, summary: `已隔离文件和原名都不存在，无法判断状态：${r.to}`, restored };
     if (to && from) return { ok: false, summary: `原名已被占用，拒绝回滚：${r.from}`, restored };
+    if (r.id && !sameIdentity(r.id, await identityOf(r.to))) return { ok: false, summary: `隔离位置上的文件与记录不符（可能已被替换），拒绝回滚：${r.to}`, restored };
     pending.push(r);
   }
   for (const r of pending) {
     try {
       await renameNoReplace(r.to, r.from);
+      if (r.id && !sameIdentity(r.id, await identityOf(r.from))) throw new Error(`恢复后的文件与记录不符：${r.from}`);
     } catch (e) {
       return { ok: false, summary: `部分回滚失败：${e.message}（已恢复 ${restored.length} 项）`, restored };
     }
@@ -280,23 +362,31 @@ async function purge(paths, recorded, { budgetMs = 10 * 60 * 1000, log = () => {
     if (!allow.has(U.norm(p))) return { ok: false, summary: `执行记录中没有登记这个隔离路径，拒绝删除：${p}`, removed, linksRemoved };
     const st = await lstatSafe(p);
     if (!st) return { ok: false, summary: `隔离目录不存在：${p}`, removed, linksRemoved };
-    if (st.isSymbolicLink()) {
-      await removeLink(p);
-      linksRemoved++;
-      removed.push(p);
-      log(`隔离路径本身是链接，只删除链接：${p}`);
-      continue;
+    // 单个路径内的任何异常都带着「已经删掉哪些」返回：调用方要据此把删除事实写回源记录，
+    // 否则界面会把「部分已删除」的隔离内容继续当成可回滚。
+    try {
+      if (st.isSymbolicLink()) {
+        await removeLink(p);
+        linksRemoved++;
+        removed.push(p);
+        log(`隔离路径本身是链接，只删除链接：${p}`);
+        continue;
+      }
+      const scan = await listReparse(p, budgetMs);
+      if (!scan.complete) {
+        return { ok: false, summary: `无法在时限内确认 ${p} 内没有 junction/symlink，已中止删除${scan.error ? `（${scan.error}）` : ''}`, removed, linksRemoved };
+      }
+      for (const link of scan.links) {
+        await removeLink(link);
+        linksRemoved++;
+      }
+      if (scan.links.length) log(`已先拆除 ${scan.links.length} 个 junction/symlink（只删链接，不动目标）`);
+      await fsp.rm(p, { recursive: true, force: false });
+    } catch (e) {
+      const summary = `永久删除中断：${p}：${e.message}（此前已删除 ${removed.length} 项）`;
+      log(summary);
+      return { ok: false, summary, removed, linksRemoved };
     }
-    const scan = await listReparse(p, budgetMs);
-    if (!scan.complete) {
-      return { ok: false, summary: `无法在时限内确认 ${p} 内没有 junction/symlink，已中止删除${scan.error ? `（${scan.error}）` : ''}`, removed, linksRemoved };
-    }
-    for (const link of scan.links) {
-      await removeLink(link);
-      linksRemoved++;
-    }
-    if (scan.links.length) log(`已先拆除 ${scan.links.length} 个 junction/symlink（只删链接，不动目标）`);
-    await fsp.rm(p, { recursive: true, force: false });
     removed.push(p);
     log(`已永久删除：${p}`);
   }

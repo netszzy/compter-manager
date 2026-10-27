@@ -224,19 +224,67 @@ async function readText(file) {
   } finally { if (fh) await fh.close().catch(() => {}); }
 }
 
-/** true=存在，false=确认不存在（ENOENT），null=无法判断（权限、asar 内部、远端路径）。跟随本地链接。 */
+/**
+ * 逐段 lstat 并只跟随「目标仍是本地盘符路径」的重解析点；返回 exists/missing/unreadable/nonlocal。
+ * 不做整路径 stat：本地盘符字符串的中间目录仍可能是指向 UNC 的链接，stat 本身就会发起 SMB 访问。
+ */
+async function localWalk(p) {
+  let cur = W.resolve(String(p || ''));
+  if (!/^[A-Za-z]:\\/.test(cur)) return { state: 'nonlocal' };
+  for (let i = 0; i < 8; i++) {
+    const walk = await pathHasReparse(cur);
+    if (walk.nonlocal) return { state: 'nonlocal' };
+    if (walk.error) return { state: 'unreadable', error: walk.error };
+    if (walk.reparse) {
+      let target;
+      try { target = await fsp.readlink(walk.at); } catch { return { state: 'unreadable', error: 'link-unreadable' }; }
+      const abs = W.isAbsolute(target) ? target : W.resolve(W.dirname(walk.at), target);
+      if (!/^[A-Za-z]:[\\/]/.test(abs)) return { state: 'nonlocal' };
+      const rel = W.relative(walk.at, cur);
+      cur = rel ? W.join(abs, rel) : abs;
+      continue;
+    }
+    return { state: walk.missing ? 'missing' : 'exists', path: cur };
+  }
+  return { state: 'unreadable', error: 'link-chain' };
+}
+
+/**
+ * true=存在，false=确认不存在（ENOENT/ENOTDIR），null=无法判断（权限、asar 内部、远端路径）。
+ * 只跟随本地重解析点；任何一步指向非本地路径都不再探测。
+ */
 async function statExists(p) {
   // 远端路径不做任何探测：stat 一个 UNC 共享本身就会发起 SMB 认证。
   if (typeof p !== 'string' || !/^[A-Za-z]:\\/.test(p)) return null;
-  try { await fsp.stat(p); return true; } catch (e) {
-    if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return null;
+  const r = await localWalk(p);
+  if (r.state === 'exists') return true;
+  if (r.state === 'missing') {
+    const m = p.match(/^(.*?\.asar)\\/i);
+    if (m) { const a = await statExists(m[1]); return a ? null : a; }
+    return false;
   }
-  const m = p.match(/^(.*?\.asar)\\/i);
-  if (m) { const a = await statExists(m[1]); return a ? null : a; }
-  return false;
+  return null;
 }
 
-/** 从盘符根逐段 lstat；遇到重解析点立即返回，不进入其目标（避免 junction 指向 UNC 时触网）。 */
+/**
+ * 读取父目录项并判断子项形态，不解析重解析点。
+ * Windows 上 lstat 一个指向不可达 UNC 的 junction 会去解析目标（返回 ENOENT，且可能触网），
+ * 所以逐段检查必须用 readdir 的 Dirent 属性（带 FILE_ATTRIBUTE_REPARSE_POINT），只有确定
+ * 是本地重解析点时才 readlink 继续。
+ */
+async function segmentKind(parent, name) {
+  let ents;
+  try { ents = await fsp.readdir(parent, { withFileTypes: true }); } catch (e) {
+    const vanished = e && (e.code === 'ENOENT' || e.code === 'ENOTDIR');
+    return vanished ? { state: 'missing' } : { state: 'unreadable', error: (e && e.code) || 'ERROR' };
+  }
+  const hit = ents.find(e => lower(e.name) === lower(name));
+  if (!hit) return { state: 'missing' };
+  if (hit.isSymbolicLink()) return { state: 'reparse' };
+  return { state: hit.isDirectory() ? 'dir' : 'file' };
+}
+
+/** 从盘符根逐段检查；遇到重解析点立即返回，不进入其目标（避免 junction 指向 UNC 时触网）。 */
 async function pathHasReparse(p) {
   const abs = W.resolve(String(p || ''));
   if (!/^[A-Za-z]:\\/.test(abs)) return { reparse: false, missing: true, nonlocal: true };
@@ -244,13 +292,12 @@ async function pathHasReparse(p) {
   let cur = root;
   const segs = abs.slice(root.length).split(/[\\/]+/).filter(Boolean);
   for (const seg of segs) {
-    cur = W.join(cur, seg);
-    let st;
-    try { st = await fsp.lstat(cur); } catch (e) {
-      const vanished = e && (e.code === 'ENOENT' || e.code === 'ENOTDIR');
-      return { reparse: false, missing: true, error: vanished ? null : (e && e.code) || 'ERROR', at: cur };
-    }
-    if (st.isSymbolicLink()) return { reparse: true, missing: false, at: cur };
+    const info = await segmentKind(cur, seg);
+    const at = W.join(cur, seg);
+    if (info.state === 'missing') return { reparse: false, missing: true, error: null, at };
+    if (info.state === 'unreadable') return { reparse: false, missing: true, error: info.error, at };
+    if (info.state === 'reparse') return { reparse: true, missing: false, at };
+    cur = at;
   }
   return { reparse: false, missing: false, at: abs };
 }
@@ -264,18 +311,24 @@ async function pathHasReparse(p) {
  *   parsed     解析出目标（target 非空）。
  */
 async function resolveWrapper(file, env, depth = 0, seen = new Set()) {
+  // 读之前先确认整条路径只经过本地重解析点：否则读一个「本地盘符」包装器就可能触发远端 SMB 访问。
+  const local = await localWalk(file);
+  if (local.state !== 'exists') {
+    return { target: null, exists: null, readState: 'unreadable', error: local.state === 'nonlocal' ? 'NONLOCAL' : (local.error || local.state), chain: [file] };
+  }
   const r = await readText(file);
-  if (r.binary) return { target: null, exists: null, readState: 'native', truncated: r.truncated };
-  if (r.error) return { target: null, exists: null, readState: 'unreadable', error: r.error };
+  if (r.binary) return { target: null, exists: null, readState: 'native', truncated: r.truncated, chain: [file] };
+  if (r.error) return { target: null, exists: null, readState: 'unreadable', error: r.error, chain: [file] };
   const pick = parseWrapperText(r.text, file, env);
-  if (!pick) return { target: null, exists: null, readState: 'unparsed', truncated: r.truncated };
+  if (!pick) return { target: null, exists: null, readState: 'unparsed', truncated: r.truncated, chain: [file] };
   const exists = await statExists(pick.target);
   seen.add(normKey(file));
   if (pick.forward && exists && depth < 3 && !seen.has(normKey(pick.target))) {
     const next = await resolveWrapper(pick.target, env, depth + 1, seen);
-    if (next.target) return next;
+    // 完整转发链：每一跳都会被上一跳的 shim 执行，来源校验必须逐跳通过。
+    if (next.target) return { ...next, chain: [file, ...(next.chain || [])] };
   }
-  return { target: pick.target, exists, readState: 'parsed', truncated: r.truncated };
+  return { target: pick.target, exists, readState: 'parsed', truncated: r.truncated, chain: [file] };
 }
 
 // ---------- package.json ----------

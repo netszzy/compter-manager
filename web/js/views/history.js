@@ -82,7 +82,7 @@ export function createHistoryView(ctx) {
           ? h('details', { class: 'fold' }, h('summary', null, `展开 ${repoRows.length} 条`), body)
           : body);
       } else if (repo.counts && (repo.counts.notMeasuredAdded || repo.counts.notMeasuredRemoved)) {
-        box.append(h('p', { class: 'muted small' }, `仓库列表不完整：新增至少 ${repo.counts.notMeasuredAdded} 个、不再发现至少 ${repo.counts.notMeasuredRemoved} 个，未列明细。`));
+        box.append(h('p', { class: 'muted small' }, `仓库列表不完整：${repo.counts.notMeasuredAdded + repo.counts.notMeasuredRemoved} 个条目无法归类（可能是新增/不再发现，也可能本次没扫到），未列明细。`));
       }
     }
 

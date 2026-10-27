@@ -6,6 +6,7 @@
 const path = require('path');
 const fsp = require('fs').promises;
 const U = require('./util');
+const lockfile = require('./core/lockfile');
 
 const FILE = () => path.join(U.DIRS.runs, 'history.jsonl');
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
@@ -75,27 +76,23 @@ function metricsOf(scan) {
  * 拿到锁返回释放函数；拿不到抛错（调用方负责不影响巡检结果）。
  */
 async function acquireAppendLock(dir) {
-  const file = path.join(dir, LOCK_NAME);
   const token = U.randomId(6);
-  for (let attempt = 0; attempt < 40; attempt++) {
-    try {
-      await fsp.writeFile(file, JSON.stringify({ pid: process.pid, token, at: U.nowIso() }), { flag: 'wx' });
-      let released = false;
-      return async () => {
-        if (released) return;
-        released = true;
-        const cur = await U.readJson(file);
-        // 只删自己那一份，别把别的实例刚建好的锁删掉。
-        if (cur && cur.token === token) await fsp.rm(file, { force: true }).catch(() => {});
-      };
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-    }
-    const st = await fsp.stat(file).catch(() => null);
-    if (!st || Date.now() - st.mtimeMs > LOCK_STALE_MS) { await fsp.rm(file, { force: true }).catch(() => {}); continue; }
-    await new Promise(r => setTimeout(r, 20 + Math.floor(Math.random() * 30)));
+  let lease;
+  try {
+    lease = await lockfile.acquire(path.join(dir, LOCK_NAME), {
+      token, staleMs: LOCK_STALE_MS, maxAttempts: 40, waitWhileHeld: true,
+      isStale: async (cur, st, age) => !st || age > LOCK_STALE_MS,
+    });
+  } catch (e) {
+    if (e && e.code === 'BUSY') throw new Error('历史追加锁等待超时');
+    throw e;
   }
-  throw new Error('历史追加锁等待超时');
+  let released = false;
+  return async () => {
+    if (released) return;
+    released = true;
+    await lease.release();
+  };
 }
 
 /**

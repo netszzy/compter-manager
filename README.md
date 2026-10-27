@@ -3,7 +3,7 @@
 把「Windows 11 原生多 AI Agent 巡检」固化成一个本机窗口工具：一键只读巡检，分级给出下一步建议；你可以逐项确认后执行隔离、缓存清理或结束一个已确认身份的进程；隔离可回滚，缓存与进程结束会明确标注不可回滚，全程留痕。
 
 - 技术栈：Node 24 标准库 + PowerShell 7 + 系统自带 Edge（应用窗口模式）。零第三方依赖。
-- 版本 5.2.0（契约 schema 2、apiVersion 4；变更见 [CHANGELOG.md](CHANGELOG.md)）。5.2 把「自上次相比」下钻到具体工作副本与空间目标：新增变脏、变干净、分支/提交变化、新发现与不再发现，以及各缓存/构建目标的增长与缩小；未知或不可比仍保持未知。5.1 的 DO / Cargo 缓存清理与 5.0 的治理台账、基线、报告分层保持不变。
+- 版本 5.2.1（契约 schema 2、apiVersion 4；变更见 [CHANGELOG.md](CHANGELOG.md)）。5.2.1 是一轮全量审阅修复：确认绑定到计划指纹、CLI 只执行已展示的计划、提权执行绑定校验过的字节、陈旧锁按代际接管、隔离/回滚改用原子不覆盖移动并核验对象指纹，未知值不再被报成成功。5.2 的变化下钻、5.1 的 DO / Cargo 缓存清理与 5.0 的治理台账、基线、报告分层保持不变。
 - 流程说明：[docs/WORKFLOW.md](docs/WORKFLOW.md)；模块契约：[docs/CONTRACT.md](docs/CONTRACT.md)；架构与不变量：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；5.0 规划：[docs/plan-5.0.md](docs/plan-5.0.md)；源规格：[docs/history/source-report-2026-10-15.md](docs/history/source-report-2026-10-15.md)。
 
 ## 启动
@@ -73,7 +73,7 @@ node src/cli.js handoff 20261019-092721 --json
 node src/cli.js rules
 ```
 
-单个动作：`actions` 列出可用动作，`plan <动作> [--params <JSON>]` 只生成计划（只有一个可用实例时可省略参数），`do <动作> [--params <JSON>] --confirm <短语>` 生成并执行，`history` 看执行记录，`rollback <执行ID> --confirm "回滚 <ID前6位>"` 回滚。
+单个动作：`actions` 列出可用动作，`plan <动作> [--params <JSON>]` 只生成计划（只有一个可用实例时可省略参数），`do --plan <计划ID> --confirm <短语>` 执行此前展示过的计划（`do <动作>` 只生成并展示计划，不执行），`history` 看执行记录，`rollback <执行ID> --confirm "回滚 <ID前6位>"` 回滚。
 
 AI 数据治理（3.3 起只读采集，3.4 起可逐根隔离旧版本，随 `agents` 阶段执行）：统计 21 个工具数据根、5 个版本根、旧版本与 Claude/Codex 会话文件的年龄和大小。只 `readdir`/`lstat`/读启动脚本，**不读 JSONL/SQLite 正文、不执行任何工具**。当前版本未确认（launcher identity 未读 PE 版本、启动脚本没有版本引用、current 链接缺失）时**不判定旧版本**；正在运行的版本即使目录看起来旧也保留。旧版本可由你逐根生成隔离计划（保留 current 与上一版、同卷可回滚）；超龄会话仍只作为只读发现，不提供删除入口。
 

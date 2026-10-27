@@ -45,6 +45,17 @@ test('health.buildHealthData：物理盘容量缺失时记未知，不折成 0',
   assert.equal(d.sizeBytes, null);
 });
 
+test('health.buildHealthData：没有 diskNumbers 时不把 DeviceId 猜成盘号，也不分派盘符', () => {
+  const raw = RAW();
+  raw.physical = raw.physical.map(({ diskNumbers, ...rest }) => rest);
+  const { data } = health.buildHealthData(raw);
+  assert.equal(data.disks.length, 6);
+  for (const d of data.disks) {
+    assert.equal(d.number, null, `盘号必须未知：${d.deviceId}`);
+    assert.deepEqual(d.letters, [], '未配对盘号时不得安上盘符');
+  }
+});
+
 test('health.parseGpuCsv：[N/A]、[Not Supported] 记 null，列数不足的行跳过', () => {
   const g = health.parseGpuCsv(['NVIDIA GeForce RTX 4070, 581.42, 46, [N/A], 1830, 12282, [Not Supported], N/A', 'garbage', '']);
   assert.equal(g.length, 1);
@@ -67,6 +78,8 @@ test('health.buildBattery：容量健康、功率流向、充电/充满判定与
   assert.equal(b.activelyCharging, false);
   assert.equal(b.charged, true);
   assert.equal(b.estimatedRunTimeSec, null, '71582788 是未知哨兵');
+  assert.equal(health.buildBattery({ present: true, status: 1, percent: 50, estimatedRunTime: 120 }).estimatedRunTimeSec, 7200,
+    'Win32_Battery.EstimatedRunTime 的单位是分钟，字段是秒');
   assert.equal(b.powerWatts, null, '0 mW 不当作有功率读数');
   assert.equal(b.cycleCount, 320);
 

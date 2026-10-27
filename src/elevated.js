@@ -13,35 +13,30 @@ const psLiteral = value => `'${String(value).replace(/'/g, "''")}'`;
 const psArgument = value => psLiteral(`"${String(value).replace(/"/g, '""')}"`);
 const cancelled = (code, stdout, stderr) => Number(code) === 1223 || /canceled by the user|cancelled by the user|被用户取消/i.test(`${stdout || ''}\n${stderr || ''}`);
 
-async function runElevated({ ps1Path, outFile, scanId, signal, timeoutMs = 300000, spawnFn = spawn, tmpDir = U.DIRS.tmp, fsx = require('fs').promises } = {}) {
+async function runElevated({ ps1Path, outFile, scanId, signal, timeoutMs = 300000, spawnFn = spawn, fsx = require('fs').promises } = {}) {
   if (!ps1Path || path.resolve(ps1Path) !== path.resolve(RELIABILITY_PS1)) return { ok: false, cancelled: false, error: '拒绝运行非仓库 reliability.ps1' };
   if (!outFile || !U.isInside(U.DIRS.tmp, path.resolve(outFile))) return { ok: false, cancelled: false, error: 'OutFile 必须位于本工具 .tmp 目录' };
-  if (!tmpDir || !U.isInside(U.DIRS.tmp, path.resolve(tmpDir))) return { ok: false, cancelled: false, error: '脚本暂存目录必须位于本工具 .tmp 目录' };
   if (signal && signal.aborted) return { ok: false, cancelled: false, error: 'aborted before UAC start', timedOut: true };
-  const safeId = String(scanId || process.pid).replace(/[^A-Za-z0-9_-]/g, '_');
-  const stagedPs1 = path.join(tmpDir, `health-rel-${safeId}.ps1`);
-  let staged = false;
   try {
     const source = await fsx.readFile(ps1Path);
-    await fsx.mkdir(tmpDir, { recursive: true });
-    await fsx.writeFile(stagedPs1, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), source]));
-    staged = true;
-    const expectedHash = sha256(await fsx.readFile(stagedPs1));
     const sourceHash = sha256(source);
-    if (sha256((await fsx.readFile(stagedPs1)).subarray(3)) !== sourceHash || expectedHash !== sha256(await fsx.readFile(stagedPs1))) {
-      return { ok: false, cancelled: false, error: '可靠性脚本复制后 SHA-256 校验失败' };
-    }
-
-    // Start-Process joins -ArgumentList values into a command line. Quote file
-    // paths inside each value, while every PowerShell literal remains single-quoted.
-    const args = [
-      psLiteral('-NoProfile'), psLiteral('-ExecutionPolicy'), psLiteral('Bypass'),
-      psLiteral('-File'), psArgument(stagedPs1), psLiteral('-OutFile'), psArgument(outFile),
-    ].join(',');
-    const command = `Start-Process -FilePath ${psLiteral(U.PWSH)} -Verb RunAs -Wait -PassThru -ArgumentList @(${args}) | Select-Object -ExpandProperty ExitCode`;
-    if (sha256((await fsx.readFile(stagedPs1)).subarray(3)) !== sourceHash) {
-      return { ok: false, cancelled: false, error: '启动 UAC 前可靠性脚本 SHA-256 已变化' };
-    }
+    // 不落暂存脚本：提权进程自己按「这份哈希」重新读仓库脚本，并把校验通过的同一份字节
+    // 交给 ScriptBlock 执行。校验之后没有任何可被别人替换的文件中间态。
+    const loader = [
+      "$ErrorActionPreference = 'Stop'",
+      `$src = ${psLiteral(path.resolve(ps1Path))}`,
+      `$out = ${psLiteral(path.resolve(outFile))}`,
+      `$expect = '${sourceHash}'`,
+      '$bytes = [System.IO.File]::ReadAllBytes($src)',
+      "$hash = [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData($bytes)).Replace('-','').ToLowerInvariant()",
+      "if ($hash -ne $expect) { Write-Error '可靠性脚本 SHA-256 与校验值不符，已中止'; exit 91 }",
+      '$text = [System.Text.Encoding]::UTF8.GetString($bytes)',
+      '& ([ScriptBlock]::Create($text)) -OutFile $out',
+    ].join('\n');
+    const encoded = Buffer.from(loader, 'utf16le').toString('base64');
+    // Start-Process joins -ArgumentList values into a command line; base64 only contains [A-Za-z0-9+/=],
+    // so it survives the join without quoting tricks.
+    const command = `Start-Process -FilePath ${psLiteral(U.PWSH)} -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','${encoded}') | Select-Object -ExpandProperty ExitCode`;
     if (signal && signal.aborted) return { ok: false, cancelled: false, error: 'aborted before UAC start', timedOut: true };
 
     const result = await new Promise(resolve => {
@@ -60,7 +55,10 @@ async function runElevated({ ps1Path, outFile, scanId, signal, timeoutMs = 30000
           ok: !timedOut && !error && !wasCancelled && code === 0 && inner === 0,
           cancelled: wasCancelled,
           code: exitCode,
-          stdout, stderr, error: error || (timedOut ? 'UAC 可靠性采集超时或已取消' : wasCancelled ? 'cancelled' : exitCode === 0 ? null : `可靠性提权进程退出 ${exitCode}`),
+          stdout, stderr, error: error || (timedOut ? 'UAC 可靠性采集超时或已取消' : wasCancelled ? 'cancelled'
+            : exitCode === 0 ? null
+              : exitCode === 91 ? '可靠性脚本在读取时与校验值不符（可能被替换），已中止，未执行'
+                : `可靠性提权进程退出 ${exitCode}`),
           timedOut, ms: Date.now() - started,
         });
       };
@@ -91,8 +89,6 @@ async function runElevated({ ps1Path, outFile, scanId, signal, timeoutMs = 30000
     return result;
   } catch (e) {
     return { ok: false, cancelled: false, error: e.message || String(e), code: -1, timedOut: false };
-  } finally {
-    if (staged) await fsx.unlink(stagedPs1).catch(() => {});
   }
 }
 

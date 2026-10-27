@@ -37,7 +37,7 @@ Step 'logonUi' 'Get-Process -Name LogonUI（只读：锁屏推断依据）' {
     if ("$($_.FullyQualifiedErrorId)" -match '^NoProcessFoundForGivenName') { $out.logonUi = [ordered]@{ present = $false; count = 0 } } else { throw }
   }
 }
-Step 'monitor' 'Get-CimInstance root\wmi WmiMonitorBasicDisplayParams（只读：显示器电源状态）' {
+Step 'monitor' 'Get-CimInstance root\wmi WmiMonitorBasicDisplayParams（只读：活动显示器属性，不是电源状态）' {
   $mon = @(Get-CimInstance -Namespace 'root/wmi' -ClassName WmiMonitorBasicDisplayParams -ErrorAction Stop)
   $out.monitor = [ordered]@{ count = $mon.Count; active = @($mon | ForEach-Object { [bool]$_.Active }) }
 }

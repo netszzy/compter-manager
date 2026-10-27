@@ -26,11 +26,12 @@ async function run() {
     level: res.level, dryRun: res.dryRun, confirmPhrase: res.confirmPhrase, beforeScanId: res.beforeScanId, beforeScanPersisted: res.beforeScanPersisted, afterScanId: res.afterScanId, aborted: res.aborted,
     items: res.items.map(x => ({ actionId: x.actionId, params: x.params, level: x.level, risk: x.risk, rollback: x.rollbackHow, status: x.status, blocked: x.blocked,
       failedChecks: x.failedChecks, execId: x.execId, result: x.resultSummary, rescan: x.rescan, healed: x.healed, targets: x.targets,
-      traits: x.traits, skip: x.skip })),
+      planFingerprint: x.planFingerprint || null, traits: x.traits, skip: x.skip })),
     deferred: res.deferred.map(d => `[${F.LEVEL_TITLE[d.level] || d.level}] ${d.label || d.actionId}：${d.why}${d.skip ? `（分类：${d.skip.code}${d.skip.writesDisk ? '，写盘' : ''}）` : ''}`),
     skips: res.skips || [],
     reportPath: res.reportPath,
-    next: res.dryRun && res.level !== 'off' ? `确认后执行：node src/cli.js fix --level ${res.level} --confirm ${res.confirmPhrase} --expect '${JSON.stringify(res.items.filter(x => !x.blocked && !x.error).map(x => ({ actionId: x.actionId, params: x.params })))}'` : undefined,
+    // 预演清单必须带上每项的计划指纹：执行前用它复核目标没有变化（只比 actionId + params 挡不住新增对象）。
+    next: res.dryRun && res.level !== 'off' ? `确认后执行：node src/cli.js fix --level ${res.level} --confirm ${res.confirmPhrase} --expect '${JSON.stringify(res.items.filter(x => !x.blocked && !x.error).map(x => ({ actionId: x.actionId, params: x.params, planFingerprint: x.planFingerprint })))}'` : undefined,
   });
   process.exit(res.items.some(x => ['failed', 'verify-failed', 'rejected', 'heal-failed'].includes(x.status)) || res.aborted ? 4 : 0);
 }

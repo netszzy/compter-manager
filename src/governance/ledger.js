@@ -40,7 +40,13 @@ function sectionMeasured(scan, section) {
   if (!sec) return false;
   if (sec.reusedFrom || sec.freshness === 'user-reuse' || sec.freshness === 'volume-stable-reuse'
     || sec.freshness === 'mixed' || sec.freshness === 'unknown') return false;
-  return sec.status === 'ok';
+  if (sec.status !== 'ok') return false;
+  // git 发现被拒绝访问/截断时，"这次没列出某个仓库"可能只是没扫到：不能把它的发现标为已解决。
+  if (section === 'git') {
+    const disc = sec.data && sec.data.discovery;
+    if (disc && (disc.truncated === true || (Number.isFinite(disc.denied) && disc.denied > 0))) return false;
+  }
+  return true;
 }
 
 function entrySnapshot(finding, scan, at, maxPathsSample, prev) {

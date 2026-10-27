@@ -13,21 +13,34 @@ const RUN_ID_RE = /^\d{8}-\d{6}$/;
 let lastAllocated = null;
 
 /**
- * 分配巡检编号（YYYYMMDD-HHmmss）。已有同名 run 目录或本进程刚分配过，就等到下一秒再取。
+ * 分配巡检编号（YYYYMMDD-HHmmss）。用 mkdir 原子预留 runs/<id>/：两个进程在同一秒启动时，
+ * 只有一个能建出目录，另一个等下一秒再取，不会出现两个进程拿到同一个编号、后写覆盖先写。
+ * 预演等不落盘的巡检不预留目录（reserve:false），避免留下空目录。
  * 不改格式：所有正则、历史数据与前端链接都依赖这 15 个字符。
- *
- * 局限：这里只防「同一进程」和「已有目录」两种冲突。两个进程在同一秒各自启动、
- * 且都还没写出 runs/<id>/ 时仍可能撞号（服务端用 busyConflict 串行化扫描，CLI 没有锁）。
- * 单人本机工具按「别同时开两个 scan」使用；真要彻底消除，得把编号目录改成 wx 预留。
  */
-async function allocateScanId(started = new Date()) {
+async function allocateScanId(started = new Date(), { reserve = true } = {}) {
   let d = new Date(started.getTime());
+  if (reserve) await fsp.mkdir(U.DIRS.runs, { recursive: true });
   for (let i = 0; i < 5; i++) {
     const id = U.stamp(d);
-    const taken = id === lastAllocated || await U.exists(path.join(U.DIRS.runs, id));
-    if (!taken) { lastAllocated = id; return id; }
+    if (id !== lastAllocated) {
+      if (reserve) {
+        try {
+          // 原子占号：EEXIST 说明另一个进程（或上一次巡检）已经占用了这一秒。
+          await fsp.mkdir(path.join(U.DIRS.runs, id));
+          lastAllocated = id;
+          return id;
+        } catch (e) {
+          if (e.code !== 'EEXIST') throw e;
+        }
+      } else if (!(await U.exists(path.join(U.DIRS.runs, id)))) {
+        lastAllocated = id;
+        return id;
+      }
+    }
+    // 等到这一秒过去后再试下一秒：编号仍是真实时间戳，不是凭空往后编号。
     await new Promise(r => setTimeout(r, 1010 - d.getMilliseconds()));
-    d = new Date();
+    d = new Date(d.getTime() + 1000);
   }
   throw new Error('无法分配巡检编号：连续 5 次都与已有巡检冲突');
 }

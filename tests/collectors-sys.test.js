@@ -148,12 +148,12 @@ test('system.buildSystemData：两步可用时给出三值在场事实', () => {
   const { data, problems } = system.buildSystemData(raw, Date.now());
   assert.deepEqual(problems, []);
   assert.deepEqual({ away: data.presence.away, lock: data.presence.sessionLocked, disp: data.presence.displayOn },
-    { away: false, lock: false, disp: true });
-  assert.deepEqual(data.presence.limits, []);
+    { away: null, lock: false, disp: null }, 'Active 是活动显示器属性，不是电源状态');
+  assert.ok(data.presence.limits.some(l => /不是显示器电源状态/.test(l)));
 
   raw.logonUi = { present: true, count: 1 };
   raw.monitor = { count: 1, active: [false] };
-  assert.equal(system.buildSystemData(raw, Date.now()).data.presence.away, true);
+  assert.equal(system.buildSystemData(raw, Date.now()).data.presence.away, true, '锁屏足以判定不在场');
 });
 
 test('system.buildSystemData：旧巡检没跑过这两步时记为未采集，不伪装成未知', () => {
@@ -187,7 +187,7 @@ test('system.run：logonUi 步骤失败记 error+limit，在场整体未知', as
   const ctx = U.createContext({ config: {}, phase: 'system' });
   const data = await system.run(ctx);
   assert.equal(data.presence.sessionLocked, null);
-  assert.equal(data.presence.displayOn, true);
+  assert.equal(data.presence.displayOn, null);
   assert.equal(data.presence.away, null, '锁屏未知时不能宣布在场');
   assert.deepEqual(ctx.errors.map(e => e.step), ['logonUi']);
   assert.ok(ctx.limits.some(l => /未知不等于未锁屏/.test(l)));

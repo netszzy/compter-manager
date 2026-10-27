@@ -9,12 +9,18 @@
   ],
   "isAdmin": true,
   "physical": [
-    { "deviceId": "0", "model": "Samsung SSD 990 PRO 2TB", "mediaType": "SSD", "busType": "NVMe", "size": 2000398934016, "health": "Healthy", "operational": "OK" },
-    { "deviceId": "1", "model": "GLOWAY 1TB NVMe SSD", "mediaType": "SSD", "busType": "NVMe", "size": 1024209543168, "health": "Healthy", "operational": "OK" },
-    { "deviceId": "2", "model": "WDC WD40EZRZ-00GXCB0", "mediaType": "HDD", "busType": "SATA", "size": 4000787030016, "health": "Healthy", "operational": "OK" },
-    { "deviceId": "3", "model": "WDC WD20EARX-00PASB0", "mediaType": "HDD", "busType": "SATA", "size": 2000398934016, "health": "Healthy", "operational": "OK" },
-    { "deviceId": "4", "model": "ST2000DX002-2DV164", "mediaType": "HDD", "busType": "SATA", "size": 2000398934016, "health": "Healthy", "operational": "OK" },
-    { "deviceId": "5", "model": "Samsung SSD 840 Series", "mediaType": "SSD", "busType": "SATA", "size": 120034123776, "health": "Healthy", "operational": "OK" }
+    { "deviceId": "0",
+    "diskNumbers": [0], "model": "Samsung SSD 990 PRO 2TB", "mediaType": "SSD", "busType": "NVMe", "size": 2000398934016, "health": "Healthy", "operational": "OK" },
+    { "deviceId": "1",
+    "diskNumbers": [1], "model": "GLOWAY 1TB NVMe SSD", "mediaType": "SSD", "busType": "NVMe", "size": 1024209543168, "health": "Healthy", "operational": "OK" },
+    { "deviceId": "2",
+    "diskNumbers": [2], "model": "WDC WD40EZRZ-00GXCB0", "mediaType": "HDD", "busType": "SATA", "size": 4000787030016, "health": "Healthy", "operational": "OK" },
+    { "deviceId": "3",
+    "diskNumbers": [3], "model": "WDC WD20EARX-00PASB0", "mediaType": "HDD", "busType": "SATA", "size": 2000398934016, "health": "Healthy", "operational": "OK" },
+    { "deviceId": "4",
+    "diskNumbers": [4], "model": "ST2000DX002-2DV164", "mediaType": "HDD", "busType": "SATA", "size": 2000398934016, "health": "Healthy", "operational": "OK" },
+    { "deviceId": "5",
+    "diskNumbers": [5], "model": "Samsung SSD 840 Series", "mediaType": "SSD", "busType": "SATA", "size": 120034123776, "health": "Healthy", "operational": "OK" }
   ],
   "partitions": [
     { "letter": "C:", "disk": 0 }, { "letter": "J:", "disk": 1 }, { "letter": "E:", "disk": 2 }, { "letter": "F:", "disk": 2 },

@@ -84,18 +84,24 @@ const round1 = x => Math.round(x * 10) / 10;
 // 用字典序会把"缺时间的旧行"选成最近一行，迟滞就建立在过期事实上。无时间的行排到最后。
 const atMs = at => { const ms = Date.parse(String(at == null ? '' : at)); return Number.isFinite(ms) ? ms : -Infinity; };
 
-/** 从历史趋势行里取该盘符最近一次的告警状态：用同一套阈值重算，不额外存盘。 */
+/**
+ * 从历史趋势行里重放该盘符的告警状态（由旧到新，用同一套阈值）。
+ * 不能只看最后一行：处于「保持区间」（已高于告警线、未到恢复线）的那一轮本身 isLow=false，
+ * 只看它会把迟滞状态丢掉，下一轮就提前解除告警。重放才能得到「现在是否仍处于告警保持中」。
+ */
 function prevAlertedFrom(historyTail, letter, th) {
-  const rows = Array.isArray(historyTail) ? historyTail : [];
-  let best = null;
+  const rows = (Array.isArray(historyTail) ? historyTail : [])
+    .filter(r => r && Array.isArray(r.volumes))
+    .slice()
+    .sort((a, b) => atMs(a.at) - atMs(b.at));
+  const key = String(letter || '').toUpperCase();
+  let alerted = null;
   for (const r of rows) {
-    if (!r || !Array.isArray(r.volumes)) continue;
-    const v = r.volumes.find(x => x && String(x.letter || '').toUpperCase() === String(letter).toUpperCase());
+    const v = r.volumes.find(x => x && String(x.letter || '').toUpperCase() === key);
     if (!v || typeof v.freeBytes !== 'number' || !(v.sizeBytes > 0)) continue;
-    if (!best || atMs(r.at) > atMs(best.at)) best = { at: r.at, v };
+    alerted = evaluate(v, th, alerted).alert;
   }
-  if (!best) return null;
-  return isLow(best.v, th);
+  return alerted;
 }
 
 module.exports = { GiB, DEFAULTS, lines, isLow, hasRecovered, evaluate, prevAlertedFrom };

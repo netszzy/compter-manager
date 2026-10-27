@@ -152,3 +152,19 @@ test('analyze：关闭迟滞（factor=1）时退回一次性判定语义', () =>
 
 });
 
+
+test('prevAlertedFrom 重放保持区间：告警之后一直没到恢复线，不能提前解除', () => {
+
+  const tail = [
+
+    { at: '2026-10-16T00:00:00.000Z', volumes: [{ letter: 'C:', sizeBytes: 1000 * G, freeBytes: 100 * G }] },  // 低于告警线
+
+    { at: '2026-10-17T00:00:00.000Z', volumes: [{ letter: 'C:', sizeBytes: 1000 * G, freeBytes: 170 * G }] },  // 保持区间（仅看这一行 isLow=false）
+
+    { at: '2026-10-18T00:00:00.000Z', volumes: [{ letter: 'C:', sizeBytes: 1000 * G, freeBytes: 200 * G }] },  // 仍未到恢复线 225GiB
+
+  ];
+
+  assert.equal(DP.prevAlertedFrom(tail, 'C:', TH), true, '只看最后一行会把迟滞状态丢掉');
+});
+
